@@ -1,7 +1,7 @@
 version: 2
 
 updates:
-  # Review major module and action upgrades individually.
+  # Review major upgrades individually in each ecosystem.
   - package-ecosystem: "gomod"
     directory: "/"
     schedule:
@@ -22,7 +22,6 @@ updates:
           - "*"
         update-types: ["minor", "patch"]
 
-  # Include digest-only updates for pinned images.
   - package-ecosystem: "docker"
     directories:
       - "/"
@@ -33,6 +32,7 @@ updates:
       docker-images:
         patterns:
           - "*"
+        update-types: ["minor", "patch"]
 
   - package-ecosystem: "docker-compose"
     directory: "/"
@@ -42,3 +42,4 @@ updates:
       compose-images:
         patterns:
           - "*"
+        update-types: ["minor", "patch"]
