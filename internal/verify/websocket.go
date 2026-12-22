@@ -46,8 +46,21 @@ type socket struct {
 	upstream io.Reader
 }
 
+// RFC 8441 section 5 and RFC 9220 section 3. Only a final 2xx
+// establishes the tunnel on either carrier.
+func (x exchange) useWebSocket(stream io.ReadWriter, use func(socket) error) error {
+	if x.status/100 != 2 {
+		return fmt.Errorf("extended CONNECT did not open a stream (status %d)", x.status)
+	}
+	return use(socket{Reader: stream, Writer: stream, status: x.status, fields: x.fields})
+}
+
 func (o Options) withSocket(ctx context.Context, j contracts.Job, use func(socket) error) error {
-	if j.Binding.Protocol == protocolHTTP2 {
+	switch j.Binding.Protocol {
+	case protocolHTTP3:
+		_, err := o.frames3(ctx, j, "CONNECT", use)
+		return err
+	case protocolHTTP2:
 		// RFC 8441 sections 3 and 5. :protocol belongs in the HTTP/2
 		// pseudo-header block, not in net/http's ordinary header map.
 		_, err := o.frames2(ctx, j, "CONNECT", use)
@@ -66,24 +79,12 @@ func (o Options) withSocket(ctx context.Context, j contracts.Job, use func(socke
 	}
 	req.Header.Set("Sec-WebSocket-Version", "13")
 	var c socket
-	if j.Fixture.Mode == "upgrade" {
-		var nonce [16]byte
-		rand.Read(nonce[:])
-		c.key = base64.StdEncoding.EncodeToString(nonce[:])
-		req.Header.Set("Sec-WebSocket-Key", c.key)
-		req.Header.Set("Connection", "Upgrade")
-		req.Header.Set("Upgrade", "websocket")
-	} else {
-		// RFC 9220 section 3. Use only a negotiated HTTP/3 stream.
-		req.Method = "CONNECT"
-		req.Proto = "websocket"
-		reader, writer := io.Pipe()
-		defer func() { _ = reader.Close() }()
-		defer func() { _ = writer.Close() }()
-		req.Body = reader
-		req.ContentLength = -1
-		c.Writer = writer
-	}
+	var nonce [16]byte
+	rand.Read(nonce[:])
+	c.key = base64.StdEncoding.EncodeToString(nonce[:])
+	req.Header.Set("Sec-WebSocket-Key", c.key)
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "websocket")
 	res, err := tr.RoundTrip(req)
 	if err != nil {
 		return err
@@ -93,20 +94,11 @@ func (o Options) withSocket(ctx context.Context, j contracts.Job, use func(socke
 		return fmt.Errorf("unexpected carrier %s", res.Proto)
 	}
 	c.status, c.fields, c.Reader = res.StatusCode, res.Header, res.Body
-	if c.key != "" {
-		if res.StatusCode != 101 {
-			return fmt.Errorf("upgrade returned %d", res.StatusCode)
-		}
-		c.Writer, _ = res.Body.(io.Writer)
-	} else if res.StatusCode/100 != 2 {
-		return fmt.Errorf("extended CONNECT returned %d", res.StatusCode)
+	if res.StatusCode != 101 {
+		return fmt.Errorf("upgrade returned %d", res.StatusCode)
 	}
-	stop := context.AfterFunc(ctx, func() {
-		_ = res.Body.Close()
-		if w, ok := c.Writer.(*io.PipeWriter); ok {
-			_ = w.Close()
-		}
-	})
+	c.Writer, _ = res.Body.(io.Writer)
+	stop := context.AfterFunc(ctx, func() { _ = res.Body.Close() })
 	defer stop()
 	return use(c)
 }
@@ -133,7 +125,7 @@ func (c socket) text(tc textCase) error {
 		if err := send(op, false, []byte{tc.payload[n]}); err != nil {
 			// Case 6.3.2 may end as soon as the peer has seen the invalid
 			// scalar. A partial write before that point proves nothing.
-			if tc.reject && strings.Contains(tc.payload[:n], invalidScalar) && (connectionReset(err) || errors.Is(err, io.ErrClosedPipe)) {
+			if tc.reject && strings.Contains(tc.payload[:n], invalidScalar) && peerStoppedReading(err) {
 				return nil
 			}
 			return err
@@ -142,10 +134,17 @@ func (c socket) text(tc textCase) error {
 	}
 	// Autobahn 25.10.1 ends exact-size fragments with an empty continuation.
 	err := send(op, true, nil)
-	if tc.reject && (connectionReset(err) || errors.Is(err, io.ErrClosedPipe)) {
+	if tc.reject && peerStoppedReading(err) {
 		return nil
 	}
 	return err
+}
+
+// A remote QUIC STOP_SENDING ends writes only. The read side still
+// has to establish a Close, stream reset or FIN.
+func peerStoppedReading(err error) bool {
+	e, ok := errors.AsType[*quic.StreamError](err)
+	return ok && e.Remote || connectionReset(err) || errors.Is(err, io.ErrClosedPipe)
 }
 
 // Reassemble a bounded message, allowing control frames between fragments.
@@ -322,8 +321,15 @@ func (a audit) reset(err error) string {
 }
 
 func (a audit) connectFields(fields http.Header) {
-	present := fields.Values("Connection") != nil || fields.Values("Upgrade") != nil
-	a.check("R8441-5-02.01", "Omit Connection and Upgrade", fmt.Sprintf("Present: %t", present), !present)
+	// RFC 8441 section 5 and RFC 9220 section 3. Check field presence
+	// even when a server sends an empty value.
+	var present []string
+	for _, name := range []string{"Connection", "Upgrade"} {
+		if fields.Values(name) != nil {
+			present = append(present, name)
+		}
+	}
+	a.check("R8441-5-02.01", "Omit Connection and Upgrade", fmt.Sprintf("Present %q", present), len(present) == 0)
 }
 
 func (r *Report) webSocket(ctx context.Context, o Options, i int, j contracts.Job) {

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 
 	"github.com/quic-go/qpack"
@@ -17,7 +18,7 @@ import (
 
 // RFC 9114 sections 4.1 and 7. Use quic-go for TLS and the HTTP/3
 // control streams. Read this request stream before HTTP body filtering.
-func (o Options) frames3(ctx context.Context, j contracts.Job, method string) (exchange, error) {
+func (o Options) frames3(ctx context.Context, j contracts.Job, method string, use func(socket) error) (exchange, error) {
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
 	req, err := request(ctx, j.Binding, method, j.Fixture.Path)
@@ -41,7 +42,12 @@ func (o Options) frames3(ctx context.Context, j contracts.Job, method string) (e
 		return exchange{}, errors.New("expected h3 over QUIC v1")
 	}
 	tr := http3.Transport{}
-	tr.NewClientConn(conn)
+	client := tr.NewClientConn(conn)
+	if use != nil {
+		if err := waitForConnect3(ctx, client); err != nil {
+			return exchange{}, err
+		}
+	}
 	stream, err := conn.OpenStreamSync(ctx)
 	if err != nil {
 		return exchange{}, err
@@ -53,10 +59,32 @@ func (o Options) frames3(ctx context.Context, j contracts.Job, method string) (e
 	if err := writeRequest3(stream, requestFields(req)); err != nil {
 		return exchange{}, err
 	}
-	return readResponse3(bufio.NewReader(stream), contentLimit(j, method))
+	reader := bufio.NewReader(stream)
+	if use != nil {
+		return openWebSocket3(reader, stream, use)
+	}
+	if err := stream.Close(); err != nil {
+		return exchange{}, err
+	}
+	return readResponse3(reader, contentLimit(j, method), false)
 }
 
-func writeRequest3(stream io.WriteCloser, fields []wireField) error {
+// RFC 9220 section 3. Do not send :protocol before the peer opts in.
+func waitForConnect3(ctx context.Context, client *http3.ClientConn) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-client.Context().Done():
+		return context.Cause(client.Context())
+	case <-client.ReceivedSettings():
+		if !client.Settings().EnableExtendedConnect {
+			return errors.New("HTTP/3 extended CONNECT not enabled")
+		}
+		return nil
+	}
+}
+
+func writeRequest3(stream io.Writer, fields []wireField) error {
 	var body bytes.Buffer
 	enc := qpack.NewEncoder(&body)
 	for _, h := range fields {
@@ -68,35 +96,45 @@ func writeRequest3(stream io.WriteCloser, fields []wireField) error {
 		return err
 	}
 	header := quicvarint.Append([]byte{1}, uint64(body.Len()))
-	if _, err := stream.Write(append(header, body.Bytes()...)); err != nil {
-		return err
-	}
-	return stream.Close()
+	_, err := stream.Write(append(header, body.Bytes()...))
+	return err
 }
 
-func readResponse3(r *bufio.Reader, limit int) (exchange, error) {
+func readResponse3(r *bufio.Reader, limit int, connect bool) (exchange, error) {
 	x := exchange{protocol: protocolHTTP3}
 	for range 128 {
-		if _, err := r.Peek(1); errors.Is(err, io.EOF) && x.status != 0 {
+		kind, size, err := frameHeader3(r)
+		if errors.Is(err, io.EOF) && x.status != 0 {
 			return x, nil
 		}
-		kind, err := quicvarint.Read(r)
-		if err != nil {
-			return x, err
-		}
-		size, err := quicvarint.Read(r)
 		if err != nil {
 			return x, err
 		}
 		err = x.frame3(r, kind, size, limit)
-		if len(x.data) > limit {
+		if len(x.data) > limit || (connect && x.status != 0) {
 			return x, nil
 		}
 		if err != nil {
 			return x, err
 		}
 	}
-	return x, errors.New("frame observation limit reached")
+	return x, errFrameLimit
+}
+
+func frameHeader3(r *bufio.Reader) (uint64, uint64, error) {
+	// EOF is orderly only at a frame boundary, never within a varint.
+	if _, err := r.Peek(1); err != nil {
+		return 0, 0, err
+	}
+	kind, err := quicvarint.Read(r)
+	var size uint64
+	if err == nil {
+		size, err = quicvarint.Read(r)
+	}
+	if errors.Is(err, io.EOF) {
+		err = io.ErrUnexpectedEOF
+	}
+	return kind, size, err
 }
 
 func (x *exchange) frame3(r io.Reader, kind, size uint64, limit int) error {
@@ -112,12 +150,19 @@ func (x *exchange) frame3(r io.Reader, kind, size uint64, limit int) error {
 	case 1:
 		return x.headers3(r, size)
 	default:
-		if size > 64<<10 {
-			return errors.New("frame observation limit reached")
-		}
-		_, err := io.CopyN(io.Discard, r, int64(size))
-		return err
+		return skipFrame3(r, size)
 	}
+}
+
+func skipFrame3(r io.Reader, size uint64) error {
+	if size > 64<<10 {
+		return errFrameLimit
+	}
+	_, err := io.CopyN(io.Discard, r, int64(size))
+	if errors.Is(err, io.EOF) {
+		return io.ErrUnexpectedEOF
+	}
+	return err
 }
 
 // HEADERS. No dynamic QPACK table was advertised.
@@ -147,4 +192,70 @@ func (x *exchange) headers3(r io.Reader, size uint64) error {
 		fields = append(fields, wireField{h.Name, h.Value})
 	}
 	return x.addSection(fields)
+}
+
+// RFC 8441 section 5 and RFC 9220 section 3. Decode the original CONNECT
+// response before a high-level client can reject connection-specific fields.
+func openWebSocket3(r *bufio.Reader, w io.Writer, use func(socket) error) (exchange, error) {
+	x, err := readResponse3(r, 0, true)
+	if err != nil {
+		return x, err
+	}
+	stream := &webSocketStream3{reader: r, writer: w}
+	return x, x.useWebSocket(stream, use)
+}
+
+// RFC 9114 sections 4.4 and 7.2.1. WebSocket bytes can span DATA frames.
+// Keep the buffered reader so the opening and first DATA can share a packet.
+type webSocketStream3 struct {
+	reader    *bufio.Reader
+	writer    io.Writer
+	remaining uint64
+	frames    int
+}
+
+func (s *webSocketStream3) Write(p []byte) (int, error) {
+	if _, err := s.writer.Write(quicvarint.Append([]byte{0}, uint64(len(p)))); err != nil {
+		return 0, err
+	}
+	return s.writer.Write(p)
+}
+
+func (s *webSocketStream3) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	for s.remaining == 0 {
+		if err := s.nextData(); err != nil {
+			return 0, err
+		}
+	}
+	n, err := s.reader.Read(p[:min(s.remaining, uint64(len(p)))])
+	s.remaining -= uint64(n)
+	if errors.Is(err, io.EOF) && s.remaining != 0 {
+		err = io.ErrUnexpectedEOF
+	}
+	return n, err
+}
+
+func (s *webSocketStream3) nextData() error {
+	s.frames++
+	if s.frames > 128 {
+		return errFrameLimit
+	}
+	kind, size, err := frameHeader3(s.reader)
+	if err != nil {
+		return err
+	}
+	switch kind {
+	case 0:
+		s.remaining = size
+		return nil
+	// RFC 9114 sections 4.4 and 7.2, RFC 9218 section 7.2.
+	// Reserved and control frames cannot appear on this tunnel.
+	case 1, 2, 3, 4, 5, 6, 7, 8, 9, 13, 0xf0700, 0xf0701:
+		return fmt.Errorf("unexpected HTTP/3 frame %d on CONNECT stream", kind)
+	default:
+		return skipFrame3(s.reader, size)
+	}
 }

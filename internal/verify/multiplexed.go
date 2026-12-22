@@ -26,7 +26,7 @@ func (o Options) httpExchange(ctx context.Context, j contracts.Job, method strin
 	if j.Category == "http2" {
 		return o.frames2(ctx, j, method, nil)
 	}
-	return o.frames3(ctx, j, method)
+	return o.frames3(ctx, j, method, nil)
 }
 
 // RFC 9110 sections 8.6 and 9.3.2 apply on each declared HTTP transport.

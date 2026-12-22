@@ -1,6 +1,7 @@
 package verify
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
@@ -470,8 +471,53 @@ func TestWebSocketHTTP3(t *testing.T) {
 	target.Suites["websocket"][0].Mode = "extended-connect"
 	r := evaluate(t, target, opt)
 	expectLocalWebSocket(t, r)
+	expectRule(t, r, "R8441-5-02.01", "ping", "pass")
 	expectRule(t, r, "R8441-5-04.01", "extended-connect", "pass")
 	expectRule(t, r, "R6455-5.4-01.02", "6.2.3", "pass")
+}
+
+// RFC 8441 section 5, mapped to HTTP/3 by RFC 9220 section 3.
+func TestWebSocketHTTP3OpeningFields(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	for _, name := range []string{"connection", "upgrade"} {
+		t.Run(name, func(t *testing.T) {
+			target, opt := rawHTTP3Fixture(t, "websocket", func(t *testing.T, conn *quic.Conn) {
+				serveConnect3(t, conn, name, nil)
+			})
+			target.Suites["websocket"][0].Mode = "extended-connect"
+			r := evaluate(t, target, opt)
+			expectRule(t, r, "R8441-5-02.01", "ping", "fail")
+		})
+	}
+}
+
+func TestWebSocketHTTP3Readiness(t *testing.T) {
+	t.Run("disabled", func(t *testing.T) {
+		target, opt := rawHTTP3Fixture(t, "websocket", func(t *testing.T, c *quic.Conn) {
+			control, err := c.OpenUniStreamSync(t.Context())
+			if err != nil {
+				return
+			}
+			// An empty SETTINGS frame does not enable extended CONNECT.
+			if _, err = control.Write([]byte{0, 4, 0}); err != nil {
+				t.Error(err)
+			}
+		})
+		expectConnectBlocked(t, target, opt, "not enabled")
+	})
+	t.Run("refused", func(t *testing.T) {
+		target, opt := http3Fixture(t, "websocket", http.NotFound)
+		expectConnectBlocked(t, target, opt, "404")
+	})
+}
+
+func expectConnectBlocked(t *testing.T, target contracts.Target, opt Options, reason string) {
+	t.Helper()
+	target.Suites["websocket"][0].Mode = "extended-connect"
+	r := evaluate(t, target, opt)
+	if r.Scopes[0].Gate != "blocked" || !strings.Contains(r.Scopes[0].Reason, reason) || len(r.Findings) != 0 {
+		t.Fatalf("unexpected CONNECT readiness: %+v", r.Scopes[0])
+	}
 }
 
 func TestWebSocketHTTP2(t *testing.T) {
@@ -702,29 +748,97 @@ func wireResponseFields(name string) []hpack.HeaderField {
 	return fields
 }
 
-func TestHTTP3HeadData(t *testing.T) {
+func rawHTTP3Fixture(t *testing.T, category string, serve func(*testing.T, *quic.Conn)) (contracts.Target, Options) {
+	t.Helper()
 	cert := httptest.NewTLSServer(http.HandlerFunc(serveIdentity))
-	defer cert.Close()
+	t.Cleanup(cert.Close)
 	cfg := cert.TLS.Clone()
 	cfg.NextProtos = []string{"h3"}
 	listener, err := quic.ListenAddr("127.0.0.1:0", cfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer closeFixture(t, listener)
+	t.Cleanup(func() { closeFixture(t, listener) })
 	go func() {
 		for {
 			conn, err := listener.Accept(t.Context())
 			if err != nil {
 				return
 			}
-			go serveHTTP3HeadData(t, conn)
+			go serve(t, conn)
 		}
 	}()
-	target := protocolTarget(t, cert, "http3", "HTTP/3")
+	target := protocolTarget(t, cert, category, "HTTP/3")
 	b := &target.Endpoints[0]
 	opt := trustServer(t, cert, b, "h3")
 	b.Transport, b.Destination = "quic/udp", listener.Addr().String()
+	return target, opt
+}
+
+// The HTTP/3 server library strips these fields. Send the actual QPACK
+// response on the selected request stream so the validator can observe them.
+func serveConnect3(t *testing.T, conn *quic.Conn, name string, tail []byte) {
+	control, err := conn.OpenUniStreamSync(t.Context())
+	if err != nil {
+		return
+	}
+	// RFC 9220 section 3. Control stream, SETTINGS, ENABLE_CONNECT_PROTOCOL=1.
+	if _, err = control.Write([]byte{0, 4, 2, 8, 1}); err != nil {
+		return
+	}
+	s, err := conn.AcceptStream(t.Context())
+	if err != nil {
+		return
+	}
+	defer closeFixture(t, s)
+	reader := bufio.NewReader(s)
+	kind, err := quicvarint.Read(reader)
+	if err != nil || kind != 1 {
+		return
+	}
+	size, err := quicvarint.Read(reader)
+	if err != nil || size > 64<<10 {
+		return
+	}
+	if _, err = io.CopyN(io.Discard, reader, int64(size)); err != nil {
+		return
+	}
+	if err = writeHeaders3(s, name, "websocket"); err != nil {
+		t.Error(err)
+		return
+	}
+	if len(tail) > 0 {
+		// The client may have disconnected after reading the response headers.
+		_, _ = s.Write(tail)
+	}
+}
+
+func TestWebSocketHTTP3TruncatedFrame(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	for _, tc := range []struct {
+		name string
+		tail []byte
+	}{
+		{"type", []byte{0x40}}, {"length", []byte{0}}, {"content", []byte{0, 1}}, {"reserved", []byte{2, 0}}, {"partial extension", []byte{0x21, 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target, opt := rawHTTP3Fixture(t, "websocket", func(t *testing.T, c *quic.Conn) {
+				serveConnect3(t, c, "x-test", tc.tail)
+			})
+			target.Suites["websocket"][0].Mode = "extended-connect"
+			r := evaluate(t, target, opt)
+			expectCoverageGap(t, r, "R6455-8.1-01.01", "blocked")
+			for _, f := range r.Findings {
+				if f.Rule == "R6455-8.1-01.01" && f.Outcome == "pass" {
+					t.Errorf("incomplete evidence counted as clean termination: %v", f)
+				}
+			}
+		})
+	}
+}
+
+func TestHTTP3HeadData(t *testing.T) {
+	target, opt := rawHTTP3Fixture(t, "http3", serveHTTP3HeadData)
 	r := evaluate(t, target, opt)
 	expectRule(t, r, noBody, "head", "fail")
 	expectRule(t, r, "R9114-4.2-02.01", "head", "fail")
@@ -739,27 +853,28 @@ func serveHTTP3HeadData(t *testing.T, conn *quic.Conn) {
 	if _, err = io.Copy(io.Discard, stream); err != nil {
 		return
 	}
-	if err := writeHTTP3HeadData(stream); err != nil {
+	if err := writeHeaders3(stream, "keep-alive", "timeout=1"); err != nil {
+		t.Error(err)
+		return
+	}
+	if _, err = stream.Write(append([]byte{0, 10}, identity...)); err != nil {
 		t.Error(err)
 	}
 }
 
-func writeHTTP3HeadData(stream io.Writer) error {
+func writeHeaders3(stream io.Writer, name, value string) error {
 	var buf bytes.Buffer
 	enc := qpack.NewEncoder(&buf)
 	if err := enc.WriteField(qpack.HeaderField{Name: ":status", Value: "200"}); err != nil {
 		return err
 	}
-	if err := enc.WriteField(qpack.HeaderField{Name: "keep-alive", Value: "timeout=1"}); err != nil {
+	if err := enc.WriteField(qpack.HeaderField{Name: name, Value: value}); err != nil {
 		return err
 	}
 	if err := enc.Close(); err != nil {
 		return err
 	}
-	if _, err := stream.Write(append(quicvarint.Append([]byte{1}, uint64(buf.Len())), buf.Bytes()...)); err != nil {
-		return err
-	}
-	_, err := stream.Write(append([]byte{0, 10}, identity...))
+	_, err := stream.Write(append(quicvarint.Append([]byte{1}, uint64(buf.Len())), buf.Bytes()...))
 	return err
 }
 

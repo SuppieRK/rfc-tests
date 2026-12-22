@@ -65,10 +65,6 @@ func (o Options) frames2(ctx context.Context, j contracts.Job, method string, us
 func requestHeaders2(fields []wireField, connect bool) (http2.HeadersFrameParam, error) {
 	var buf bytes.Buffer
 	enc := hpack.NewEncoder(&buf)
-	if connect {
-		fields = append([]wireField{{":protocol", "websocket"}}, fields...)
-		fields = append(fields, wireField{"sec-websocket-version", "13"})
-	}
 	for _, field := range fields {
 		if err := enc.WriteField(hpack.HeaderField{Name: field.name, Value: field.value}); err != nil {
 			return http2.HeadersFrameParam{}, err
@@ -108,7 +104,7 @@ func (x *response2) read() error {
 			return err
 		}
 	}
-	return errors.New("frame observation limit reached")
+	return errFrameLimit
 }
 
 func (x *response2) preface(frame http2.Frame) error {
@@ -167,11 +163,8 @@ func (x *response2) headers(v *http2.HeadersFrame) (bool, error) {
 		return false, errors.New("response ended before final status")
 	}
 	if x.use != nil && x.status != 0 {
-		if x.status/100 != 2 {
-			return false, fmt.Errorf("extended CONNECT did not open a stream (status %d)", x.status)
-		}
 		stream := &webSocketStream{frames: x.frames, ended: ended}
-		return true, x.use(socket{Reader: stream, Writer: stream, status: x.status, fields: x.fields})
+		return true, x.useWebSocket(stream, x.use)
 	}
 	return ended, nil
 }
