@@ -1,4 +1,6 @@
 {
+  "nginx-http2": [],
+  "nginx-http3": [],
   "nginx": [
     "R9110-10.2.1-01.01 options"
   ],

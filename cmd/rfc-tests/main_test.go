@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -356,6 +357,11 @@ func TestPackagedValidator(t *testing.T) {
 		t.Fatalf("incomplete packaged run: %+v", r.Gaps)
 	}
 	checkPackagedSources(t, r)
+	for _, id := range []string{"R9113-6.7-02.01", "R9114-6.2.1-01.02", "R9114-7.2.4-03.01"} {
+		if !slices.ContainsFunc(r.Findings, func(f verify.Finding) bool { return f.Rule == id && f.Outcome == "pass" }) {
+			t.Errorf("no passing control check for %s", id)
+		}
+	}
 	checkAutobahnCases(t, r)
 }
 
@@ -428,27 +434,37 @@ func TestPublishedRules(t *testing.T) {
 	}
 	seen := map[string]bool{}
 	for line := range strings.SplitSeq(string(data), "\n") {
-		if !strings.HasPrefix(line, "| R") && !strings.HasPrefix(line, "| SSE-") {
-			continue
-		}
-		if strings.HasPrefix(line, "| Rule |") {
+		if !strings.HasPrefix(line, "| ") || strings.HasPrefix(line, "| # |") {
 			continue
 		}
 		fields := strings.Split(line, " | ")
-		if len(fields) != 5 {
-			t.Fatal("invalid rule entry", line)
+		if len(fields) != 7 || fields[0] != "| "+strconv.Itoa(len(seen)+1) {
+			t.Fatal("invalid or out-of-sequence rule entry", line)
 		}
-		id := strings.TrimPrefix(fields[0], "| ")
-		if seen[id] || !strings.Contains(fields[1], "](https://") || fields[2] == "" || fields[3] == "" {
+		id := fields[1]
+		if seen[id] || id == "" || !strings.Contains(fields[3], "](https://") || fields[4] == "" || fields[5] == "" {
 			t.Error("duplicate or incomplete rule", id)
 		}
 		if strings.HasPrefix(id, "R") {
-			checkRuleSection(t, id, fields[1])
+			checkRuleSection(t, id, fields[3])
 		}
+		checkRuleLabels(t, id, fields[2], fields[4])
 		seen[id] = true
 	}
-	if !bytes.Contains(data, []byte("R9112-6.3-07.04")) {
+	if !seen["R9112-6.3-07.04"] {
 		t.Fatal("missing invalid length closure rule")
+	}
+}
+
+func checkRuleLabels(t *testing.T, id, protocols, level string) {
+	t.Helper()
+	for protocol := range strings.SplitSeq(protocols, ", ") {
+		if !slices.Contains([]string{"HTTP/1.1", "HTTP/2", "HTTP/3", "WebSocket", "SSE"}, protocol) {
+			t.Errorf("%s has unknown protocol %q", id, protocol)
+		}
+	}
+	if strings.HasPrefix(level, "Rule") {
+		t.Errorf("%s has unclear level %q", id, level)
 	}
 }
 
@@ -535,7 +551,8 @@ func TestWaitForOrigin(t *testing.T) {
 }
 
 func TestMarkdownLinksCoverageGaps(t *testing.T) {
-	// The starter has no CA here. Even blocked work has a known RFC section.
+	// The starter has no CA here. Compact output groups blocked work
+	// by scope. Verbose output links each blocked rule.
 	for _, verbose := range []bool{false, true} {
 		var out, diag bytes.Buffer
 		args := []string{"verify", "--target", "../../testdata/http2-only.json", "--format", "markdown", "--fail-on", "none"}
@@ -548,7 +565,7 @@ func TestMarkdownLinksCoverageGaps(t *testing.T) {
 		if !strings.Contains(out.String(), "| [HTTP/2](https://www.rfc-editor.org/rfc/rfc9113.html) |") {
 			t.Errorf("summary lacks the HTTP/2 specification (verbose=%t)", verbose)
 		}
-		if !strings.Contains(out.String(), "[R9113-6.7-02.01](https://www.rfc-editor.org/rfc/rfc9113.html#section-6.7)") {
+		if verbose && !strings.Contains(out.String(), "[R9113-6.7-02.01](https://www.rfc-editor.org/rfc/rfc9113.html#section-6.7)") {
 			t.Errorf("missing link to the HTTP/2 PING requirement (verbose=%t)", verbose)
 		}
 		if strings.Contains(out.String(), "\n- R9") {

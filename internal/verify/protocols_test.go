@@ -246,9 +246,30 @@ func TestHTTP2(t *testing.T) {
 		expectRule(t, r, headLength, "head", "fail")
 		expectRule(t, r, noBody, "head", "pass")
 		expectRule(t, r, "R9113-3.4-02.01", "head", "pass")
-		expectCoverageGap(t, r, "R9113-6.7-02.01", "unimplemented")
+		expectRule(t, r, "R9113-6.7-02.01", "ping", "pass")
 	}
 }
+
+// RFC 9113 section 6.7. A peer PING is not an acknowledgement.
+func TestHTTP2PingReply(t *testing.T) {
+	for _, mode := range []string{"wrong-ping", "no-ping", "peer-ping"} {
+		t.Run(mode, func(t *testing.T) {
+			server := wireRuleServer(t, mode)
+			defer server.Close()
+			report := evaluate(t, protocolTarget(t, server, "http2", "HTTP/2"), Options{})
+			switch mode {
+			case "wrong-ping":
+				expectRule(t, report, "R9113-6.7-02.01", "ping", "fail")
+			case "no-ping":
+				expectCoverageGap(t, report, "R9113-6.7-02.01", "blocked")
+			case "peer-ping":
+				expectRule(t, report, "R9113-3.4-02.02", "head", "pass")
+				expectRule(t, report, "R9113-6.7-02.01", "ping", "pass")
+			}
+		})
+	}
+}
+
 func TestNoH2Fallback(t *testing.T) {
 	var calls atomic.Int32
 	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) { calls.Add(1); serveIdentity(w, q) }))
@@ -368,7 +389,8 @@ func TestHTTP3AndSSE(t *testing.T) {
 		t.Fatal(r.Scopes, r.Gaps)
 	}
 	expectRule(t, r, "R9114-3.2-01.02", "get", "pass")
-	expectCoverageGap(t, r, "R9114-6.2.1-01.02", "unimplemented")
+	expectRule(t, r, "R9114-6.2.1-01.02", "control-stream", "pass")
+	expectRule(t, r, "R9114-7.2.4-03.01", "control-stream", "pass")
 	expectRule(t, r, headLength, "head", "pass")
 	expectRule(t, r, noBody, "head", "pass")
 	expectRule(t, r, "SSE-06", "event-stream", "pass")
@@ -674,8 +696,42 @@ func wireRuleServer(t *testing.T, name string) *httptest.Server {
 		}
 		// Wait for the client's SETTINGS ACK or disconnect.
 		_, _ = f.ReadFrame()
+		if name == "wrong-ping" || name == "peer-ping" {
+			return replyToPing(f, name)
+		}
 		return nil
 	})
+}
+
+func replyToPing(f *http2.Framer, mode string) error {
+	frame, err := f.ReadFrame()
+	if err != nil {
+		return nil
+	} // GET ends without a PING.
+	ping, ok := frame.(*http2.PingFrame)
+	if !ok || ping.IsAck() {
+		return errors.New("expected client PING")
+	}
+	data := ping.Data
+	if mode == "wrong-ping" {
+		data[0] ^= 1
+	} else {
+		if err = f.WriteSettingsAck(); err != nil {
+			return err
+		}
+		if err = f.WritePing(false, data); err != nil {
+			return err
+		}
+		ack, err := f.ReadFrame()
+		if err != nil {
+			return err
+		}
+		reply, ok := ack.(*http2.PingFrame)
+		if !ok || !reply.IsAck() || reply.Data != data {
+			return errors.New("expected peer PING acknowledgement")
+		}
+	}
+	return f.WritePing(true, data)
 }
 
 func wireServer(t *testing.T, reply func(*http2.Framer, net.Conn) error) *httptest.Server {
@@ -705,8 +761,10 @@ func writeWireResponse(f *http2.Framer, name string) error {
 	if err := f.WriteSettings(); err != nil {
 		return err
 	}
-	if err := f.WriteSettingsAck(); err != nil {
-		return err
+	if name != "peer-ping" {
+		if err := f.WriteSettingsAck(); err != nil {
+			return err
+		}
 	}
 	switch name {
 	case "continuation":
@@ -837,9 +895,73 @@ func TestWebSocketHTTP3TruncatedFrame(t *testing.T) {
 	}
 }
 
+// RFC 9114 sections 6.2.1 and 7.2.4. The fixture writes the server's
+// SETTINGS directly, before a library can turn the list into a map.
+func TestHTTP3ControlStream(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		frames        []byte
+		first, unique string
+	}{
+		{"empty", []byte{4, 0}, "pass", "pass"},
+		{"distinct", []byte{4, 4, 1, 0, 7, 0}, "pass", "pass"},
+		{"duplicate", []byte{4, 6, 1, 0, 7, 0, 1, 0}, "pass", "fail"},
+		// The same unknown identifier can have more than one QUIC varint encoding.
+		{"unknown duplicate", []byte{4, 5, 0x21, 0, 0x40, 0x21, 1}, "pass", "fail"},
+		{"truncated frame", []byte{4, 2, 1}, "blocked", "blocked"},
+		{"wrong first", []byte{0x21, 0}, "fail", "not-exercised"},
+		{"incomplete", []byte{4, 1, 1}, "pass", "blocked"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target, opt := rawHTTP3Fixture(t, "http3", func(t *testing.T, c *quic.Conn) {
+				// RFC 9114 section 6.2. Unused streams may close before their type.
+				if unused := writeUni3(t, c, nil); unused != nil {
+					closeFixture(t, unused)
+				}
+				// QPACK may start before the control stream.
+				writeUni3(t, c, []byte{2})
+				control := writeUni3(t, c, append([]byte{0}, tc.frames...))
+				if tc.first == "blocked" && control != nil {
+					closeFixture(t, control)
+				}
+				serveHTTP3HeadData(t, c)
+			})
+			r := evaluate(t, target, opt)
+			expectControlResult(t, r, "R9114-6.2.1-01.02", tc.first)
+			expectControlResult(t, r, "R9114-7.2.4-03.01", tc.unique)
+		})
+	}
+}
+
+func expectControlResult(t *testing.T, r Report, id, want string) {
+	t.Helper()
+	if want == "pass" || want == "fail" {
+		expectRule(t, r, id, "control-stream", want)
+	} else {
+		expectCoverageGap(t, r, id, want)
+	}
+}
+
+func writeUni3(t *testing.T, c *quic.Conn, data []byte) *quic.SendStream {
+	t.Helper()
+	stream, err := c.OpenUniStreamSync(t.Context())
+	if err != nil {
+		t.Error(err)
+		return nil
+	}
+	if _, err = stream.Write(data); err != nil {
+		t.Error(err)
+	}
+	return stream
+}
+
 func TestHTTP3HeadData(t *testing.T) {
 	target, opt := rawHTTP3Fixture(t, "http3", serveHTTP3HeadData)
+	opt.Timeout = 500 * time.Millisecond
 	r := evaluate(t, target, opt)
+	// Missing control stream evidence cannot erase observed HEAD violations.
+	expectCoverageGap(t, r, "R9114-6.2.1-01.02", "blocked")
+	expectCoverageGap(t, r, "R9114-7.2.4-03.01", "blocked")
 	expectRule(t, r, noBody, "head", "fail")
 	expectRule(t, r, "R9114-4.2-02.01", "head", "fail")
 }

@@ -1,0 +1,124 @@
+package verify
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/quicvarint"
+)
+
+type control3 struct {
+	first     uint64
+	hasFirst  bool
+	duplicate bool
+	setting   uint64
+	count     int
+	err       error
+}
+
+// RFC 9114 section 6.2.1. The server may open QPACK streams first.
+// Identify the control stream by its type, independently of its stream ID.
+func observeControl3(ctx context.Context, conn *quic.Conn) *control3 {
+	deadline, _ := ctx.Deadline()
+	for range 16 {
+		stream, err := conn.AcceptUniStream(ctx)
+		if err != nil {
+			return &control3{err: err}
+		}
+		if err = stream.SetReadDeadline(deadline); err != nil {
+			return &control3{err: err}
+		}
+		r := bufio.NewReader(stream)
+		kind, err := quicvarint.Read(r)
+		// RFC 9114 section 6.2. An untyped stream may be closed or reset.
+		if _, reset := errors.AsType[*quic.StreamError](err); reset || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			continue
+		}
+		if err != nil {
+			return &control3{err: err}
+		}
+		if kind == 0 {
+			return readControl3(r)
+		}
+	}
+	return &control3{err: errors.New("control stream not identified within 16 streams")}
+}
+
+// RFC 9114 sections 6.2.1 and 7.1. A different type contradicts the
+// rule immediately. A SETTINGS pass requires a complete frame.
+func readControl3(r *bufio.Reader) *control3 {
+	first, err := quicvarint.Read(r)
+	c := &control3{first: first, err: err}
+	if err == nil && first == 4 {
+		c.err = c.settings(r)
+	} else {
+		c.hasFirst = err == nil
+	}
+	return c
+}
+
+// RFC 9114 section 7.2.4. Compare decoded identifiers, including
+// unknown settings. A partial list cannot establish uniqueness.
+func (c *control3) settings(r *bufio.Reader) error {
+	size, err := quicvarint.Read(r)
+	if err != nil {
+		return err
+	}
+	if size > 64<<10 {
+		return errFrameLimit
+	}
+	data := make([]byte, size)
+	if _, err = io.ReadFull(r, data); err != nil {
+		return err
+	}
+	c.hasFirst = true
+	values := bytes.NewReader(data)
+	seen := map[uint64]bool{}
+	for values.Len() > 0 {
+		id, err := quicvarint.Read(values)
+		if err != nil {
+			return err
+		}
+		if _, err = quicvarint.Read(values); err != nil {
+			return err
+		}
+		if seen[id] {
+			c.duplicate = true
+			c.setting = id
+			return nil
+		}
+		seen[id] = true
+		c.count++
+	}
+	return nil
+}
+
+func (a audit) controlStream(c *control3) {
+	const first = "R9114-6.2.1-01.02"
+	const unique = "R9114-7.2.4-03.01"
+	a.scenario = "control-stream"
+	a.evidence = "HTTP/3 server control stream on the HEAD connection"
+	if !c.hasFirst {
+		a.block(first, c.err.Error())
+		a.block(unique, "No initial SETTINGS available")
+		return
+	}
+	a.check(first, "SETTINGS as the first frame", fmt.Sprintf("First frame type 0x%x", c.first), c.first == 4)
+	if c.first != 4 {
+		return
+	}
+	if c.err != nil {
+		a.block(unique, "Incomplete SETTINGS: "+c.err.Error())
+		return
+	}
+	observed := fmt.Sprintf("%d distinct setting IDs", c.count)
+	if c.duplicate {
+		observed = fmt.Sprintf("Repeated setting ID 0x%x", c.setting)
+	}
+	a.check(unique, "Each setting ID appears at most once", observed, !c.duplicate)
+}

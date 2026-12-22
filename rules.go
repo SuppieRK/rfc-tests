@@ -24,23 +24,24 @@ func loadRules() map[string]RuleDetails {
 	rules := make(map[string]RuleDetails)
 	for line := range strings.Lines(reference) {
 		columns := strings.Split(strings.TrimSpace(line), " | ")
-		if len(columns) != 5 || !strings.HasPrefix(columns[0], "| ") || columns[0] == "| Rule" {
+		if len(columns) != 7 || !strings.HasPrefix(columns[0], "| ") || columns[0] == "| #" {
 			continue
 		}
-		id := strings.TrimPrefix(columns[0], "| ")
-		condition, sentence, ok := strings.Cut(columns[3], " &mdash; ")
+		// Row numbers and suite names are for readers. IDs remain stable.
+		id, sources, level, description := columns[1], columns[3], columns[4], columns[5]
+		condition, sentence, ok := strings.Cut(description, " &mdash; ")
 		if !ok {
 			sentence = condition
 			condition = ""
 		}
-		links := strings.Split(columns[1], ", ")
+		links := strings.Split(sources, ", ")
 		for i, label := range links {
 			_, link, _ := strings.Cut(label, "](")
 			links[i] = strings.TrimSuffix(link, ")")
 		}
 		rules[id] = RuleDetails{
 			Source: links[0], RelatedSources: links[1:],
-			Level: columns[2], Condition: html.UnescapeString(condition),
+			Level: level, Condition: html.UnescapeString(condition),
 			Requirement: html.UnescapeString(sentence),
 		}
 	}

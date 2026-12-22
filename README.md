@@ -205,7 +205,7 @@ Declare `longestMethodBytes` (4–63) or `targetLimitBytes` (8–32768) only for
 
 ## Coverage and evidence
 
-**A zero exit code does not prove full conformance.** See the [rule reference](RULES.md) and [implemented plan](internal/verify/plan.go) (`origin-wire-9`). It uses only network exchanges, never follows redirects and performs no benchmarks.
+**A zero exit code does not prove full conformance.** See the [rule reference](RULES.md) and [implemented plan](internal/verify/plan.go) (`origin-wire-10`). It uses only network exchanges, never follows redirects and performs no benchmarks. The published `0.1.3` images use the [previous plan](https://github.com/SuppieRK/rfc-tests/blob/0.1.3/RULES.md). [Build locally](CONTRIBUTING.md#test-a-local-build-with-your-server) to use the new control checks.
 
 - `complete` is true when all selected checks finish. A failed readiness check blocks only the checks that depend on it. Check the bind address, port, authority, status and exact file bytes first.
 - `inventoryComplete` remains false. A `not-exercised` rule lacked an applicable observation. An `unimplemented` gap has no check.
@@ -228,7 +228,7 @@ A reset counts as closure only after a response with a known boundary. It cannot
 
 ### Other protocols
 
-- [HTTP/2](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.2) and [HTTP/3](https://www.rfc-editor.org/rfc/rfc9114.html#section-4.2) are experimental. The client reads raw GET and HEAD frames and checks field names, connection fields, pseudo-field order and status. HTTP/2 also checks initial SETTINGS and frame size. Framing, compression and QUIC coverage is partial. Neither h2spec nor h3spec runs.
+- [HTTP/2](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.2) and [HTTP/3](https://www.rfc-editor.org/rfc/rfc9114.html#section-4.2) are experimental. The client reads raw GET and HEAD frames and checks field names, connection fields, pseudo-field order and status. The current source also checks the [HTTP/2 PING acknowledgement](https://www.rfc-editor.org/rfc/rfc9113.html#section-6.7) and the [first HTTP/3 control frame](https://www.rfc-editor.org/rfc/rfc9114.html#section-6.2.1) for SETTINGS and [duplicate IDs](https://www.rfc-editor.org/rfc/rfc9114.html#section-7.2.4) on the HEAD connection. A timeout blocks the check. Coverage of framing, compression and QUIC remains partial.
 - WebSocket uses [Autobahn Testsuite](https://github.com/crossbario/autobahn-testsuite) cases `6.2.3`, `6.3.1` and `6.3.2` for fragmented text and invalid UTF-8. Go handles [Upgrade](https://www.rfc-editor.org/rfc/rfc6455.html#section-4), [HTTP/2 CONNECT](https://www.rfc-editor.org/rfc/rfc8441.html#section-5) and [HTTP/3 CONNECT](https://www.rfc-editor.org/rfc/rfc9220.html#section-3). It reads the original HTTP/2 and HTTP/3 CONNECT response fields and checks the handshake, Ping/Pong, flags, control frames, selected Close codes and closure. Reports include the upstream case and result. Extensions are outside this plan.
 - SSE checks opening status, media type, charset, UTF-8, lines and blocks. Browser dispatch, retry and replay are outside the sender checks.
 

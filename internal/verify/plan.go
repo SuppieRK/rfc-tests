@@ -16,9 +16,9 @@ var sharedWS = strings.Fields(`R6455-5.2-02.01 R6455-5.5-01.01 R6455-5.5-01.02 R
  R6455-4.2.2-06.02 R6455-4.2.2-07.02 R6455-5.1-02.01 R6455-5.4-01.02
  R6455-5.5.1-03.01 R6455-5.6-01.01 R6455-7.1.7-01.01 R6455-8.1-01.01`)
 var plannedRules = map[string][]string{
-	"http2": append(strings.Fields(`R9113-3.3-01.02 R9113-3.4-02.01 R9113-3.4-02.02 R9113-4.1-02.01
+	"http2": append(strings.Fields(`R9113-6.7-02.01 R9113-3.3-01.02 R9113-3.4-02.01 R9113-3.4-02.02 R9113-4.1-02.01
  R9113-8.2-01.01 R9113-8.2.2-01.01 R9113-8.3-01.01 R9113-8.3-01.02 R9113-8.3-01.03 R9113-8.3-01.04 R9113-8.3.2-01.01`), sharedHTTP...),
-	"http3": append(strings.Fields(`R9114-3.2-01.01 R9114-3.2-01.02 R9114-4.2-01.01 R9114-4.2-02.01
+	"http3": append(strings.Fields(`R9114-6.2.1-01.02 R9114-7.2.4-03.01 R9114-3.2-01.01 R9114-3.2-01.02 R9114-4.2-01.01 R9114-4.2-02.01
  R9114-4.3-01.01 R9114-4.3-01.02 R9114-4.3-01.03 R9114-4.3-02.01 R9114-4.3.2-01.01`), sharedHTTP...),
 	"sse":              strings.Fields("SSE-01 SSE-02 SSE-03 SSE-04 SSE-05 SSE-06 SSE-07"),
 	"upgrade":          append([]string{"R6455-4.2.2-08.01", "R6455-4.2.2-08.02", "R6455-4.2.2-08.03", "R6455-4.2.2-09.04", "R6455-5.5.1-05.01"}, sharedWS...),
@@ -167,13 +167,7 @@ func (r *Report) summarize(jobs []contracts.Job) {
 
 func (r *Report) protocolGaps(i int, category string) {
 	// Named gaps describe concrete omissions, not an exhaustive inventory.
-	switch category {
-	case "http2":
-		r.gap(i, "R9113-6.7-02.01", "unimplemented", "Experimental HTTP/2 coverage excludes server responses to client PING")
-	case "http3":
-		r.gap(i, "R9114-6.2.1-01.02", "unimplemented", "Experimental HTTP/3 coverage excludes control stream startup")
-		r.gap(i, "R9114-7.2.4-03.01", "unimplemented", "Duplicate HTTP/3 settings are not observed")
-	case "websocket":
+	if category == "websocket" {
 		r.gap(i, "R6455-5.1-01.01", "unimplemented", "Unmasked client frame handling is outside the selected cases")
 		r.gap(i, "R6455-5.2-02.02", "unimplemented", "Unnegotiated client reserved bits are outside the selected cases")
 		r.gap(i, "R6455-5.2-03.01", "unimplemented", "Unknown client opcodes are outside the selected cases")

@@ -26,6 +26,8 @@ const (
 // An exchange keeps response headers separate from a body read error. In
 // particular, an EventSource opening is observable even if the stream is cut.
 type exchange struct {
+	control        *control3
+	ping           *pingReply
 	firstFrame     string
 	ack, oversized bool
 	sections       []fieldSection

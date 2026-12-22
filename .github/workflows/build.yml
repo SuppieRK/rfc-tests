@@ -92,7 +92,17 @@ jobs:
       fail-fast: false
       matrix:
         server: [nginx, apache, node, jetty]
+        include:
+          - server: nginx-http2
+            target: http2
+            protocol: HTTP/2
+          - server: nginx-http3
+            target: http3
+            protocol: HTTP/3
     env:
+      COMPOSE_FILE: check.yaml
+      PROTOCOL: ${{ matrix.protocol || 'HTTP/1.1' }}
+      TARGET_FILE: ./testdata/${{ matrix.target || 'http1' }}-only.json
       SERVER_IMAGE: sample-${{ matrix.server }}:local
       VALIDATOR_IMAGE: rfc-tests:local
       RFC_TESTS_FORMAT: json
@@ -101,17 +111,32 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Prepare a temporary certificate for nginx
+        if: matrix.target
+        run: |
+          mkdir -p "$RUNNER_TEMP/trust"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=app.example.test \
+            -addext subjectAltName=DNS:app.example.test \
+            -keyout "$RUNNER_TEMP/origin.key" -out "$RUNNER_TEMP/trust/origin-ca.pem"
+          echo "CA_DIR=$RUNNER_TEMP/trust" >> "$GITHUB_ENV"
+          echo "NGINX_KEY=$RUNNER_TEMP/origin.key" >> "$GITHUB_ENV"
+          echo "COMPOSE_FILE=check.yaml:testdata/servers/nginx-tls.yaml" >> "$GITHUB_ENV"
       - name: Build isolated images
+        env:
+          ORIGIN: ${{ matrix.target && 'nginx' || matrix.server }}
         run: |
           docker build --platform linux/amd64 --target http-only -t "$VALIDATOR_IMAGE" .
-          docker build --platform linux/amd64 -f testdata/servers/Dockerfile --target "${{ matrix.server }}" -t "$SERVER_IMAGE" testdata
+          docker build --platform linux/amd64 -f testdata/servers/Dockerfile --target "$ORIGIN" -t "$SERVER_IMAGE" testdata
       - name: Check that the CLI reports the selected server
         run: |
-          docker compose -f check.yaml run --rm -T validator > report.json
-          jq -e '
+          docker compose run --rm -T validator > report.json
+          jq -e --arg protocol "$PROTOCOL" '
+            def passed($id): any(.findings[]; .rule == $id and .outcome == "pass");
             .revision == "report-3" and .failOn == "none" and .exitCode == 0 and
             .complete and (.scopes | length) == 1 and .scopes[0].gate == "ready" and
-            .scopes[0].observedProtocol == "HTTP/1.1" and
+            .scopes[0].observedProtocol == $protocol and
+            ($protocol != "HTTP/2" or passed("R9113-6.7-02.01")) and
+            ($protocol != "HTTP/3" or (passed("R9114-6.2.1-01.02") and passed("R9114-7.2.4-03.01"))) and
             ([.findings[] | select(.rule == "R9110-9.3.2-01.01") | .outcome] | unique == ["pass"]) and
             all(.findings[]; .level != null and .requirement != null)
           ' report.json
@@ -124,7 +149,7 @@ jobs:
           diff -u expected.txt actual.txt
           jq -e '.violations.RFC == ([.findings[] | select(.outcome == "fail") | .rule] | unique | length)' report.json
       - if: always()
-        run: docker compose -f check.yaml down -v
+        run: docker compose down -v
 
   sonarqube:
     name: SonarQube
