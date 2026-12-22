@@ -219,7 +219,7 @@ func (w *reportWriter) missingSettings(r verify.Report) {
 
 func (w *reportWriter) section(a row, s verify.Scope) string {
 	outcome := a.outcome
-	if a.kind == "gap" && a.setting == "echoPath" && (a.id == "R9112-6.3-03.01" || a.id == "R9112-7.1-03.02") {
+	if a.missingFraming {
 		return "framing"
 	}
 	if a.kind == "gap" && outcome != "blocked" && outcome != "unimplemented" {

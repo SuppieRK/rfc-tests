@@ -1,9 +1,12 @@
 package verify
 
 import (
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // RFC 9110 sections 9.1 and 15.6.2. A plain HEAD after a successful GET.
@@ -64,4 +67,57 @@ func TestHalfCloseDenied(t *testing.T) {
 		serveIdentity(w, q)
 	})
 	expectCoverageGap(t, r, "R9112-9.6-05.02", "unobservable")
+}
+
+// RFC 9112 section 3.2.2. A silent close cannot explain a refusal.
+// A timeout leaves the exchange unfinished.
+func TestAbsoluteFormNoResponse(t *testing.T) {
+	for _, tc := range []struct{ end, state string }{
+		{"EOF", "unobservable"}, {"reset", "unobservable"}, {"timeout", "blocked"},
+	} {
+		t.Run(tc.end, func(t *testing.T) {
+			s := httptest.NewServer(closeCoded(silentAbsoluteForm(t, tc.end)))
+			defer s.Close()
+			r := evaluate(t, fixture(t, s, "/file"), Options{Timeout: 300 * time.Millisecond})
+			expectCoverageGap(t, r, "R9112-3.2.2-03.01", tc.state)
+		})
+	}
+}
+
+// RFC 9112 section 9.6. A silent EOF after the controls does not
+// prove whether the origin cancelled the half-closed GET.
+func TestHalfCloseSilent(t *testing.T) {
+	var gets atomic.Int32
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.Method == "GET" && gets.Add(1) > 2 {
+			raw(t, w, "")
+			return
+		}
+		serveIdentity(w, q)
+	})
+	expectCoverageGap(t, r, "R9112-9.6-05.02", "unobservable")
+}
+
+func silentAbsoluteForm(t *testing.T, end string) http.HandlerFunc {
+	t.Helper()
+	return func(w http.ResponseWriter, q *http.Request) {
+		if !q.URL.IsAbs() || q.Method != "GET" {
+			serveIdentity(w, q)
+			return
+		}
+		c, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer closeFixture(t, c)
+		switch end {
+		case "reset":
+			if err := c.(*net.TCPConn).SetLinger(0); err != nil {
+				t.Error(err)
+			}
+		case "timeout":
+			waitForClientClose(t, c)
+		}
+	}
 }

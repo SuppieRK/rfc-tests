@@ -26,6 +26,7 @@ import (
 )
 
 const (
+	maxSocketFrames   = 128
 	webSocketAccept   = "Sec-WebSocket-Accept"
 	rejectInvalidUTF8 = "R6455-8.1-01.01"
 	fragmentReception = "R6455-5.4-01.02"
@@ -45,7 +46,7 @@ type socket struct {
 	status      int
 	fields      http.Header
 	key         string
-	upstream    io.Reader
+	upstream    io.ReadWriter
 	frameNumber int
 }
 
@@ -156,23 +157,40 @@ func (c socket) sendPing() (string, error) {
 
 // RFC 6455 sections 5.5 and 5.6. A greeting is independent of the
 // requested echo or Pong. Keep the connection's read deadline and frame cap.
-func (c *socket) awaitReply(a audit, ping, echo string) (ws.OpCode, []byte, error) {
-	for {
-		op, data, err := c.receive(a, ping)
-		if err != nil || op == ws.OpClose || op == ws.OpPong {
-			return op, data, err
-		}
-		if op == ws.OpText && echo != "" && (string(data) == echo || (echo == validText && !utf8.Valid(data))) {
-			return op, data, nil
-		}
+func (c *socket) awaitReply(a audit, ping, echo string, limit int) (ws.OpCode, []byte, error) {
+	// Keep the original frames for one bounded message. Forward the
+	// matching reply and subsequent close handshake to Autobahn verbatim.
+	reader := c.Reader
+	var pending bytes.Buffer
+	if c.upstream != nil {
+		c.Reader = io.TeeReader(reader, &pending)
 	}
+	for range limit {
+		op, data, err := c.receive(a, ping)
+		if err == nil && op != ws.OpClose && op != ws.OpPong && !matchesText(op, data, echo) {
+			pending.Reset()
+			continue
+		}
+		if c.upstream != nil {
+			c.Reader = io.TeeReader(reader, c.upstream)
+			if _, writeErr := pending.WriteTo(c.upstream); writeErr != nil {
+				return 0, nil, writeErr
+			}
+		}
+		return op, data, err
+	}
+	return 0, nil, fmt.Errorf("no attributable reply within %d messages", limit)
+}
+
+func matchesText(op ws.OpCode, data []byte, echo string) bool {
+	return op == ws.OpText && echo != "" && (string(data) == echo || (echo == validText && !utf8.Valid(data)))
 }
 
 // Reassemble a bounded message, allowing control frames between fragments.
 func (c *socket) receive(a audit, ping string) (ws.OpCode, []byte, error) {
 	var data []byte
 	var first ws.OpCode
-	for c.frameNumber < 128 {
+	for c.frameNumber < maxSocketFrames {
 		c.frameNumber++
 		frame, err := c.readFrame(a, c.frameNumber, first != 0, len(data))
 		if err != nil {
@@ -272,7 +290,7 @@ func (r *Report) ping(ctx context.Context, o Options, i int, j contracts.Job) {
 		if err != nil {
 			return err
 		}
-		op, _, err := c.awaitReply(a, ping, "")
+		op, _, err := c.awaitReply(a, ping, "", maxSocketFrames)
 		if err != nil {
 			return err
 		}
@@ -362,7 +380,7 @@ func (a audit) unfragmentedEcho(ctx context.Context, o Options, j contracts.Job)
 		if err := c.send(ws.OpText, true, []byte(validText)); err != nil {
 			return err
 		}
-		op, data, err := c.awaitReply(a, "", validText)
+		op, data, err := c.awaitReply(a, "", validText, maxSocketFrames)
 		if err != nil {
 			return err
 		}
@@ -415,7 +433,6 @@ func (a audit) runTextCase(ctx context.Context, o Options, j contracts.Job, tc t
 	err := o.withSocket(ctx, j, func(c socket) error {
 		if peer != nil {
 			c.upstream = peer
-			c.Reader = io.TeeReader(c.Reader, peer)
 		}
 		return a.textCase(c, tc, matched)
 	})
@@ -447,7 +464,7 @@ func (a audit) textCase(c socket, tc textCase, matched bool) error {
 	if tc.reject {
 		return a.invalidTextResponse(c)
 	}
-	op, data, err := c.awaitReply(a, "", validText)
+	op, data, err := c.awaitReply(a, "", validText, maxSocketFrames)
 	if err != nil {
 		return err
 	}
@@ -488,7 +505,7 @@ func (a audit) invalidTextResponse(c socket) error {
 	// A peer may already have closed. Only its response can establish
 	// whether it processed the subsequent Ping or echoed this message.
 	ping, _ := c.sendPing()
-	op, _, err := c.awaitReply(a, ping, invalidText)
+	op, _, err := c.awaitReply(a, ping, invalidText, maxSocketFrames)
 	if op == ws.OpPong {
 		a.evidence += ", matching Pong after text"
 	}

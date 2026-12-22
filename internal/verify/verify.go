@@ -88,7 +88,7 @@ func (r Report) ExitCode() int {
 	return 0
 }
 
-const inventoryRevision = "origin-wire-15"
+const inventoryRevision = "origin-wire-16"
 const statusLine = "R9112-4-01.01"
 const noBody = "R9110-9.3.2-01.01"
 const headLength = "R9110-8.6-03.02"
@@ -191,12 +191,7 @@ func (r *Report) checkHead(ctx context.Context, opt Options, i int, j contracts.
 	a := audit{r, i, "head", fmt.Sprintf("GET 200 (%d identity octets), HEAD %d on a separate connection", len(j.Fixture.IdentityHex)/2, head.code)}
 	a.response(head, "HEAD", false)
 
-	// RFC 9110 section 9.3.2, independent of the advertised length.
-	if !head.ended("HEAD") && len(head.body) == 0 {
-		a.block(noBody, "response boundary unavailable")
-	} else {
-		a.check(noBody, "No response content", fmt.Sprintf("%d octets after the header section", len(head.body)), len(head.body) == 0)
-	}
+	a.headContent(head.body, head.ended("HEAD"))
 	if head.code == 200 {
 		a.headRange(ctx, opt, j, head.fields)
 	}
@@ -216,6 +211,16 @@ func (r *Report) checkHead(ctx context.Context, opt Options, i int, j contracts.
 		}
 		a.check(headLength, fmt.Sprintf("Content-Length equals %d", len(j.Fixture.IdentityHex)/2), "Content-Length "+length, n == uint64(len(j.Fixture.IdentityHex)/2))
 	}
+}
+
+// RFC 9110 section 9.3.2. Any content disproves the obligation,
+// even if the client stopped capturing before the stream ended.
+func (a audit) headContent(body []byte, ended bool) {
+	if !ended && len(body) == 0 {
+		a.block(noBody, "response boundary unavailable")
+		return
+	}
+	a.check(noBody, "No response content", fmt.Sprintf("%d content octets observed", len(body)), len(body) == 0)
 }
 
 // RFC 9110 sections 9.1 and 15.6.2. The control GET established the

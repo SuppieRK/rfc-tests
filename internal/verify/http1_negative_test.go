@@ -327,6 +327,7 @@ func TestResponseFieldViolations(t *testing.T) {
 		{"wrong weekday", "Last-Modified", []string{"Sun, 31 Dec 2016 23:59:60 GMT"}, []string{format}},
 		{"ISO 8601", "Last-Modified", []string{"2026-01-01T00:00:00Z"}, []string{format}},
 		{"RFC 850", "Last-Modified", []string{"Thursday, 01-Jan-26 00:00:00 GMT"}, []string{format}},
+		{"missing leading zero", "Date", []string{"Sun, 6 Nov 1994 08:49:37 GMT"}, []string{format}},
 		{"space inside time", "Last-Modified", []string{"Thu, 01 Jan 2026 00:00: 00 GMT"}, []string{format, spaces}},
 		{"extra space", "Last-Modified", []string{"Thu,  01 Jan 2026 00:00:00 GMT"}, []string{format, spaces}},
 		{"repeated date", "Date", []string{date, date}, []string{repeated}},
@@ -360,4 +361,10 @@ func TestRecognizedCodingUndecoded(t *testing.T) {
 	r := codingOrigin(t, true)
 	expectRule(t, r, "R9112-6.1-08.01", "unknown-coding", "pass")
 	expectRule(t, r, "R9112-7.2-01.01", "transfer-gzip", "fail")
+}
+
+// RFC 9110 section 5.3. Equal values still repeat a non-list field.
+func TestRepeatedContentLength(t *testing.T) {
+	r := responseForMethod(t, "HEAD", "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nContent-Length: 10\r\nConnection: close\r\n\r\n")
+	expectRule(t, r, "R9110-5.3-01.01", "head", "fail")
 }

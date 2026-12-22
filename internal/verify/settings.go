@@ -109,3 +109,9 @@ func capacityExclusion(j contracts.Job, jobs []contracts.Job) (Gap, bool) {
 	}
 	return missingSetting("a capacity sample"), true
 }
+
+// MissingFramingCheck identifies the two framing checks that depend
+// on an echo route and need to stay visible in short reports.
+func (g Gap) MissingFramingCheck() bool {
+	return g.Setting == "echoPath" && (g.Rule == codingPrecedenceRule || g.Rule == chunkOverflowRule)
+}

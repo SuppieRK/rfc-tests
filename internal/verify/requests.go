@@ -99,9 +99,9 @@ func (r *Report) checkRequests(ctx context.Context, o Options, i int, j contract
 // RFC 9110 sections 13.1.2 and 15.4.5, RFC 9112 section 6.3.
 // An existing representation suffices. The wildcard needs
 // no client-side interpretation of opaque entity tags.
-func (r *Report) checkConditional(ctx context.Context, o Options, i int, j contracts.Job, get observation) {
-	a := audit{r, i, "not-modified", "Wildcard after matching identity GET"}
-	x := a.fileGET(ctx, o, j, wireField{"if-none-match", "*"})
+func (f *fileChecks) checkConditional(ctx context.Context) {
+	a := f.audit("not-modified", "Wildcard after matching identity GET")
+	x := f.get(ctx, a, wireField{"if-none-match", "*"})
 	if x.err != nil {
 		a.block(ifNoneMatchRule, x.err.Error())
 		return
@@ -111,22 +111,16 @@ func (r *Report) checkConditional(ctx context.Context, o Options, i int, j contr
 		return
 	}
 	a.check(ifNoneMatchRule, "304 for an existing representation", strconv.Itoa(x.code), x.code == 304)
-	if x.code != 304 {
+	if x.code != 304 || !comparableRepresentation(f.control, x) {
 		return
 	}
-	if !a.notModified(j, get, x) {
-		return
-	}
-	r.checkPrecedence(ctx, o, i, j, get)
+	f.checkPrecedence(ctx)
 	// RFC 9110 section 14.2. First establish the 304 without Range.
-	b := audit{r, i, "conditional-range", "Repeat the established conditional GET with a byte range"}
-	y := b.fileGET(ctx, o, j, firstByte, wireField{"if-none-match", "*"})
-	if y.err != nil || !comparableRepresentation(get, y) || !slices.Contains([]int{200, 206, 304, 416}, y.code) {
+	b := f.audit("conditional-range", "Repeat the established conditional GET with a byte range")
+	y := f.get(ctx, b, firstByte, wireField{"if-none-match", "*"})
+	if y.err != nil || !comparableRepresentation(f.control, y) || !slices.Contains([]int{200, 206, 304, 416}, y.code) {
 		b.block("R9110-14.2-04.01", "Could not compare conditional responses")
 		return
-	}
-	if y.code == 304 {
-		b.notModified(j, get, y)
 	}
 	b.check("R9110-14.2-04.01", "Preserve 304 despite Range", strconv.Itoa(y.code), y.code == 304)
 }
@@ -352,8 +346,8 @@ func (r *Report) checkMalformedFields(ctx context.Context, o Options, i int, j c
 
 // RFC 9110 sections 13.1.1 and 13.1.2. The same weak tag cannot satisfy
 // If-Match, but it does match for If-None-Match on this stable resource.
-func (r *Report) checkTags(ctx context.Context, o Options, i int, j contracts.Job, get observation) {
-	tags := get.fields.Values("ETag")
+func (f *fileChecks) checkTags(ctx context.Context) {
+	tags := f.control.fields.Values("ETag")
 	if len(tags) != 1 || !entityTag.MatchString(tags[0]) || len(tags[0]) > 4096 {
 		return
 	}
@@ -365,18 +359,15 @@ func (r *Report) checkTags(ctx context.Context, o Options, i int, j contracts.Jo
 		{"weak-if-match", "R9110-13.1.1-01.03", "If-Match", 412},
 		{"weak-if-none-match", "R9110-13.1.2-01.03", "If-None-Match", 304},
 	} {
-		if tc.field == "If-Match" && !r.ifMatchControl(ctx, o, i, j, get) {
-			r.gap(i, tc.id, "unobservable", "The nonmatching If-Match control did not establish tag comparison")
+		if tc.field == "If-Match" && !f.ifMatchControl(ctx) {
+			f.report.gap(f.scope, tc.id, "unobservable", "The nonmatching If-Match control did not establish tag comparison")
 			continue
 		}
-		a := audit{r, i, tc.name, tc.field + " with weak form of the current entity tag"}
-		x := a.fileGET(ctx, o, j, wireField{strings.ToLower(tc.field), weak})
-		if x.err != nil || !slices.Contains([]int{200, 304, 412}, x.code) || (x.code == 200 && !x.echoesIdentity(j)) || (x.fields.Get("ETag") != "" && x.fields.Get("ETag") != tags[0]) {
+		a := f.audit(tc.name, tc.field+" with weak form of the current entity tag")
+		x := f.get(ctx, a, wireField{strings.ToLower(tc.field), weak})
+		if x.err != nil || !slices.Contains([]int{200, 304, 412}, x.code) || (x.code == 200 && !x.echoesIdentity(f.job)) || (x.fields.Get("ETag") != "" && x.fields.Get("ETag") != tags[0]) {
 			a.block(tc.id, "No comparable conditional response")
 			continue
-		}
-		if x.code == 304 {
-			a.notModified(j, get, x)
 		}
 		a.check(tc.id, strconv.Itoa(tc.status), strconv.Itoa(x.code), x.code == tc.status)
 	}

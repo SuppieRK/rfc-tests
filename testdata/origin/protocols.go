@@ -89,7 +89,18 @@ func websocket(w http.ResponseWriter, q *http.Request) {
 	}
 	w.WriteHeader(200)
 	w.(http.Flusher).Flush()
-	echoSocket(stream{q.Body, w})
+	// Exercise unsolicited messages on both extended CONNECT carriers.
+	// The HTTP/1.1 fixture remains the control without greetings.
+	greetAndEcho(stream{q.Body, w})
+}
+
+func greetAndEcho(rw io.ReadWriter) {
+	for range 2 {
+		if wsutil.WriteServerText(rw, []byte("welcome")) != nil {
+			return
+		}
+	}
+	echoSocket(rw)
 }
 func echoSocket(rw io.ReadWriter) {
 	for {

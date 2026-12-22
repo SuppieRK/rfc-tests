@@ -347,3 +347,113 @@ func TestRangeOnHead(t *testing.T) {
 	})
 	expectRule(t, r, "R9110-14.2-02.02", "head-range", "fail")
 }
+
+// RFC 9110 sections 5.6.7 and 8.8.2.1. The leap second falls strictly
+// between the last regular second of December and January midnight.
+func TestLeapSecondOrder(t *testing.T) {
+	const leap = "Sat, 31 Dec 2016 23:59:60 GMT"
+	for _, tc := range []struct{ date, modified, outcome string }{
+		{"Sat, 31 Dec 2016 23:59:59 GMT", leap, "fail"},
+		{leap, leap, "pass"},
+		{leap, "Sun, 01 Jan 2017 00:00:00 GMT", "fail"},
+		{"Sun, 01 Jan 2017 00:00:00 GMT", leap, "pass"},
+	} {
+		s := httptest.NewServer(closeCoded(func(w http.ResponseWriter, q *http.Request) {
+			w.Header().Set("Date", tc.date)
+			w.Header().Set("Last-Modified", tc.modified)
+			serveIdentity(w, q)
+		}))
+		target := fixture(t, s, "/")
+		target.Suites["http1"][0].HasClock = new(true)
+		r := evaluate(t, target, Options{})
+		s.Close()
+		expectRule(t, r, "R9110-8.8.2.1-02.01", "get", tc.outcome)
+	}
+}
+
+func TestLeapSecondPreconditions(t *testing.T) {
+	const leap = "Sat, 31 Dec 2016 23:59:60 GMT"
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		w.Header().Set("Last-Modified", leap)
+		if q.Header.Get("If-Modified-Since") == leap {
+			w.WriteHeader(304)
+			return
+		}
+		if q.Header.Get("If-None-Match") == "*" {
+			if since := q.Header.Get("If-Modified-Since"); since == "" || since == "Sat, 31 Dec 2016 23:59:59 GMT" {
+				w.WriteHeader(304)
+				return
+			}
+		}
+		serveIdentity(w, q)
+	})
+	expectRule(t, r, "R9110-13.1.3-02.04", "if-modified-since", "pass")
+	expectRule(t, r, "R9110-13.1.3-01.01", "if-none-match-precedence", "pass")
+}
+
+// RFC 9110 sections 8.6 and 15.4.5. A 304 can preserve precedence
+// while violating the length and metadata rules on the same response.
+func TestPrecedenceResponseMetadata(t *testing.T) {
+	handler := func(w http.ResponseWriter, q *http.Request) {
+		if q.Header.Get("If-None-Match") != "" && q.Header.Get("If-Modified-Since") != "" {
+			if q.ProtoMajor == 1 {
+				raw(t, w, "HTTP/1.1 304 Not Modified\r\nContent-Length: 99\r\nConnection: close\r\n\r\n")
+			} else {
+				w.WriteHeader(304)
+			}
+			return
+		}
+		staticRepresentation(w, q)
+	}
+	h2, o2 := http2Fixture(t, "http2", false, handler)
+	h3, o3 := http3Fixture(t, "http3", handler)
+	const scenario = "if-none-match-precedence"
+	plain := publicOrigin(t, handler)
+	for _, r := range []Report{plain, evaluate(t, h2, o2), evaluate(t, h3, o3)} {
+		expectRule(t, r, "R9110-13.1.3-01.01", scenario, "pass")
+		expectRule(t, r, "R9110-15.4.5-06.01", scenario, "fail")
+	}
+	expectRule(t, plain, "R9110-8.6-04.02", scenario, "fail")
+}
+
+// RFC 9110 section 9.3.2 applies to the second HEAD as well.
+func TestRangeHeadBody(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.Method == "HEAD" && q.Header.Get("Range") != "" {
+			raw(t, w, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n"+identity)
+			return
+		}
+		staticRepresentation(w, q)
+	})
+	expectRule(t, r, "R9110-9.3.2-01.01", "head-range", "fail")
+}
+
+// RFC 9110 section 14.2. A 200 alone does not establish that Range
+// was ignored, and an error page can have a different media type.
+func TestHeadRangeEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		code  int
+		value string
+	}{
+		{"partial metadata", 200, "bytes 0-0/10"},
+		{"error page", 416, "bytes */10"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+				if q.Method == "HEAD" && q.Header.Get("Range") != "" {
+					w.Header().Set("Content-Range", tc.value)
+					if tc.code == 200 {
+						w.Header().Set("Content-Length", "1")
+					} else {
+						w.Header().Set("Content-Type", "text/html")
+					}
+					w.WriteHeader(tc.code)
+					return
+				}
+				staticRepresentation(w, q)
+			})
+			expectRule(t, r, "R9110-14.2-02.02", "head-range", "fail")
+		})
+	}
+}

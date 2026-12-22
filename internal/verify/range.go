@@ -21,38 +21,38 @@ const (
 // The declared representation is nonempty, so byte 0 always exists.
 var byteRange = regexp.MustCompile(`(?i)^bytes ([0-9]+)-([0-9]+)/([0-9]+|\*)$`)
 
-func (r *Report) checkRange(ctx context.Context, o Options, i int, j contracts.Job, get observation) {
+func (f *fileChecks) checkRange(ctx context.Context) {
 	// RFC 9110 section 14.2. Use a private unit with a valid range
 	// specifier, distinct from a request for unsatisfiable bytes.
-	unit := audit{r, i, "unknown-range-unit", "GET with Range rfc-tests-unknown=0-0"}
-	other := unit.fileGET(ctx, o, j, wireField{"range", "rfc-tests-unknown=0-0"})
-	unit.ignoredGET("R9110-14.2-02.03", j, get, other, 206, 416)
+	unit := f.audit("unknown-range-unit", "GET with Range rfc-tests-unknown=0-0")
+	other := f.get(ctx, unit, wireField{"range", "rfc-tests-unknown=0-0"})
+	unit.ignoredGET("R9110-14.2-02.03", f.job, f.control, other, 206, 416)
 
-	a := audit{r, i, "single-range", "GET with Range bytes=0-0 after matching identity GET"}
-	x := a.fileGET(ctx, o, j, firstByte)
+	a := f.audit("single-range", "GET with Range bytes=0-0 after matching identity GET")
+	x := f.get(ctx, a, firstByte)
 	if x.err != nil {
 		a.block(singleRangeRule, x.err.Error())
 		return
 	}
-	if x.code == 200 && x.echoesIdentity(j) {
-		r.gap(i, singleRangeRule, "inapplicable", "Origin returned the full representation as permitted by RFC 9110 section 14.2")
+	if x.code == 200 && x.echoesIdentity(f.job) {
+		f.report.gap(f.scope, singleRangeRule, "inapplicable", "Origin returned the full representation as permitted by RFC 9110 section 14.2")
 		return
 	}
 	if x.code == 206 && !a.singlePart(x) {
 		return
 	}
-	if x.code != 206 || !comparableRepresentation(get, x) {
+	if x.code != 206 || !comparableRepresentation(f.control, x) {
 		a.block(singleRangeRule, "No comparable single-range response")
 		return
 	}
-	r.checkUnsatisfiedRange(ctx, o, i, j)
-	r.checkIfRange(ctx, o, i, j, get)
-	r.checkMultipart(ctx, o, i, j, get)
+	f.checkUnsatisfiedRange(ctx)
+	f.checkIfRange(ctx)
+	f.checkMultipart(ctx)
 	a.fileResponse(x)
-	a.requiredMetadata(get, x)
+	a.requiredMetadata(f.control, x)
 	field := x.fields.Get(contentRange)
 	a.check(singleRangeRule, "Content-Range present", strconv.Quote(field), x.fields.Values(contentRange) != nil)
-	want, _ := hex.DecodeString(j.Fixture.IdentityHex)
+	want, _ := hex.DecodeString(f.job.Fixture.IdentityHex)
 	a.partialLength(x, len(want))
 	body, err := x.content(len(want))
 	if err != nil {
@@ -67,13 +67,13 @@ func (r *Report) checkRange(ctx context.Context, o Options, i int, j contracts.J
 
 // RFC 9110 sections 14.2 and 14.4. Exercise only after a 206.
 // Returning the whole representation remains a permitted choice.
-func (r *Report) checkUnsatisfiedRange(ctx context.Context, o Options, i int, j contracts.Job) {
-	size := len(j.Fixture.IdentityHex) / 2
+func (f *fileChecks) checkUnsatisfiedRange(ctx context.Context) {
+	size := len(f.job.Fixture.IdentityHex) / 2
 	field := fmt.Sprintf("bytes=%d-", size)
-	a := audit{r, i, "unsatisfied-range", "GET starting one byte beyond the last byte"}
-	x := a.fileGET(ctx, o, j, wireField{"range", field})
-	if x.echoesIdentity(j) {
-		r.gap(i, unsatisfiedRangeRule, "inapplicable", "Origin ignored Range")
+	a := f.audit("unsatisfied-range", "GET starting one byte beyond the last byte")
+	x := f.get(ctx, a, wireField{"range", field})
+	if x.echoesIdentity(f.job) {
+		f.report.gap(f.scope, unsatisfiedRangeRule, "inapplicable", "Origin ignored Range")
 		return
 	}
 	if x.err != nil || (x.code != 206 && x.code != 416) {
@@ -115,16 +115,16 @@ func (a audit) rangeBounds(field string, x observation, body, want []byte) {
 
 // RFC 9110 section 13.1.5. After a successful 206, send a stale strong
 // validator. A matching full representation proves that Range was ignored.
-func (r *Report) checkIfRange(ctx context.Context, o Options, i int, j contracts.Job, get observation) {
-	tags := get.fields.Values("ETag")
+func (f *fileChecks) checkIfRange(ctx context.Context) {
+	tags := f.control.fields.Values("ETag")
 	if len(tags) != 1 || !entityTag.MatchString(tags[0]) {
 		return
 	}
 	stale := differentTag(tags[0])
-	a := audit{r, i, "if-range", "A previous byte range succeeded. If-Range differs from the current entity tag"}
-	x := a.fileGET(ctx, o, j, firstByte, wireField{"if-range", stale})
+	a := f.audit("if-range", "A previous byte range succeeded. If-Range differs from the current entity tag")
+	x := f.get(ctx, a, firstByte, wireField{"if-range", stale})
 	const id = "R9110-13.1.5-03.01"
-	if x.err != nil || validatorsChanged(get, x) || (x.code != 206 && !x.echoesIdentity(j)) {
+	if x.err != nil || validatorsChanged(f.control, x) || (x.code != 206 && !x.echoesIdentity(f.job)) {
 		a.block(id, "No comparable range response")
 		return
 	}
@@ -155,12 +155,30 @@ func (a audit) headRange(ctx context.Context, o Options, j contracts.Job, head h
 	a.scenario = "head-range"
 	a.evidence = "HEAD returned 200. Added Range bytes=0-0"
 	x := a.fileRequest(ctx, o, j, "HEAD", firstByte)
-	switch {
-	case x.err != nil:
+	if x.err != nil {
 		a.block(id, x.err.Error())
-	case !comparableFields(head, x.fields) || (x.code != 200 && x.code != 206 && x.code != 416):
+		return
+	}
+	if x.framedStream() {
+		a.metadata(x.message, x.hasClock)
+	} else {
+		a.response(x, "HEAD", false)
+	}
+	a.headContent(x.body, x.framedStream() || x.ended("HEAD"))
+	span := x.fields.Get(contentRange)
+	before, after := head.Get(contentLength), x.fields.Get(contentLength)
+	seen := fmt.Sprintf("Status %d, Content-Range %q, Content-Length %q (control %q)", x.code, span, after, before)
+	const want = "Ignore Range on HEAD"
+	switch {
+	case x.code == 206 || x.code == 416:
+		a.check(id, want, seen, false)
+	case x.code != 200 || !comparableFields(head, x.fields):
 		a.r.gap(a.i, id, "unobservable", "No comparable response to HEAD with Range")
+	case span != "" && span != head.Get(contentRange):
+		a.check(id, want, seen, false)
+	case before != "" && after != "" && before != after:
+		a.r.gap(a.i, id, "unobservable", "HEAD length changed without an attributable range response")
 	default:
-		a.check(id, "Ignore Range on HEAD", strconv.Itoa(x.code), x.code == 200)
+		a.check(id, want, seen, true)
 	}
 }

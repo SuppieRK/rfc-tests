@@ -28,7 +28,8 @@ func formatName(v string) (string, error) {
 
 type row struct {
 	related                                                                                               []string
-	level, condition, requirement, coverage, setting                                                      string
+	missingFraming                                                                                        bool
+	level, condition, requirement, coverage                                                               string
 	scope                                                                                                 int
 	kind, standard, id, scenario, outcome, expected, observed, reason, source, producer, caseID, evidence string
 }
@@ -47,7 +48,7 @@ func rowsOf(r verify.Report) []row {
 		})
 	}
 	for _, g := range r.Gaps {
-		rows = append(rows, row{scope: g.Scope, kind: "gap", setting: g.Setting, coverage: g.Coverage, id: g.Rule, source: g.Source, related: g.RelatedSources, outcome: g.State, reason: g.Reason})
+		rows = append(rows, row{scope: g.Scope, kind: "gap", missingFraming: g.MissingFramingCheck(), coverage: g.Coverage, id: g.Rule, source: g.Source, related: g.RelatedSources, outcome: g.State, reason: g.Reason})
 	}
 	return rows
 }

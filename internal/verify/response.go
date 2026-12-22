@@ -361,9 +361,9 @@ func (a audit) modificationTime(fields http.Header) {
 	if len(dates) != 1 || len(modified) != 1 {
 		return
 	}
-	date, err := time.Parse(http.TimeFormat, dates[0])
-	last, lastErr := time.Parse(http.TimeFormat, modified[0])
-	if err == nil && lastErr == nil {
+	date, dateOK := parseHTTPDate(dates[0])
+	last, lastOK := parseHTTPDate(modified[0])
+	if dateOK && lastOK {
 		a.check("R9110-8.8.2.1-02.01", "Last-Modified no later than Date", modified[0]+" compared with "+dates[0], !last.After(date))
 	}
 }
@@ -372,7 +372,8 @@ func (a audit) modificationTime(fields http.Header) {
 func (a audit) dateFormat(name string, fields http.Header) {
 	for _, d := range fields.Values(name) {
 		seen := name + " " + strconv.QuoteToASCII(d)
-		a.check("R9110-5.6.7-01.01", "IMF-fixdate", seen, validHTTPDate(d))
+		_, valid := parseHTTPDate(d)
+		a.check("R9110-5.6.7-01.01", "IMF-fixdate", seen, valid)
 		// Obsolete RFC 850 dates have a different spacing pattern.
 		if strings.HasSuffix(d, "GMT") && !strings.Contains(d, "-") {
 			a.check("R9110-5.6.7-01.02", "No additional whitespace in date", seen, validDateSpacing(d))
@@ -380,31 +381,30 @@ func (a audit) dateFormat(name string, fields http.Header) {
 	}
 }
 
-// RFC 9110 section 5.6.7. Only the SP positions in IMF-fixdate allow
-// whitespace. The format rule also checks for missing separators.
+// RFC 9110 section 5.6.7. IMF-fixdate has five single SP separators.
+// A wrong token width is a format error, not evidence of extra whitespace.
 func validDateSpacing(value string) bool {
-	for i := range len(value) {
-		switch value[i] {
-		case ' ':
-			if i >= len(http.TimeFormat) || http.TimeFormat[i] != ' ' {
-				return false
-			}
-		case '\t', '\r', '\n':
-			return false
-		}
-	}
-	return true
+	return !strings.ContainsAny(value, "\t\r\n") && !strings.Contains(value, "  ") &&
+		strings.Count(value, " ") <= 5 && !strings.Contains(value, " :") && !strings.Contains(value, ": ")
 }
 
-// RFC 9110 section 5.6.7 permits 23:59:60 GMT. Go cannot represent that
-// second, so check the same calendar date at 23:59:59 instead.
-func validHTTPDate(value string) bool {
+// RFC 9110 section 5.6.7. HTTP dates have whole-second precision.
+// Go cannot represent :60, so reserve the instant immediately before
+// midnight to order the leap second after :59 and before the next day.
+func parseHTTPDate(value string) (time.Time, bool) {
 	prefix, leap := strings.CutSuffix(value, " 23:59:60 GMT")
 	if leap {
 		value = prefix + " 23:59:59 GMT"
 	}
 	parsed, err := time.Parse(http.TimeFormat, value)
-	return err == nil && parsed.Format(http.TimeFormat) == value && (!leap || parsed.Add(time.Second).Day() == 1)
+	if err != nil || parsed.Format(http.TimeFormat) != value {
+		return time.Time{}, false
+	}
+	if leap {
+		midnight := parsed.Add(time.Second)
+		return midnight.Add(-time.Nanosecond), midnight.Day() == 1
+	}
+	return parsed, true
 }
 
 // RFC 9110 section 5.3. Field repetition is independent of value grammar.
