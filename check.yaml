@@ -1,7 +1,9 @@
 services:
   origin:
+    platform: linux/amd64
     image: ${SERVER_IMAGE:?Set SERVER_IMAGE to your origin image}
   validator:
+    platform: linux/amd64
     image: ${VALIDATOR_IMAGE:-ghcr.io/suppierk/rfc-tests:latest}
     depends_on:
       - origin

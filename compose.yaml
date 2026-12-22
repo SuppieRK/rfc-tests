@@ -1,5 +1,6 @@
 services:
   origin:
+    platform: linux/amd64
     build:
       context: .
       target: fixture
@@ -13,6 +14,7 @@ services:
       timeout: 2s
       retries: 10
   validator:
+    platform: linux/amd64
     build:
       context: .
       target: validator
