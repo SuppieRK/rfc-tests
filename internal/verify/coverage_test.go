@@ -1175,3 +1175,30 @@ func TestIncompleteUploadReply(t *testing.T) {
 		t.Fatal(r.ExitCode())
 	}
 }
+
+func TestIndeterminateDispatch(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		switch {
+		case q.Method == "get", len(q.RequestURI) > 7900:
+			w.WriteHeader(404)
+		case q.Header.Get("If-None-Match") == "*":
+			w.WriteHeader(304)
+		default:
+			serveIdentity(w, q)
+		}
+	})
+	for _, id := range []string{"R9112-3.1-01.01", "R9112-3-05.01"} {
+		found := false
+		for _, g := range r.Gaps {
+			if g.Rule == id && g.State == "unobservable" && strings.Contains(g.Reason, "404") {
+				found = true
+			}
+		}
+		if !found {
+			t.Error(id, "ambiguous 404 must be unobservable")
+		}
+	}
+	if r.ExitCode() != 0 {
+		t.Errorf("exit %d", r.ExitCode())
+	}
+}

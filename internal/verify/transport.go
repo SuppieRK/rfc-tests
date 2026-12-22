@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -20,13 +21,25 @@ import (
 // An exchange keeps response headers separate from a body read error. In
 // particular, an EventSource opening is observable even if the stream is cut.
 type exchange struct {
-	status     int
-	protocol   string
-	fields     http.Header
-	data       []byte
-	readErr    error
-	prefixStop bool
-	readEnds   []int
+	firstFrame     string
+	ack, oversized bool
+	sections       []fieldSection
+	status         int
+	protocol       string
+	fields         http.Header
+	data           []byte
+	readErr        error
+	prefixStop     bool
+	readEnds       []int
+}
+
+func (x exchange) eventOpening() bool {
+	values := x.fields.Values("Content-Type")
+	if x.status != 200 || len(values) != 1 {
+		return false
+	}
+	typ, _, err := mime.ParseMediaType(values[0])
+	return err == nil && typ == "text/event-stream"
 }
 
 func request(ctx context.Context, b contracts.Binding, method, path string) (*http.Request, error) {
@@ -113,7 +126,7 @@ func (o Options) fetch(ctx context.Context, j contracts.Job, method string, limi
 		return exchange{}, fmt.Errorf("expected %s, received %s", j.Binding.Protocol, res.Proto)
 	}
 	x := exchange{status: res.StatusCode, protocol: proto, fields: res.Header}
-	if j.Category == "sse" && (res.StatusCode != 200 || j.Fixture.Sample == "capacity") {
+	if j.Category == "sse" && (!x.eventOpening() || j.Fixture.Sample == "capacity") {
 		return x, nil
 	}
 	if j.Category == "sse" {

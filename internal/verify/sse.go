@@ -36,7 +36,7 @@ func (r *Report) events(i int, x exchange) {
 	// SSE-01 and SSE-02 describe browser acceptance, not sender violations.
 	emit("SSE-01", eventSource, "EventSource opens on 200", fmt.Sprint(x.status), "info")
 	types := x.fields.Values("Content-Type")
-	typ, params, err := mime.ParseMediaType(x.fields.Get("Content-Type"))
+	_, params, _ := mime.ParseMediaType(x.fields.Get("Content-Type"))
 	emit("SSE-02", eventSource, "EventSource requires text/event-stream", fmt.Sprintf("%q", types), "info")
 	if s.Mode == "capacity" {
 		if x.fields.Get("X-Example-Capacity") != "exhausted" {
@@ -50,14 +50,6 @@ func (r *Report) events(i int, x exchange) {
 		}
 		emit("SSE-07", eventType, "A declared capacity response should use 5xx", fmt.Sprint(x.status), result)
 		gap(3, "inapplicable", "Capacity sample only")
-		return
-	}
-	if x.status == 200 && (len(types) > 1 || len(types) == 1 && err != nil) {
-		gap(3, "blocked", "Ambiguous media parameters")
-		return
-	}
-	if x.status != 200 || len(types) != 1 || typ != "text/event-stream" {
-		gap(3, "inapplicable", "No EventSource opening")
 		return
 	}
 	if cs, ok := params["charset"]; ok {

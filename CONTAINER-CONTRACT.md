@@ -4,7 +4,7 @@
 
 **One validator, one black-box origin container.** The provider supplies the configured target and public fixtures. The target may contain distinct artifacts for different protocols. Use only client-observed exchanges and public resource behavior as evidence. Never inspect the target, require logs, instrument the application or infer which artifact produced an outcome. Use applicable RFCs for HTTP and WebSocket. Use the HTML Standard for SSE sender checks and keep its results separate.
 
-The two containers communicate over their shared network. Keep the network address, HTTP authority, TLS server name and trust configuration distinct. A container service name alone might not identify the virtual host or certificate under test. [Compose networking](https://docs.docker.com/compose/how-tos/networking/) is one possible way to supply that network. The packaged CLI runs the selected parts of [origin-wire-7](internal/verify/plan.go). Select JSON, CSV, Markdown or text with `RFC_TESTS_FORMAT` or the overriding `--format` flag. See the [working example](README.md).
+The two containers communicate over their shared network. Keep the network address, HTTP authority, TLS server name and trust configuration distinct. A container service name alone might not identify the virtual host or certificate under test. [Compose networking](https://docs.docker.com/compose/how-tos/networking/) is one possible way to supply that network. The packaged CLI runs the selected parts of [origin-wire-8](internal/verify/plan.go). Select JSON, CSV, Markdown or text with `RFC_TESTS_FORMAT` or the overriding `--format` flag. See the [working example](README.md).
 
 ## What the caller supplies
 
@@ -27,12 +27,12 @@ Determine the [selected endpoints](ENDPOINTS.md) before scheduling any work. No 
 | `busyPath` | Deterministic simulated 503 | Reuse after temporary unavailability, without generating load |
 | `fieldPath` where requested | GET returns just the first X-Example value | Field syntax and normalization |
 | `echoPath` where requested | A bounded ordinary request to the configured method returns the known bytes | Framing and method rules |
-| `/static/file` | Ordinary GET returns the supplied identity representation, for example the ten ASCII bytes `0123456789` | HEAD, status-specific fields and message boundaries |
+| `/static/file` | Require the known GET bytes for comparisons. On HTTP/2 and HTTP/3 preserve observable frame evidence even if the file is unavailable. | HEAD, status-specific fields and message boundaries |
 | `/conditional` | Unconditional GET yields the expected stable content and the fixture’s declared validator if needed | Preconditions, comparison mode and responses such as 304 |
 | `/range` | Ordinary full representation matches the independent fixture | Range selection, partial response and unsatisfied-range behavior |
 | `/compressed` | Known unencoded source representation is available | Negotiation, coding correctness and metadata |
-| `/websocket` if selected | Reach the declared echo application with an ordinary message on the requested mode. No HTTP static resource prerequisite. | Handshake details, framing, control messages and negotiated extensions |
-| `/events` if SSE selected | Obtain a public HTTP response on the declared stream route. No required event or correct media type during setup. | [Opening observations and stream format](https://html.spec.whatwg.org/multipage/server-sent-events.html) |
+| `/websocket` if selected | Receive 101 for Upgrade or 2xx for extended CONNECT on the declared route. Leave the acceptance key, framing and echo to verification. | Handshake details, framing, control messages and negotiated extensions |
+| `/events` if SSE selected | Require a 200 text/event-stream response for finite and prefix samples. A capacity sample needs a reachable route. No prior event is required. | [Opening observations and stream format](https://html.spec.whatwg.org/multipage/server-sent-events.html) |
 | Client and fixture readiness | Selected reporters, public baseline or fresh resource and required client observations are available | Actual RFC outcomes |
 
 **Readiness gate.** Complete all selected sanity checks before phase 2. A blocked binding produces zero verdicts. A missing fixture or client dependency blocks only the cases that need it. Preserve all reasons and continue on independent ready scopes. If all selected work is blocked, stop with zero evaluations. An absent protocol can never block another endpoint.
@@ -70,6 +70,6 @@ Use the [report schema](contracts/report.schema.json).
 | Finding | Category, endpoint ID, mode, observed version, standard, rule ID, clause, triggering scenario, expected and actual outcome, evidence, producer and original case, verdict and reason. The report carries its own source links. |
 | Coverage | Applicable, evaluated, unimplemented, unobservable, blocked, inapplicable and unresolved cases within each selected scope. Preserve variants and distinguish RFC from HTML counts. |
 
-The HTTP/1.1 plan lists the six unimplemented framing requirements as coverage gaps for each selected echo scope. Coverage gaps marked `unimplemented` leave `inventoryComplete` false and do not change the execution status of the implemented plan. A blocked scope still makes the run incomplete. A selected implemented rule with neither a finding nor another gap receives one `not-exercised` gap in that scope. That state leaves the exit code unchanged.
+The [rule reference](RULES.md) includes named gaps for the experimental HTTP/2 and HTTP/3 suites and the WebSocket profile. The HTTP/1.1 plan lists the six unimplemented framing requirements as coverage gaps for each selected echo scope. Coverage gaps marked `unimplemented` leave `inventoryComplete` false and do not change the execution status of the implemented plan. A blocked scope still makes the run incomplete. A selected implemented rule with neither a finding nor another gap receives one `not-exercised` gap in that scope. That state leaves the exit code unchanged.
 
 Apply the [reporting policy](CONFORMANCE-RESEARCH.md#agreed-reporting-policy). Preserve warning severity under strict policy. A selected scope blocked before verification is incomplete. An absent protocol is outside the selection. A completed check fails only under the applicable specification and verdict policy. See [suite selection](ENDPOINTS.md).

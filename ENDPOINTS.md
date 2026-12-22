@@ -16,7 +16,7 @@ One container can package multiple artifacts, processes or listeners. Each bindi
 | http2 | HTTP/2 and applicable shared semantics | Declared h2 binding with TLS ALPN or prior knowledge |
 | http3 | HTTP/3 and applicable shared semantics | Declared h3 binding over QUIC |
 | websocket | WebSocket opening, selected text messages and closure | Route, compatible opening mode and Autobahn client |
-| sse | Event stream opening observations and sender format | Events route and incremental byte reader on the chosen binding |
+| sse | Event stream opening observations and sender format | 200 text/event-stream opening on the chosen binding, except for capacity samples |
 
 An SSE-only run can use QUIC directly. It runs no HTTP/3 conformance suite. A WebSocket-only run can use HTTP/1.1 Upgrade without testing a static file or running ordinary HTTP checks. A binding can serve both routes independently. A missing route blocks only its dependent scope. A declared connection that fails negotiation blocks its dependent scopes. Never switch protocols to obtain a result.
 

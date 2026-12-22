@@ -8,6 +8,7 @@ import (
 	"html"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/SuppieRK/rfc-tests/contracts"
 	"github.com/SuppieRK/rfc-tests/internal/verify"
@@ -100,7 +101,12 @@ func csvReport(r verify.Report) ([]byte, error) {
 func readable(r verify.Report, md bool) []byte {
 	var b bytes.Buffer
 	clean := func(v string) string {
-		v = strings.NewReplacer("\n", " ", "\r", " ", "\t", " ").Replace(v)
+		v = strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return ' '
+			}
+			return r
+		}, v)
 		if md {
 			v = html.EscapeString(v)
 			v = strings.NewReplacer("\\", "&#92;", "|", "&#124;", "[", "&#91;", "]", "&#93;", "`", "&#96;", "*", "&#42;", "_", "&#95;").Replace(v)

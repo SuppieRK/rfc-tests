@@ -65,7 +65,7 @@ func (r Report) ExitCode() int {
 	return 0
 }
 
-const inventoryRevision = "origin-wire-7"
+const inventoryRevision = "origin-wire-8"
 const statusLine = "R9112-4-01.01"
 const noBody = "R9110-9.3.2-01.01"
 const headLength = "R9110-8.6-03.02"
@@ -102,7 +102,7 @@ func Run(ctx context.Context, t contracts.Target, jobs []contracts.Job, opt Opti
 			continue
 		}
 		if j.Category == "http2" || j.Category == "http3" {
-			r.multiplexed(ctx, opt, i, j)
+			r.multiplexed(ctx, opt, i, j, samples[i])
 			continue
 		}
 		if j.Category == "sse" {

@@ -2,7 +2,7 @@
 
 Check an origin server from a separate Docker container. Choose any combination of **HTTP/1.1, HTTP/2, HTTP/3, WebSocket and Server-Sent Events (SSE)**. The Go validator checks readiness first, then reports individual RFC outcomes. SSE results use the WHATWG HTML Standard and have a separate count. All checks use public network exchanges. There are no benchmarks.
 
-[Run your image](#run-your-image) | [Choose endpoints](#choose-endpoints) | [HTTP/1.1 routes](#public-routes-for-the-extended-checks) | [Reports](#report-formats) | [Coverage](#coverage-and-evidence)
+[Run your image](#run-your-image) | [Choose endpoints](#choose-endpoints) | [HTTP/1.1 routes](#public-routes-for-the-extended-checks) | [Reports](#report-formats) | [Coverage](#coverage-and-evidence) | [Rule reference](RULES.md)
 
 ## What the Docker image under test must provide
 
@@ -22,7 +22,7 @@ Declare only the suites your image provides. An omitted suite schedules no work 
 
 For any HTTP suite, supply the known file bytes as `identityHex`. A GET with identity encoding must return 200 and those bytes. The validator uses a fresh GET and HEAD for comparison. WebSocket and SSE need only their own route and carrier binding. Neither requires a static file or an enabled HTTP suite. The client never switches to another protocol after negotiation fails.
 
-For SSE, use `prefix` for an open stream. The client takes one bounded read of up to 16 KiB. It cannot infer an invalid ending from its own stop. Finite samples have a 256 KiB observation limit. Use `capacity` only for a provider-supplied response simulating exhausted capacity. Include `X-Example-Capacity: exhausted` to identify that condition. This marker belongs to the test contract. Without it, the recommendation is unobservable. No load is generated.
+For SSE, `finite` and `prefix` need status 200 and a single parseable `text/event-stream` media type. A missing route or another response blocks that scope without recording a server violation. The capacity sample is exempt. Use `prefix` for an open stream. The client takes one bounded read of up to 16 KiB. It cannot infer an invalid ending from its own stop. Finite samples have a 256 KiB observation limit. Use `capacity` only for a provider-supplied response simulating exhausted capacity. Include `X-Example-Capacity: exhausted` to identify that condition. This marker belongs to the test contract. Without it, the recommendation is unobservable. No load is generated.
 
 ### Minimum HTTP/1.1 requirements
 
@@ -90,7 +90,7 @@ Provide the image tag or digest, how to start it, required environment variables
 - `container` identifies the service name or alias on the shared network. `targetRevision` identifies the exact build and test configuration. Replace the sample revision with your own when recording results. Use a new revision when the build or configuration changes.
 - For each listener, supply its ID, destination with internal port, protocol, transport and expected authority. `suites.http1[].endpoint` references that ID. More than one listener may belong to the same container.
 - For TLS, present a certificate for `serverName` and negotiate the ALPN value of the selected binding. Provide the public CA bundle to the validator if system trust is insufficient. Set `trust` to `system` or mount a named `<name>.pem` bundle under `--ca-dir` and use the bundle name. Keep the private key in the server's environment.
-- Set `hasClock` on an HTTP/1.1 entry when known. With `true`, the validator requires Date in audited 2xx, 3xx and 4xx responses. With `false`, the origin must omit Date. Omit the option when clock availability is unknown. The syntax check still runs on supplied dates. See [RFC 9110 section 6.6.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-6.6.1).
+- Set `hasClock` on any HTTP/1.1, HTTP/2 or HTTP/3 suite entry when known. With `true`, the validator requires Date in audited 2xx, 3xx and 4xx responses. With `false`, the origin must omit Date. Omit the option when clock availability is unknown. The syntax check still runs on supplied dates. See [RFC 9110 section 6.6.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-6.6.1).
 - Declare `longestMethodBytes` (4–63) or `targetLimitBytes` (8–32768) only for known limits. The latter is the request-target length, excluding method, separators and version. The boundary resource must accept padding in its query. Set `nonPersistent` only when the listener is configured without persistence.
 - Leave absent protocols out of `suites`. HTTP/2, HTTP/3, WebSocket and SSE are independent. None is required for HTTP/1.1. The validator collects all evidence directly from the selected endpoints.
 
@@ -110,9 +110,11 @@ Wait for the server's own startup signal. Then run the validator. This bind moun
 docker run --rm --network rfc-check --mount "type=bind,source=$PWD/testdata/http1-only.json,target=/input/target.json,readonly" rfc-tests verify --target /input/target.json --only http1 --format json
 ```
 
-Use `testdata/http1.json` for all the routes above, or substitute your own configuration file. The validator supports `json`, `csv`, `markdown` and `text`. When finished, stop and remove only the temporary container and network you created for this run.
+Use `testdata/http1.json` for the HTTP/1.1 routes, or substitute your own configuration file. The validator supports `json`, `csv`, `markdown` and `text`. When finished, stop and remove only the temporary container and network you created for this run.
 
 If the static scope is blocked, check the bind address, service name, port, authority, status and exact response bytes first. A blocked scope contributes no RFC verdicts. Other ready scopes still run. An omitted route schedules no work. See [coverage](#coverage-and-evidence) and [exit codes](#selection-and-outcomes).
+
+For HTTP and SSE only, build a smaller image with `docker build --target http-only -t rfc-tests-http .`. This image omits the upstream WebSocket runtime. Use the default image for WebSocket runs.
 
 ## Report formats
 
@@ -147,10 +149,10 @@ The report distinguishes an orderly EOF, a TCP reset and a local timeout. A rese
 
 ## Coverage and evidence
 
-The [implemented plan](internal/verify/plan.go) is versioned as `origin-wire-7`. Its coverage is partial.
+The [implemented plan](internal/verify/plan.go) is versioned as `origin-wire-8`. Its coverage is partial.
 
-- **HTTP/2 and HTTP/3** check transport selection, GET and HEAD semantics, observable content, lengths and response metadata. HTTP/2 also observes the server preface and SETTINGS acknowledgement when available. The validator does not run h2spec or h3spec. Comprehensive HTTP/2 framing, HPACK, QPACK and QUIC transport coverage remains open.
-- **WebSocket** uses [Autobahn Testsuite](https://github.com/crossbario/autobahn-testsuite) cases `6.2.3`, `6.3.1` and `6.3.2` for valid fragmented text and invalid UTF-8. Go establishes the actual [Upgrade](https://www.rfc-editor.org/rfc/rfc6455.html#section-4), [HTTP/2 CONNECT](https://www.rfc-editor.org/rfc/rfc8441.html#section-5) or [HTTP/3 CONNECT](https://www.rfc-editor.org/rfc/rfc9220.html#section-3) exchange. The packaged client supplies the case frames over loopback and receives the observed server frames. Go checks the opening and transport closure separately. Reports retain the case ID and upstream outcome. The full Autobahn suite and extension negotiation are outside this plan.
+- **HTTP/2 and HTTP/3 are experimental.** The validator reads GET and HEAD frames directly, including response fields before normalization. It checks [HTTP/2 field rules](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.2) and [HTTP/3 field rules](https://www.rfc-editor.org/rfc/rfc9114.html#section-4.2), including names, connection fields, pseudo-field ordering and status. HTTP/2 also checks the initial SETTINGS and frame size limit. An incorrect file blocks file comparisons while preserving attributable protocol evidence. The report lists selected outstanding checks. Full framing, compression and QUIC transport coverage remains open. Neither h2spec nor h3spec runs.
+- **WebSocket** uses [Autobahn Testsuite](https://github.com/crossbario/autobahn-testsuite) cases `6.2.3`, `6.3.1` and `6.3.2` for valid fragmented text and invalid UTF-8. Go establishes the actual [Upgrade](https://www.rfc-editor.org/rfc/rfc6455.html#section-4), [HTTP/2 CONNECT](https://www.rfc-editor.org/rfc/rfc8441.html#section-5) or [HTTP/3 CONNECT](https://www.rfc-editor.org/rfc/rfc9220.html#section-3) exchange. The packaged client supplies the case frames over loopback and receives the observed server frames. Go checks the opening, Ping/Pong, observed frame flags, control frames, selected Close codes and transport closure separately. Readiness requires the opening status, leaving handshake field checks to verification. A remote stream cancellation is distinct from a local timeout. See [RFC 8441 section 5](https://www.rfc-editor.org/rfc/rfc8441.html#section-5) and [RFC 9220 section 3](https://www.rfc-editor.org/rfc/rfc9220.html#section-3). Reports retain the case ID and upstream outcome. The full Autobahn suite and extension negotiation are outside this plan.
 - **SSE** records opening status and media type, then checks applicable charset, UTF-8, line and block rules. Browser dispatch, retry and replay behavior are outside the sender checks.
 
 The local HTTP/1.1 inventory lists all 156 RFC 9112 records. Of these, 27 supply context and seven were classified as unobservable. The 122 exchange records break down as follows.
@@ -199,6 +201,10 @@ go build -o rfc-tests.exe ./cmd/rfc-tests
 ./rfc-tests.exe verify --target ./target.json --timeout 5s --report ./report.json
 ```
 
-Omit `--report` to print the chosen format to stdout. Errors go to stderr. The report directory must already exist and be writable. Each exchange gets its own deadline, defaulting to five seconds.
+Omit `--report` to print the chosen format to stdout. Errors go to stderr. The CLI opens a temporary file before contacting the origin and replaces the report after a successful write. The directory must exist and be writable. New Unix reports request mode `0644` subject to umask. Replacing an existing report preserves stricter read permissions. Each exchange gets its own deadline, defaulting to five seconds.
 
 [Target schema](contracts/target.schema.json) · [Report schema](contracts/report.schema.json) · [Implementation plan](IMPLEMENTATION-PLAN.md)
+
+## License
+
+The project's original code and documentation use the [MIT license](LICENSE). The [Autobahn case definitions](internal/verify/autobahn.go) retain their [Apache 2.0 license](third_party/autobahn/LICENSE). Third-party software retains its own terms.

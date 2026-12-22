@@ -25,11 +25,21 @@ COPY --from=fixture-build /bin/origin /origin
 USER 65532:65532
 ENTRYPOINT ["/origin"]
 
-# Pinned Autobahn Testsuite 25.10.1 for the three WebSocket cases.
-FROM crossbario/autobahn-testsuite@sha256:519915fb568b04c9383f70a1c405ae3ff44ab9e35835b085239c258b6fac3074 AS validator
+# HTTP and EventSource runs do not need the upstream WebSocket runtime.
+FROM scratch AS http-only
+COPY LICENSE /licenses/rfc-tests/LICENSE
 COPY third_party/autobahn/LICENSE /licenses/autobahn/LICENSE
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /bin/rfc-tests /rfc-tests
+USER 65532:65532
+ENTRYPOINT ["/rfc-tests"]
+CMD ["--help"]
+
+# Pinned Autobahn Testsuite 25.10.1 for the three WebSocket cases.
+FROM crossbario/autobahn-testsuite@sha256:519915fb568b04c9383f70a1c405ae3ff44ab9e35835b085239c258b6fac3074 AS validator
+COPY --from=http-only /licenses/ /licenses/
+COPY --from=http-only /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=http-only /rfc-tests /rfc-tests
 USER 65532:65532
 ENTRYPOINT ["/rfc-tests"]
 CMD ["--help"]

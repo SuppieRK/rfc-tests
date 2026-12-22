@@ -16,7 +16,16 @@ func (opt Options) readiness(ctx context.Context, j contracts.Job, sample *excha
 		Gate: "blocked", Evidence: []string{}}
 	switch {
 	case j.Category == "http2" || j.Category == "http3":
-		x, err := opt.fetch(ctx, j, "GET", int64(len(j.Fixture.IdentityHex)/2))
+		x, err := opt.httpExchange(ctx, j, "GET")
+		*sample = x
+		if err != nil && (len(x.sections) > 0 || x.oversized || x.firstFrame != "" && x.firstFrame != "SETTINGS") {
+			s.Gate = "ready"
+			s.Reason = "Received protocol evidence, identity unavailable"
+			s.Observed = &x.protocol
+			s.Evidence = []string{err.Error()}
+			sample.readErr = err
+			break
+		}
 		if err != nil {
 			s.Reason = err.Error()
 			break
@@ -24,7 +33,10 @@ func (opt Options) readiness(ctx context.Context, j contracts.Job, sample *excha
 		s.Observed = &x.protocol
 		s.Evidence = []string{fmt.Sprintf("GET %s %d, %d bytes", x.protocol, x.status, len(x.data))}
 		if !x.identity(j) {
-			s.Reason = "Expected a complete 200 identity representation"
+			if len(x.sections) > 0 {
+				s.Gate = "ready"
+			}
+			s.Reason = "Response fields available, expected identity representation unavailable"
 			break
 		}
 		s.Gate = "ready"
@@ -40,15 +52,19 @@ func (opt Options) readiness(ctx context.Context, j contracts.Job, sample *excha
 		s.Observed = &x.protocol
 		s.Evidence = []string{fmt.Sprintf("GET %s %d", x.protocol, x.status)}
 		s.Reason = "Received the selected HTTP response"
+		if j.Fixture.Sample != "capacity" && !x.eventOpening() {
+			s.Gate = "blocked"
+			s.Reason = fmt.Sprintf("Expected 200 text/event-stream, received %d with Content-Type %q", x.status, x.fields.Values("Content-Type"))
+		}
 	case j.Category == "websocket":
-		if err := opt.echoGate(ctx, j); err != nil {
+		if err := opt.withSocket(ctx, j, func(socket) error { return nil }); err != nil {
 			s.Reason = err.Error()
 			break
 		}
 		s.Observed = &s.Protocol
 		s.Gate = "ready"
-		s.Reason = "Public text echo matched"
-		s.Evidence = []string{s.Protocol + " " + s.Mode + " text echo"}
+		s.Reason = "WebSocket route accepted the opening request"
+		s.Evidence = []string{s.Protocol + " " + s.Mode + " opening"}
 	case j.Category != "http1":
 		s.Reason = j.Category + " adapter not implemented in " + inventoryRevision
 	case j.Fixture.Mode == "busy":

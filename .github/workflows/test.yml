@@ -1,0 +1,28 @@
+name: Conformance validator
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GODEBUG: http2xconnect=1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+      - name: Verify the packaged client against the isolated sample origin
+        run: |
+          docker compose build
+          docker compose up -d --wait origin
+          docker compose run --rm --no-deps -T validator > report.json
+          RFC_TESTS_SMOKE_REPORT="$PWD/report.json" go test -count=1 ./cmd/rfc-tests -run '^TestPackagedValidator$'
+      - if: always()
+        run: docker compose down -v

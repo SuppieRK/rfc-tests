@@ -49,6 +49,7 @@
     "http2": [
       {
         "endpoint": "secure",
+        "hasClock": true,
         "path": "/static/file",
         "identityHex": "30313233343536373839"
       }
@@ -56,6 +57,7 @@
     "http3": [
       {
         "endpoint": "quic",
+        "hasClock": true,
         "path": "/static/file",
         "identityHex": "30313233343536373839"
       }

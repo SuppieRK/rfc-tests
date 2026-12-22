@@ -301,7 +301,7 @@ func (r *Report) checkTargets(ctx context.Context, o Options, i int, j contracts
 		if reply.code == 400 || reply.code == 301 {
 			invalid.recommend("R9112-3.2-03.01", "Avoid silent repair", fmt.Sprint(reply.code), true)
 		} else {
-			invalid.block("R9112-3.2-03.01", "No external evidence of which path was processed")
+			r.gap(i, "R9112-3.2-03.01", "unobservable", fmt.Sprintf("Status %d does not reveal which path was processed", reply.code))
 		}
 	}
 	// RFC 9112 section 3.2.2. Same authority as the ordinary GET.
@@ -333,7 +333,7 @@ func (r *Report) checkTargets(ctx context.Context, o Options, i int, j contracts
 		} else if large.code == 200 || large.code == 414 {
 			capacity.recommend("R9112-3-05.01", "Support 8000 request-line octets", fmt.Sprint(large.code), large.code == 200)
 		} else {
-			capacity.block("R9112-3-05.01", "Query policy and line capacity indistinguishable")
+			r.gap(i, "R9112-3-05.01", "unobservable", fmt.Sprintf("Status %d cannot distinguish query policy from line capacity", large.code))
 		}
 	}
 }
@@ -442,8 +442,8 @@ func (r *Report) checkLimits(ctx context.Context, o Options, i int, j contracts.
 	// RFC 9112 section 3.1. Compare behavior with the known GET, without inferring which layer rejected get.
 	case y.code == 400 || y.code == 405 || y.code == 501:
 		b.check("R9112-3.1-01.01", "Distinguish lowercase get from the successful GET", fmt.Sprint(y.code), true)
-	case y.code == 200:
-		r.gap(i, "R9112-3.1-01.01", "unobservable", "Acceptance cannot distinguish an extension method from case folding")
+	case y.err == nil && y.code >= 200 && y.code <= 599:
+		r.gap(i, "R9112-3.1-01.01", "unobservable", fmt.Sprintf("Status %d does not establish how the method was dispatched", y.code))
 	default:
 		b.block("R9112-3.1-01.01", "No attributable method dispatch response")
 	}

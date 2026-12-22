@@ -278,6 +278,9 @@
         "path": {
           "$ref": "#/$defs/path"
         },
+        "hasClock": {
+          "$ref": "#/$defs/http1/properties/hasClock"
+        },
         "identityHex": {
           "type": "string",
           "pattern": "^(?:[0-9a-fA-F]{2})+$"
@@ -298,6 +301,9 @@
         },
         "path": {
           "$ref": "#/$defs/path"
+        },
+        "hasClock": {
+          "$ref": "#/$defs/http1/properties/hasClock"
         },
         "identityHex": {
           "type": "string",

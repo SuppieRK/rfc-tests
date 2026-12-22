@@ -10,14 +10,35 @@ import (
 	"github.com/SuppieRK/rfc-tests/contracts"
 )
 
+func contentLimit(j contracts.Job, method string) int {
+	if method == "HEAD" {
+		return 0
+	}
+	return len(j.Fixture.IdentityHex) / 2
+}
+
 func (x exchange) identity(j contracts.Job) bool {
 	coding := x.fields.Get("Content-Encoding")
 	return x.status == 200 && x.readErr == nil && (coding == "" || strings.EqualFold(coding, "identity")) && strings.EqualFold(hex.EncodeToString(x.data), j.Fixture.IdentityHex)
 }
 
+func (o Options) httpExchange(ctx context.Context, j contracts.Job, method string) (exchange, error) {
+	if j.Category == "http2" {
+		return o.frames2(ctx, j, method)
+	}
+	return o.frames3(ctx, j, method)
+}
+
 // RFC 9110 sections 8.6 and 9.3.2 apply on each declared HTTP transport.
-func (r *Report) multiplexed(ctx context.Context, o Options, i int, j contracts.Job) {
-	get, err := o.fetch(ctx, j, "GET", int64(len(j.Fixture.IdentityHex)/2))
+func (r *Report) multiplexed(ctx context.Context, o Options, i int, j contracts.Job, sample exchange) {
+	a := audit{r, i, "get", j.Binding.Protocol + " GET " + j.Fixture.Path + " during readiness"}
+	a.responseFrames(sample)
+	get, err := sample, sample.readErr
+	if err == nil && sample.identity(j) {
+		get, err = o.httpExchange(ctx, j, "GET")
+		a.evidence = j.Binding.Protocol + " GET " + j.Fixture.Path
+		a.responseFrames(get)
+	}
 	if err != nil || !get.identity(j) {
 		reason := "GET no longer matches the known representation"
 		if err != nil {
@@ -28,7 +49,7 @@ func (r *Report) multiplexed(ctx context.Context, o Options, i int, j contracts.
 		}
 		return
 	}
-	a := audit{r, i, "get", fmt.Sprintf("%s GET %s matched %d known bytes", get.protocol, j.Fixture.Path, len(get.data))}
+	a = audit{r, i, "get", fmt.Sprintf("%s GET %s matched %d known bytes", get.protocol, j.Fixture.Path, len(get.data))}
 	a.check("R9110-9.1-05.01", "Support GET", "200 and matching content", true)
 	a.metadata(message{code: get.status, fields: get.fields}, j.Fixture.HasClock)
 	if j.Binding.Protocol == "HTTP/2" && j.Binding.Transport == "tls/tcp" {
@@ -40,13 +61,8 @@ func (r *Report) multiplexed(ctx context.Context, o Options, i int, j contracts.
 	}
 	a.scenario = "head"
 	a.evidence = j.Binding.Protocol + " HEAD " + j.Fixture.Path
-	var head exchange
-
-	if j.Binding.Protocol == "HTTP/2" {
-		head, err = o.head2(ctx, j, a)
-	} else {
-		head, err = o.fetch(ctx, j, "HEAD", 1)
-	}
+	head, err := o.httpExchange(ctx, j, "HEAD")
+	a.responseFrames(head)
 	if err != nil {
 		a.block(headLength, err.Error())
 		a.block(noBody, err.Error())

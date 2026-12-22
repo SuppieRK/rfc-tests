@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"flag"
 	"fmt"
 	"io"
@@ -80,14 +81,35 @@ func run(ctx context.Context, args []string, out, diagnostics io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
+	var file *os.File
 	if *report != "-" {
 		source, err := os.Stat(*input)
 		if err != nil {
 			return fail(err)
 		}
-		if dest, err := os.Stat(*report); err == nil && os.SameFile(source, dest) {
-			return fail(fmt.Errorf("target and report must be different files"))
+		mode := os.FileMode(0644)
+		if dest, e := os.Stat(*report); e == nil {
+			if os.SameFile(source, dest) {
+				return fail(fmt.Errorf("target and report must be different files"))
+			}
+			if !dest.Mode().IsRegular() {
+				return fail(fmt.Errorf("report must be a regular file"))
+			}
+			mode &= dest.Mode().Perm()
+		} else if !os.IsNotExist(e) {
+			return fail(e)
 		}
+		tmp := filepath.Join(filepath.Dir(*report), ".rfc-tests-"+rand.Text())
+		file, err = os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+		if err != nil {
+			return fail(err)
+		}
+		defer func() {
+			if file != nil {
+				file.Close()
+			}
+			os.Remove(tmp)
+		}()
 	}
 	r := verify.Run(ctx, t, jobs, opt)
 	raw, err := render(r, name)
@@ -97,26 +119,19 @@ func run(ctx context.Context, args []string, out, diagnostics io.Writer) int {
 	if *report == "-" {
 		_, err = out.Write(raw)
 	} else {
-		err = writeReport(*report, raw)
+		_, err = file.Write(raw)
+		tmp := file.Name()
+		closeErr := file.Close()
+		file = nil
+		if err == nil {
+			err = closeErr
+		}
+		if err == nil {
+			err = os.Rename(tmp, *report)
+		}
 	}
 	if err != nil {
 		return fail(err)
 	}
 	return r.ExitCode()
-}
-
-func writeReport(path string, raw []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".rfc-tests-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	_, err = f.Write(raw)
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), path)
 }
