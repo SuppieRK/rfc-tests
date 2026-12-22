@@ -51,3 +51,9 @@ __pycache__/
 # Local reference documents and working examples
 /inventory/
 /examples/
+/CONFORMANCE-RESEARCH.md
+/CONTAINER-CONTRACT.md
+/ENDPOINTS.md
+/GLOSSARY.md
+/IMPLEMENTATION-PLAN.md
+/USAGE.md
