@@ -65,7 +65,7 @@ func (r Report) ExitCode() int {
 	return 0
 }
 
-const inventoryRevision = "http1-wire-6"
+const inventoryRevision = "origin-wire-7"
 const statusLine = "R9112-4-01.01"
 const noBody = "R9110-9.3.2-01.01"
 const headLength = "R9110-8.6-03.02"
@@ -80,8 +80,9 @@ func Run(ctx context.Context, t contracts.Target, jobs []contracts.Job, opt Opti
 	r.Selection = "selected"
 	r.Complete = true
 	// Finish readiness for every selected scope before any RFC assertion.
-	for _, j := range jobs {
-		s := opt.readiness(ctx, j)
+	samples := make([]exchange, len(jobs))
+	for i, j := range jobs {
+		s := opt.readiness(ctx, j, &samples[i])
 		if s.Gate == "blocked" {
 			r.Complete = false
 		}
@@ -98,6 +99,18 @@ func Run(ctx context.Context, t contracts.Target, jobs []contracts.Job, opt Opti
 			}
 		}
 		if r.Scopes[i].Gate == "blocked" {
+			continue
+		}
+		if j.Category == "http2" || j.Category == "http3" {
+			r.multiplexed(ctx, opt, i, j)
+			continue
+		}
+		if j.Category == "sse" {
+			r.events(i, samples[i])
+			continue
+		}
+		if j.Category == "websocket" {
+			r.webSocket(ctx, opt, i, j)
 			continue
 		}
 		switch j.Fixture.Mode {

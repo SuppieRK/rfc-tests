@@ -174,7 +174,7 @@ func (o Options) observe(ctx context.Context, j contracts.Job, request string, h
 		x.end = orderlyEOF
 	case errors.Is(err, errTCPOnly):
 		x.end = bareTLS
-	case errors.Is(err, syscall.ECONNRESET) || (runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(10054))): // WSAECONNRESET
+	case connectionReset(err):
 		x.end = tcpReset
 	case errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded):
 		x.end = readTimeout
@@ -186,6 +186,11 @@ func (o Options) observe(ctx context.Context, j contracts.Job, request string, h
 		x.err = err
 	}
 	return x
+}
+
+func connectionReset(err error) bool {
+	// WSAECONNRESET has a separate errno on Windows.
+	return errors.Is(err, syscall.ECONNRESET) || (runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(10054)))
 }
 
 func list(h http.Header, name string) []string {

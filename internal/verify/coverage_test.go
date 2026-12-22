@@ -527,19 +527,27 @@ func TestRuleAttribution(t *testing.T) {
 	target.Suites["http1"][0].EchoPath = "/echo"
 	target.Suites["http1"][0].FieldPath = "/field"
 	r := evaluate(t, target, Options{})
+	want := map[string]string{
+		"R9112-3.2-04.01":   "https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2",
+		"R9110-9.3.2-01.01": "https://www.rfc-editor.org/rfc/rfc9110.html#section-9.3.2",
+		"R9112-5.1-02.01":   "https://www.rfc-editor.org/rfc/rfc9112.html#section-5.1",
+	}
 	for _, f := range r.Findings {
-		code, rule, ok := strings.Cut(f.Rule, "-")
-		section, _, _ := strings.Cut(rule, "-")
-		anchor := "section-" + section
-		if strings.HasPrefix(section, "B.") {
-			anchor = "appendix-" + section
-		}
-		want := "https://www.rfc-editor.org/rfc/rfc" + strings.TrimPrefix(code, "R") + ".html#" + anchor
-		if !ok || f.Source != want || f.Scenario == "" || len(f.Evidence) == 0 {
+		if f.Source == "" || f.Scenario == "" || len(f.Evidence) == 0 {
 			t.Fatalf("incomplete attribution for %s: %v", f.Rule, f)
 		}
+		if link, ok := want[f.Rule]; ok {
+			if f.Source != link {
+				t.Errorf("%s links to %s", f.Rule, f.Source)
+			}
+			delete(want, f.Rule)
+		}
+	}
+	if len(want) != 0 {
+		t.Fatal("missing findings", want)
 	}
 }
+
 func TestDelimitation(t *testing.T) {
 	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
 		if q.Method == "OPTIONS" {

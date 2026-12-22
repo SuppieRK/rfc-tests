@@ -42,6 +42,16 @@ func TestVerifyCommand(t *testing.T) {
 	if err = os.WriteFile(input, sample, 0600); err != nil {
 		t.Fatal(err)
 	}
+	blocked := filepath.Join(dir, "ws.json")
+	all, err := os.ReadFile("../../testdata/target.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	all = bytes.ReplaceAll(all, []byte("origin:8080"), []byte(s.Listener.Addr().String()))
+	all = bytes.ReplaceAll(all, []byte("origin:8443"), []byte(s.Listener.Addr().String()))
+	if err = os.WriteFile(blocked, all, 0600); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name, file string
 		flags      []string
@@ -50,7 +60,7 @@ func TestVerifyCommand(t *testing.T) {
 		{"violation", input, []string{"--report", result}, 1},
 		{"omitted", input, []string{"--only", "sse"}, 0},
 		{"empty filter", input, []string{"--only="}, 0},
-		{"adapter", "../../testdata/target.json", []string{"--only", "websocket"}, 2},
+		{"blocked", blocked, []string{"--only", "websocket"}, 2},
 		{"invalid filter", input, []string{"--only", "http6"}, 3},
 		{"external evidence rejected", input, []string{"--only=", "--observations", input}, 3},
 		{"report alias", input, []string{"--report", input}, 3},
@@ -91,7 +101,7 @@ func TestVerifyCommand(t *testing.T) {
 			if tc.code == 1 && (r.Violations["RFC"] != 1 || len(r.Findings) < 3) {
 				t.Fatal(r)
 			}
-			if tc.code == 2 && (len(r.Findings) > 0 || !strings.Contains(r.Scopes[0].Reason, "not implemented")) {
+			if tc.code == 2 && (len(r.Findings) > 0 || len(r.Scopes) != 3 || r.Scopes[0].Gate != "blocked") {
 				t.Fatal(r)
 			}
 		})

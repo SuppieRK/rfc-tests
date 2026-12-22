@@ -17,14 +17,17 @@ RUN go build -trimpath -o /bin/rfc-tests ./cmd/rfc-tests
 
 FROM build AS fixture-build
 COPY testdata/origin/ testdata/origin/
-RUN go build -trimpath -o /bin/origin ./testdata/origin
+RUN mkdir -p /trust && go build -trimpath -o /bin/origin ./testdata/origin
 
 FROM static-files AS fixture
+COPY --from=fixture-build --chown=65532:65532 /trust/ /trust/
 COPY --from=fixture-build /bin/origin /origin
 USER 65532:65532
 ENTRYPOINT ["/origin"]
 
-FROM scratch AS validator
+# Pinned Autobahn Testsuite 25.10.1 for the three WebSocket cases.
+FROM crossbario/autobahn-testsuite@sha256:519915fb568b04c9383f70a1c405ae3ff44ab9e35835b085239c258b6fac3074 AS validator
+COPY third_party/autobahn/LICENSE /licenses/autobahn/LICENSE
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /bin/rfc-tests /rfc-tests
 USER 65532:65532

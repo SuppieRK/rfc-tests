@@ -157,7 +157,7 @@ func TestIndependentGates(t *testing.T) {
 		t.Fatal(r)
 	}
 	for _, f := range r.Findings {
-		if f.Scope != 0 {
+		if f.Scope != 0 && !(f.Scope == 4 && f.Standard == "WHATWG-HTML") {
 			t.Fatal(f)
 		}
 	}

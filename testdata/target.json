@@ -35,8 +35,15 @@
     "http1": [
       {
         "endpoint": "clear",
+        "hasClock": true,
         "path": "/static/file",
-        "identityHex": "30313233343536373839"
+        "identityHex": "30313233343536373839",
+        "fieldPath": "/field",
+        "echoPath": "/echo",
+        "uriPath": "/self",
+        "alternateAuthority": "other.example.test:8080",
+        "messagePath": "/message",
+        "busyPath": "/busy"
       }
     ],
     "http2": [
@@ -58,11 +65,31 @@
         "endpoint": "clear",
         "path": "/websocket",
         "mode": "upgrade"
+      },
+      {
+        "endpoint": "secure",
+        "path": "/websocket",
+        "mode": "extended-connect"
+      },
+      {
+        "endpoint": "quic",
+        "path": "/websocket",
+        "mode": "extended-connect"
       }
     ],
     "sse": [
       {
         "endpoint": "secure",
+        "path": "/events",
+        "sample": "finite"
+      },
+      {
+        "endpoint": "clear",
+        "path": "/events",
+        "sample": "finite"
+      },
+      {
+        "endpoint": "quic",
         "path": "/events",
         "sample": "finite"
       }

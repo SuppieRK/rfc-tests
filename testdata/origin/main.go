@@ -60,6 +60,12 @@ func main() {
 	mux.HandleFunc("GET /field", func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, r.Header.Get("X-Example"))
 	})
+	mux.HandleFunc("GET /events", func(w http.ResponseWriter, q *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		io.WriteString(w, "data: hello\n\n")
+	})
+	mux.HandleFunc("/websocket", websocket)
+	startTLS(mux)
 	srv := http.Server{Addr: ":8080", Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	log.Fatal(srv.ListenAndServe())
 }

@@ -15,7 +15,7 @@ One container can package multiple artifacts, processes or listeners. Each bindi
 | http1 | HTTP/1.1 and applicable shared semantics | Declared h1 binding and selected HTTP fixtures |
 | http2 | HTTP/2 and applicable shared semantics | Declared h2 binding with TLS ALPN or prior knowledge |
 | http3 | HTTP/3 and applicable shared semantics | Declared h3 binding over QUIC |
-| websocket | WebSocket opening, messages, optional extensions and closure | Route, compatible opening mode and Autobahn client |
+| websocket | WebSocket opening, selected text messages and closure | Route, compatible opening mode and Autobahn client |
 | sse | Event stream opening observations and sender format | Events route and incremental byte reader on the chosen binding |
 
 An SSE-only run can use QUIC directly. It runs no HTTP/3 conformance suite. A WebSocket-only run can use HTTP/1.1 Upgrade without testing a static file or running ordinary HTTP checks. A binding can serve both routes independently. A missing route blocks only its dependent scope. A declared connection that fails negotiation blocks its dependent scopes. Never switch protocols to obtain a result.
@@ -48,7 +48,7 @@ Do not scan ports, inspect a container, or follow a redirect, Alt-Svc advertisem
 | h1, h2, h3 | All three independently |
 
 1. Resolve the effective suites, then only their referenced bindings. Repeated entries for one version can use distinct bindings. Reject ambiguous endpoint IDs, dangling references and incompatible opening modes before any network access. An unreferenced endpoint adds no work.
-2. Filter the category matrix first and apply carrier and condition filters second. A shared exchange supplies evidence only for independently selected checks. An HTTP/3-only example runs shared HEAD semantics and HTTP/3 framing with applicable QUIC duties. No other category is implied.
+2. Filter the category matrix first and apply carrier and condition filters second. A shared exchange supplies evidence only for independently selected checks. An HTTP/3-only example runs shared HEAD semantics and checks QUIC v1 and ALPN selection. No other category is implied.
 3. Complete basic sanity checks for all selected bindings before any conformance verdict. Verify each binding with an ordinary client exchange. Record actual protocol and TLS identity where relevant. A connection failure or unexpected fallback blocks the declared binding. Do not reassign the observation to another version. Isolate blocked bindings and prerequisites. Independent ready bindings can proceed. A missing shared prerequisite blocks all and only the dependent work.
 4. Evaluate independent ready scopes. Key results by target revision, category, endpoint ID, path, mode or sample, observed protocol, standard, canonical rule and scenario. Correlate duplicate evidence. Count a contradicted duty once per scope while retaining the individual scenarios.
 5. Empty selection is neutral. All selected bindings blocked means zero evaluations. A mix of ready and blocked scopes yields an incomplete report with available results preserved. Separate the RFC and WHATWG HTML totals. Only an applicable violated requirement produces a failure.

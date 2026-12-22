@@ -29,40 +29,9 @@ func (a audit) headers(m message, hasClock *bool) {
 	}
 	a.check("R9112-5-01.01", "Token field names, colon and permitted value octets", fmt.Sprintf("Field grammar valid %t", m.goodFields), m.goodFields)
 	a.check("R9112-5.2-01.01", "No obsolete folding", fmt.Sprintf("Folded %t", m.folded), !m.folded)
-	// RFC 9110 section 8.8.3. Preserve case and opaque high octets.
-	if tags := m.fields.Values("ETag"); len(tags) > 0 {
-		a.check("R9110-8.8.3-01.01", "One quoted opaque tag with optional W/ prefix", strconv.QuoteToASCII(tags[0]), len(tags) == 1 && entityTag.MatchString(tags[0]))
-	}
-	// RFC 9110 section 6.6.1. The clock prerequisite comes from the
-	// target configuration. Date syntax alone cannot establish it.
-	if hasClock != nil {
-		present := len(m.fields.Values("Date")) != 0
-		seen := fmt.Sprintf("Status %d, Date present %t", m.code, present)
-		if !*hasClock {
-			a.check("R9110-6.6.1-02.01", "Omit Date without a clock", seen, !present)
-		} else if m.code >= 200 && m.code < 500 {
-			a.check("R9110-6.6.1-01.01", "Include Date with a clock", seen, present)
-		}
-	}
-	if d := m.fields.Get("Date"); len(m.fields.Values("Date")) > 0 {
-		parsed, err := time.Parse(http.TimeFormat, d)
-		a.check("R9110-5.6.7-01.01", "IMF-fixdate", d, err == nil && parsed.Format(http.TimeFormat) == d)
-		a.check("R9110-5.6.7-01.02", "No additional whitespace in date", d, strings.Count(d, " ") == 5 && !strings.Contains(d, "\t"))
-	}
-	if m.code == 405 {
-		var allow []string
-		for _, v := range m.fields.Values("Allow") {
-			for _, method := range strings.Split(v, ",") {
-				allow = append(allow, strings.TrimSpace(method))
-			}
-		}
-		a.check("R9110-10.2.1-01.01", "Allow on 405 includes the known GET method", fmt.Sprint(allow), slices.Contains(allow, "GET"))
-	}
+	a.metadata(m, hasClock)
 	cl := m.fields.Values("Content-Length")
 	te := list(m.fields, "Transfer-Encoding")
-	if len(cl) > 0 {
-		a.check("R9110-8.6-01.01", "One nonnegative decimal length", fmt.Sprint(cl), len(cl) == 1 && digits(cl[0]))
-	}
 	if len(te) > 0 {
 		a.check("R9112-6.2-01.01", "No Content-Length with Transfer-Encoding", fmt.Sprint(cl), len(cl) == 0)
 		chunkCount := 0
@@ -317,5 +286,41 @@ func (a audit) requiredMetadata(get, x observation) {
 		}
 		present := x.fields.Values(h.name) != nil
 		a.check(id, "Include "+h.name, fmt.Sprintf("Present %t", present), present)
+	}
+}
+
+func (a audit) metadata(m message, hasClock *bool) {
+	// RFC 9110 section 8.8.3. Preserve case and opaque high octets.
+	if tags := m.fields.Values("ETag"); len(tags) > 0 {
+		a.check("R9110-8.8.3-01.01", "One quoted opaque tag with optional W/ prefix", strconv.QuoteToASCII(tags[0]), len(tags) == 1 && entityTag.MatchString(tags[0]))
+	}
+	// RFC 9110 section 6.6.1. The clock prerequisite comes from the
+	// target configuration. Date syntax alone cannot establish it.
+	if hasClock != nil {
+		present := len(m.fields.Values("Date")) != 0
+		seen := fmt.Sprintf("Status %d, Date present %t", m.code, present)
+		if !*hasClock {
+			a.check("R9110-6.6.1-02.01", "Omit Date without a clock", seen, !present)
+		} else if m.code >= 200 && m.code < 500 {
+			a.check("R9110-6.6.1-01.01", "Include Date with a clock", seen, present)
+		}
+	}
+	if d := m.fields.Get("Date"); len(m.fields.Values("Date")) > 0 {
+		parsed, err := time.Parse(http.TimeFormat, d)
+		a.check("R9110-5.6.7-01.01", "IMF-fixdate", d, err == nil && parsed.Format(http.TimeFormat) == d)
+		a.check("R9110-5.6.7-01.02", "No additional whitespace in date", d, strings.Count(d, " ") == 5 && !strings.Contains(d, "\t"))
+	}
+	if m.code == 405 {
+		var allow []string
+		for _, v := range m.fields.Values("Allow") {
+			for _, method := range strings.Split(v, ",") {
+				allow = append(allow, strings.TrimSpace(method))
+			}
+		}
+		a.check("R9110-10.2.1-01.01", "Allow on 405 includes the known GET method", fmt.Sprint(allow), slices.Contains(allow, "GET"))
+	}
+	cl := m.fields.Values("Content-Length")
+	if len(cl) > 0 {
+		a.check("R9110-8.6-01.01", "One nonnegative decimal length", fmt.Sprint(cl), len(cl) == 1 && digits(cl[0]))
 	}
 }

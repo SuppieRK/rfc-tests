@@ -3,6 +3,10 @@ services:
     build:
       context: .
       target: fixture
+    environment:
+      GODEBUG: http2xconnect=1
+    volumes:
+      - trust:/trust
     healthcheck:
       test: ["CMD", "/origin", "health"]
       interval: 1s
@@ -18,8 +22,11 @@ services:
     environment:
       RFC_TESTS_FORMAT: ${RFC_TESTS_FORMAT:-json}
     volumes:
-      - ./testdata/http1.json:/input/target.json:ro
-    command: ["verify", "--target", "/input/target.json"]
+      - ./testdata/target.json:/input/target.json:ro
+      - trust:/trust:ro
+    command: ["verify", "--target", "/input/target.json", "--ca-dir", "/trust"]
 networks:
   default:
     internal: true
+volumes:
+  trust:

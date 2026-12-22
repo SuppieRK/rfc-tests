@@ -10,11 +10,45 @@ import (
 )
 
 // Readiness identifies the public fixture. It never writes findings.
-func (opt Options) readiness(ctx context.Context, j contracts.Job) Scope {
+func (opt Options) readiness(ctx context.Context, j contracts.Job, sample *exchange) Scope {
 	s := Scope{Category: j.Category, Endpoint: j.Binding.ID, Path: j.Fixture.Path,
 		Mode: cmp.Or(j.Fixture.Mode, j.Fixture.Sample, "http"), Protocol: j.Binding.Protocol,
 		Gate: "blocked", Evidence: []string{}}
 	switch {
+	case j.Category == "http2" || j.Category == "http3":
+		x, err := opt.fetch(ctx, j, "GET", int64(len(j.Fixture.IdentityHex)/2))
+		if err != nil {
+			s.Reason = err.Error()
+			break
+		}
+		s.Observed = &x.protocol
+		s.Evidence = []string{fmt.Sprintf("GET %s %d, %d bytes", x.protocol, x.status, len(x.data))}
+		if !x.identity(j) {
+			s.Reason = "Expected a complete 200 identity representation"
+			break
+		}
+		s.Gate = "ready"
+		s.Reason = "Matched the public identity representation"
+	case j.Category == "sse":
+		x, err := opt.fetch(ctx, j, "GET", 256<<10)
+		if err != nil {
+			s.Reason = err.Error()
+			break
+		}
+		*sample = x
+		s.Gate = "ready"
+		s.Observed = &x.protocol
+		s.Evidence = []string{fmt.Sprintf("GET %s %d", x.protocol, x.status)}
+		s.Reason = "Received the selected HTTP response"
+	case j.Category == "websocket":
+		if err := opt.echoGate(ctx, j); err != nil {
+			s.Reason = err.Error()
+			break
+		}
+		s.Observed = &s.Protocol
+		s.Gate = "ready"
+		s.Reason = "Public text echo matched"
+		s.Evidence = []string{s.Protocol + " " + s.Mode + " text echo"}
 	case j.Category != "http1":
 		s.Reason = j.Category + " adapter not implemented in " + inventoryRevision
 	case j.Fixture.Mode == "busy":

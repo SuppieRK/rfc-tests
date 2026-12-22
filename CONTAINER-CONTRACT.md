@@ -4,7 +4,7 @@
 
 **One validator, one black-box origin container.** The provider supplies the configured target and public fixtures. The target may contain distinct artifacts for different protocols. Use only client-observed exchanges and public resource behavior as evidence. Never inspect the target, require logs, instrument the application or infer which artifact produced an outcome. Use applicable RFCs for HTTP and WebSocket. Use the HTML Standard for SSE sender checks and keep its results separate.
 
-The two containers communicate over their shared network. Keep the network address, HTTP authority, TLS server name and trust configuration distinct. A container service name alone might not identify the virtual host or certificate under test. [Compose networking](https://docs.docker.com/compose/how-tos/networking/) is one possible way to supply that network. The Go image runs the HTTP/1.1 plan `http1-wire-6`. Select JSON, CSV, Markdown or text with `RFC_TESTS_FORMAT` or the overriding `--format` flag. See the [working example](README.md).
+The two containers communicate over their shared network. Keep the network address, HTTP authority, TLS server name and trust configuration distinct. A container service name alone might not identify the virtual host or certificate under test. [Compose networking](https://docs.docker.com/compose/how-tos/networking/) is one possible way to supply that network. The packaged CLI runs the selected parts of [origin-wire-7](internal/verify/plan.go). Select JSON, CSV, Markdown or text with `RFC_TESTS_FORMAT` or the overriding `--format` flag. See the [working example](README.md).
 
 ## What the caller supplies
 
@@ -67,7 +67,7 @@ Use the [report schema](contracts/report.schema.json).
 |---|---|
 | Run | Report and inventory revisions, one target identity, validator, public contract revision, endpoint entries, effective selection and completeness |
 | Preflight | Endpoint ID, requested and observed version, check ID, expected and observed baseline, client evidence, prerequisite and gate state |
-| Finding | Category, endpoint ID, mode, observed version, standard, rule ID, clause, triggering scenario, expected and actual outcome, evidence, producer and original case, verdict and reason. Resolve static metadata via the inventory. |
+| Finding | Category, endpoint ID, mode, observed version, standard, rule ID, clause, triggering scenario, expected and actual outcome, evidence, producer and original case, verdict and reason. The report carries its own source links. |
 | Coverage | Applicable, evaluated, unimplemented, unobservable, blocked, inapplicable and unresolved cases within each selected scope. Preserve variants and distinguish RFC from HTML counts. |
 
 The HTTP/1.1 plan lists the six unimplemented framing requirements as coverage gaps for each selected echo scope. Coverage gaps marked `unimplemented` leave `inventoryComplete` false and do not change the execution status of the implemented plan. A blocked scope still makes the run incomplete. A selected implemented rule with neither a finding nor another gap receives one `not-exercised` gap in that scope. That state leaves the exit code unchanged.

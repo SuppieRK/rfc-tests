@@ -4,9 +4,9 @@
 
 **Start with one command in the validator image, one supplied origin container and one selectable report.** The surrounding test harness starts both containers and mounts a target description and output directory. The validator needs network access to declared destinations and client trust material. It needs no Docker socket, shell on the target, server libraries or knowledge of how many artifacts serve the endpoints.
 
-**Current status.** The [CLI and two-container example](README.md) implement the first two milestones. The live plan includes GET and HEAD, request and response syntax, conditional and range responses, closure, persistence and optional echo fixtures. Finish HTTP/1.1 coverage before starting additional adapters. The remaining live adapters are planned. Selected unavailable suites produce incomplete results.
+**Current status.** The [CLI and two-container example](README.md) exercise all five categories. The [coverage summary](README.md#coverage-and-evidence) distinguishes implemented checks from remaining work. Each milestone below describes a bounded set of checks.
 
-## What to build first
+## Implementation milestones
 
 | Order | Deliverable | Acceptance condition |
 |---|---|---|
@@ -30,12 +30,13 @@ Run `go test ./...` from the repository root. Tests use local fixtures. The [Com
 |---|---|---|
 | Strict h1 and raw HEAD evidence | [net.Dialer.DialContext](https://pkg.go.dev/net#Dialer.DialContext) and [crypto/tls](https://pkg.go.dev/crypto/tls#Client) on an isolated connection | Preserve raw headers, message boundary and any following octets. [Go treats HEAD as bodyless](https://go.dev/src/net/http/transfer.go). A high-level empty body cannot prove an empty wire response. |
 | SSE representation bytes | Stream response.Body through a bounded reader and [unicode/utf8](https://pkg.go.dev/unicode/utf8#FullRune) | Disable transparent compression and [redirects](https://pkg.go.dev/net/http#ErrUseLastResponse). Preserve partial scalars, CRLF and HTTP completion. Retain the original bytes. |
-| h2-only | [net/http.Protocols](https://pkg.go.dev/net/http#Protocols) with only HTTP2 for TLS or only UnencryptedHTTP2 for declared prior knowledge | For TLS require [negotiated h2](https://pkg.go.dev/crypto/tls#ConnectionState) before returning a connection to the HTTP client. Demonstrate zero HTTP/1.1 fallback requests. See [RFC 9113 §3](https://www.rfc-editor.org/rfc/rfc9113.html#section-3). |
+| h2-only | [x/net/http2](https://pkg.go.dev/golang.org/x/net/http2) with a dedicated dialer and a frame reader for HEAD | Require negotiated h2 on TLS. Observe END_STREAM or DATA directly and prevent HTTP/1.1 fallback. See [RFC 9113 section 3](https://www.rfc-editor.org/rfc/rfc9113.html#section-3). |
 | h3-only | Dedicated [quic-go http3.Transport](https://quic-go.net/docs/http3/client/) | Keep the dial destination distinct from the original authority and verified TLS name. No TCP, Alt-Svc bootstrap or fallback client. Capture the negotiated version. |
 | WS | Required Autobahn client as a separate process inside the validator image | Preserve per-case evidence. Verify fixture path, negotiated mode, runtime and redistribution terms before packaging. |
 | Additional h2 and h3 cases | Reviewed h2spec and h3spec cases | Require current RFC mapping, pinned source, observable expected outcome and exact mode. A process exit code cannot substitute for case evidence. |
 
-HTTP/1.1 has been exercised in Compose. The next transport checks concern direct HTTP/3, h2 prior knowledge and strict ALPN selection with no fallback. Require client evidence before admitting any external result.
+The [Autobahn adapter](internal/verify/autobahn_client.go) uses the pinned upstream image and a local connection inside the validator. The Go client owns the origin handshake. Only the expected case fragments are admitted to that connection. Server frames are also delivered to the upstream client. Its case reports describe the frame exchange through the adapter. The transport and server closing evidence comes from Go. A missing upstream client leaves the WebSocket work incomplete even when local observations are available. The installed client uses a legacy Python runtime, so the Docker image is larger than a Go-only build.
+
 
 ## CLI contract
 

@@ -183,4 +183,4 @@ These examples illustrate the reporting policy. The inventory tracks the broader
 | [9110 §15.3.7.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.3.7.1) single-part 206 | MUST describe and return the range | Server elects to return a single range | Verify Content-Range and compare the selected bytes against fixture data. |
 | [9112 §7.1](https://www.rfc-editor.org/rfc/rfc9112.html#section-7.1) chunked decoding | MUST decode | HTTP/1.1 recipient | Confirm the actual transfer coding and compare the received application bytes via the echo fixture. |
 
-**Evidence limits.** The Go tests exercise selection, SSE byte examples and HTTP/1.1 fixture responses. The packaged CLI ran against one separate demonstration origin in Docker. The upstream suite review remains source-based. No claim is made about any other server or protocol.
+**Evidence limits.** The [current implementation](README.md#coverage-and-evidence) exercises five categories in Docker. Only three WebSocket cases use the upstream client. The h2spec and h3spec review remains source-based. No result establishes conformance for another server.

@@ -2,15 +2,11 @@
 package contracts
 
 import (
-	"bytes"
-	"encoding/hex"
 	"encoding/json"
-
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
-	"unicode/utf8"
 )
 
 func load[T any](t *testing.T, name string) T {
@@ -38,15 +34,18 @@ func selected(x Target, filter []string) ([]string, error) {
 func TestSelections(t *testing.T) {
 	example := load[Target](t, "target")
 	names := []string{"http1", "http2", "http3", "websocket", "sse"}
+	counts := map[string]int{"http1": 7, "http2": 1, "http3": 1, "websocket": 3, "sse": 3}
 	for mask := 0; mask < 1<<len(names); mask++ {
 		filter := []string{}
+		var want []string
 		for bit, name := range names {
 			if mask&(1<<bit) != 0 {
 				filter = append(filter, name)
+				want = append(want, slices.Repeat([]string{name}, counts[name])...)
 			}
 		}
 		got, err := selected(example, filter)
-		if err != nil || !slices.Equal(got, filter) {
+		if err != nil || !slices.Equal(got, want) {
 			t.Fatalf("filter %v gave %v (%v)", filter, got, err)
 		}
 	}
@@ -54,7 +53,7 @@ func TestSelections(t *testing.T) {
 		single := example
 		single.Suites = map[string][]Fixture{name: example.Suites[name]}
 		got, err := selected(single, nil)
-		if err != nil || !slices.Equal(got, []string{name}) {
+		if err != nil || !slices.Equal(got, slices.Repeat([]string{name}, counts[name])) {
 			t.Fatalf("%s gave %v (%v)", name, got, err)
 		}
 	}
@@ -76,81 +75,4 @@ func TestReferences(t *testing.T) {
 			t.Error("accepted", name)
 		}
 	}
-}
-
-// Check encoding and event boundaries only. Input is already HTTP-decoded.
-func inspect(chunks [][]byte, end string) string {
-	var pending []byte
-	first, cr, line, atBoundary := true, false, false, true
-	for _, chunk := range chunks {
-		pending = append(pending, chunk...)
-		for utf8.FullRune(pending) {
-			r, n := utf8.DecodeRune(pending)
-			if r == utf8.RuneError && n == 1 {
-				return "SSE-04"
-			}
-			pending = pending[n:]
-			if first {
-				first = false
-				if r == '\uFEFF' {
-					continue
-				}
-			}
-			if cr && r == '\n' {
-				cr = false
-				continue
-			}
-			cr = r == '\r'
-			if cr || r == '\n' {
-				atBoundary = !line
-				line = false
-			} else {
-				line = true
-				atBoundary = false
-			}
-		}
-	}
-	if end != "clean" {
-		return "inconclusive"
-	}
-	if len(pending) > 0 {
-		return "SSE-04"
-	}
-	if !atBoundary {
-		return "SSE-06"
-	}
-	return "valid"
-}
-func TestStreamFixtures(t *testing.T) {
-	type vector struct {
-		ID, End, Expected string
-		ReadsHex          []string
-	}
-	vectors := load[struct{ Cases []vector }](t, "sse-vectors").Cases
-	if len(vectors) == 0 {
-		t.Fatal("empty fixture set")
-	}
-	checks := 0
-	for _, v := range vectors {
-		var chunks [][]byte
-		for _, h := range v.ReadsHex {
-			b, err := hex.DecodeString(h)
-			if err != nil {
-				t.Fatal(err)
-			}
-			chunks = append(chunks, b)
-		}
-		check := func(ch [][]byte) {
-			checks++
-			if got := inspect(ch, v.End); got != v.Expected {
-				t.Fatalf("%s (%x) got %s, want %s", v.ID, ch, got, v.Expected)
-			}
-		}
-		check(chunks)
-		raw := bytes.Join(chunks, nil)
-		for i := 0; i <= len(raw); i++ {
-			check([][]byte{raw[:i], raw[i:]})
-		}
-	}
-	t.Logf("%d stream examples, %d read layouts", len(vectors), checks)
 }

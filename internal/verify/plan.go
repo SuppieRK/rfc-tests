@@ -8,7 +8,16 @@ import (
 
 // A selected rule must have a finding or an explicit coverage gap.
 // Keep this list aligned with the inventory and the assertion sites.
+var sharedHTTP = strings.Fields(`R9110-9.1-05.01 R9110-9.1-06.01 R9110-8.6-03.02 R9110-9.3.2-01.01
+ R9110-8.8.3-01.01 R9110-5.6.7-01.01 R9110-5.6.7-01.02 R9110-10.2.1-01.01 R9110-8.6-01.01`)
+var sharedWS = strings.Fields(`R6455-4.2.2-06.02 R6455-4.2.2-07.02 R6455-5.1-02.01 R6455-5.4-01.02
+ R6455-5.5.1-03.01 R6455-5.6-01.01 R6455-7.1.7-01.01 R6455-8.1-01.01`)
 var plannedRules = map[string][]string{
+	"http2":            append([]string{"R9113-3.3-01.02", "R9113-3.4-02.01", "R9113-3.4-02.02"}, sharedHTTP...),
+	"http3":            append([]string{"R9114-3.2-01.01", "R9114-3.2-01.02"}, sharedHTTP...),
+	"sse":              strings.Fields("SSE-01 SSE-02 SSE-03 SSE-04 SSE-05 SSE-06 SSE-07"),
+	"upgrade":          append([]string{"R6455-4.2.2-08.01", "R6455-4.2.2-08.02", "R6455-4.2.2-08.03", "R6455-4.2.2-09.04", "R6455-5.5.1-05.01"}, sharedWS...),
+	"extended-connect": append([]string{"R8441-5-04.01", "R8441-5-02.01", "R8441-5-02.03", "R8441-5-05.01", "R9220-3-04.01"}, sharedWS...),
 	"http": strings.Fields(`
     R9110-6.6.1-01.01 R9110-6.6.1-02.01
     R9110-10.2.1-01.01 R9110-13.1.1-01.03 R9110-13.1.2-01.03 R9110-13.1.2-02.02
@@ -73,6 +82,14 @@ var plannedRules = map[string][]string{
 // Apply fixture and transport choices before accounting for coverage.
 func selectedRule(j contracts.Job, id string) bool {
 	switch id {
+	case "SSE-07":
+		return j.Fixture.Sample == "capacity"
+	case "R9113-3.3-01.02":
+		return j.Binding.Transport == "tls/tcp"
+	case "R8441-5-05.01":
+		return j.Binding.Protocol == "HTTP/2"
+	case "R9220-3-04.01":
+		return j.Binding.Protocol == "HTTP/3"
 	case "R9110-6.6.1-01.01":
 		return j.Fixture.HasClock != nil && *j.Fixture.HasClock
 	case "R9110-6.6.1-02.01":
@@ -115,11 +132,12 @@ func (r *Report) summarize(jobs []contracts.Job) {
 		covered[key{g.Scope, g.Rule}] = true
 	}
 	for i, j := range jobs {
-		if j.Category != "http1" {
-			continue
-		}
 		scope := r.Scopes[i]
-		for _, id := range plannedRules[scope.Mode] {
+		category := j.Category
+		if category == "http1" || category == "websocket" {
+			category = scope.Mode
+		}
+		for _, id := range plannedRules[category] {
 			if !selectedRule(j, id) || covered[key{i, id}] {
 				continue
 			}

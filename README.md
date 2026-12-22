@@ -1,12 +1,28 @@
 # rfc-tests
 
-Check HTTP/1.1 conformance of an origin server from a separate Docker container. The Go validator uses public HTTP exchanges, checks readiness first and reports each observed result with its RFC reference. It runs no benchmarks.
+Check an origin server from a separate Docker container. Choose any combination of **HTTP/1.1, HTTP/2, HTTP/3, WebSocket and Server-Sent Events (SSE)**. The Go validator checks readiness first, then reports individual RFC outcomes. SSE results use the WHATWG HTML Standard and have a separate count. All checks use public network exchanges. There are no benchmarks.
 
-[Run your image](#run-your-image) | [Additional endpoints](#public-routes-for-the-extended-checks) | [Reports](#report-formats) | [Coverage](#coverage-and-evidence)
+[Run your image](#run-your-image) | [Choose endpoints](#choose-endpoints) | [HTTP/1.1 routes](#public-routes-for-the-extended-checks) | [Reports](#report-formats) | [Coverage](#coverage-and-evidence)
 
 ## What the Docker image under test must provide
 
 Build **one image that starts your HTTP origin**. Run it as a long-lived service on a Docker network shared with the validator. The validator is a separate client. Your image needs no test library, agent, Docker socket, shell, report writer or special management API.
+
+### Choose endpoints
+
+Declare only the suites your image provides. An omitted suite schedules no work and cannot fail the run. The same container can run several processes or listeners. Each binding in [the complete sample target](testdata/target.json) specifies one protocol, network destination and authority. Each suite names the binding and path it needs. Replace the sample addresses and paths with your own.
+
+| Suite | What the image must expose | Sample configuration |
+|---|---|---|
+| `http1` | Stable, directly accessible identity representation on HTTP/1.1. Use plain TCP or TLS with ALPN `http/1.1`. | TCP 8080, `GET /static/file` |
+| `http2` | The same resource contract on an [HTTP/2 listener](https://www.rfc-editor.org/rfc/rfc9113.html#section-3). Use `tls/tcp` with ALPN `h2` or `tcp` with prior knowledge. | TCP 8443, `GET /static/file` |
+| `http3` | The same resource contract on a direct [HTTP/3 listener](https://www.rfc-editor.org/rfc/rfc9114.html#section-3.2). Allow UDP to the container. Use `quic/udp`, QUIC v1 and ALPN `h3`. | UDP 8443, `GET /static/file` |
+| `websocket` | A WebSocket text echo route. Accept version 13 without requiring a subprotocol, compression or credentials. Echo each complete valid text message unchanged. | `/websocket` with `mode` set to `upgrade` on HTTP/1.1 or `extended-connect` on HTTP/2 or HTTP/3 |
+| `sse` | A public GET route for [event streams](https://html.spec.whatwg.org/multipage/server-sent-events.html). A finite sample should send a complete stream and end the response. | `/events` with `sample` set to `finite`, `prefix` or `capacity` |
+
+For any HTTP suite, supply the known file bytes as `identityHex`. A GET with identity encoding must return 200 and those bytes. The validator uses a fresh GET and HEAD for comparison. WebSocket and SSE need only their own route and carrier binding. Neither requires a static file or an enabled HTTP suite. The client never switches to another protocol after negotiation fails.
+
+For SSE, use `prefix` for an open stream. The client takes one bounded read of up to 16 KiB. It cannot infer an invalid ending from its own stop. Finite samples have a 256 KiB observation limit. Use `capacity` only for a provider-supplied response simulating exhausted capacity. Include `X-Example-Capacity: exhausted` to identify that condition. This marker belongs to the test contract. Without it, the recommendation is unobservable. No load is generated.
 
 ### Minimum HTTP/1.1 requirements
 
@@ -29,7 +45,7 @@ Build once from this repository on the same Docker builder as your server image.
 docker build --target static-files -t rfc-tests-static:1 .
 ```
 
-This local image contains a single [read-only file](testdata/static/file) at `/static/file` with the exact bytes expected by both example target files. It contains no executable or entry point. The server container serves the file through its own HTTP implementation. No volume, initialization script or extra running container is required.
+This local image contains a single [read-only file](testdata/static/file) at `/static/file` with the exact bytes expected by the sample target files. It contains no executable or entry point. The server container serves the file through its own HTTP implementation. No volume, initialization script or extra running container is required.
 
 For an existing server image, copy the file to its document root during the build. Replace the server image and `/srv/www` with your own values.
 
@@ -73,7 +89,7 @@ Provide the image tag or digest, how to start it, required environment variables
 
 - `container` identifies the service name or alias on the shared network. `targetRevision` identifies the exact build and test configuration. Replace the sample revision with your own when recording results. Use a new revision when the build or configuration changes.
 - For each listener, supply its ID, destination with internal port, protocol, transport and expected authority. `suites.http1[].endpoint` references that ID. More than one listener may belong to the same container.
-- For HTTPS, the server must present a certificate for `serverName` and negotiate `http/1.1` over ALPN. Use `tls/tcp`. Provide the public CA bundle to the validator if system trust is insufficient. Set `trust` to `system` or mount a named `<name>.pem` bundle under `--ca-dir` and use the bundle name. Keep the private key in the server's environment.
+- For TLS, present a certificate for `serverName` and negotiate the ALPN value of the selected binding. Provide the public CA bundle to the validator if system trust is insufficient. Set `trust` to `system` or mount a named `<name>.pem` bundle under `--ca-dir` and use the bundle name. Keep the private key in the server's environment.
 - Set `hasClock` on an HTTP/1.1 entry when known. With `true`, the validator requires Date in audited 2xx, 3xx and 4xx responses. With `false`, the origin must omit Date. Omit the option when clock availability is unknown. The syntax check still runs on supplied dates. See [RFC 9110 section 6.6.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-6.6.1).
 - Declare `longestMethodBytes` (4–63) or `targetLimitBytes` (8–32768) only for known limits. The latter is the request-target length, excluding method, separators and version. The boundary resource must accept padding in its query. Set `nonPersistent` only when the listener is configured without persistence.
 - Leave absent protocols out of `suites`. HTTP/2, HTTP/3, WebSocket and SSE are independent. None is required for HTTP/1.1. The validator collects all evidence directly from the selected endpoints.
@@ -104,7 +120,7 @@ The validator writes one report per run to standard output. Choose a format with
 
 ## Selection and outcomes
 
-The five [independent categories](ENDPOINTS.md) are `http1`, `http2`, `http3`, `websocket` and `sse`. Without a filter, the CLI selects declared suite entries. `--only http1,sse` narrows them. `--only=` selects nothing. An omitted or empty category creates zero work. **Only http1 has a live adapter today.** Explicitly selected, unavailable adapters produce blocked scopes without contacting those endpoints. The SSE byte tests are offline examples.
+The five [independent categories](ENDPOINTS.md) are `http1`, `http2`, `http3`, `websocket` and `sse`. Without a filter, the CLI selects declared suite entries. `--only http1,sse` narrows them. `--only=` selects nothing. An omitted or empty category creates zero work. A declared endpoint that cannot be reached or negotiated blocks its dependent scopes.
 
 | Exit | Meaning |
 |---|---|
@@ -131,6 +147,12 @@ The report distinguishes an orderly EOF, a TCP reset and a local timeout. A rese
 
 ## Coverage and evidence
 
+The [implemented plan](internal/verify/plan.go) is versioned as `origin-wire-7`. Its coverage is partial.
+
+- **HTTP/2 and HTTP/3** check transport selection, GET and HEAD semantics, observable content, lengths and response metadata. HTTP/2 also observes the server preface and SETTINGS acknowledgement when available. The validator does not run h2spec or h3spec. Comprehensive HTTP/2 framing, HPACK, QPACK and QUIC transport coverage remains open.
+- **WebSocket** uses [Autobahn Testsuite](https://github.com/crossbario/autobahn-testsuite) cases `6.2.3`, `6.3.1` and `6.3.2` for valid fragmented text and invalid UTF-8. Go establishes the actual [Upgrade](https://www.rfc-editor.org/rfc/rfc6455.html#section-4), [HTTP/2 CONNECT](https://www.rfc-editor.org/rfc/rfc8441.html#section-5) or [HTTP/3 CONNECT](https://www.rfc-editor.org/rfc/rfc9220.html#section-3) exchange. The packaged client supplies the case frames over loopback and receives the observed server frames. Go checks the opening and transport closure separately. Reports retain the case ID and upstream outcome. The full Autobahn suite and extension negotiation are outside this plan.
+- **SSE** records opening status and media type, then checks applicable charset, UTF-8, line and block rules. Browser dispatch, retry and replay behavior are outside the sender checks.
+
 The local HTTP/1.1 inventory lists all 156 RFC 9112 records. Of these, 27 supply context and seven were classified as unobservable. The 122 exchange records break down as follows.
 
 | Records | What the validator can establish |
@@ -150,10 +172,10 @@ From the repository root with Docker Compose available, run
 
 ```sh
 docker compose up --build --abort-on-container-exit --exit-code-from validator
-docker compose down
+docker compose down -v
 ```
 
-This optional smoke test starts a [sample origin](testdata/origin/main.go) on an isolated network. Use [Run your image](#run-your-image) for your own server. To save a report without Compose log prefixes, run the validator as a one-off service.
+This optional smoke test starts a [sample origin](testdata/origin/main.go) on an isolated network with all five suites. It creates a temporary certificate and shares only the public certificate with the validator. To run just one category, use `docker compose run --rm --no-deps -T validator verify --target /input/target.json --ca-dir /trust --only http3` after starting the origin and building the validator. Use [Run your image](#run-your-image) for your own server. To save a report without Compose log prefixes, run the validator as a one-off service.
 
 ```sh
 docker compose up -d --build --wait origin
@@ -162,14 +184,15 @@ docker compose run --rm --no-deps -T validator > report.json
 docker compose run --rm --no-deps -T -e RFC_TESTS_FORMAT=csv validator > report.csv
 docker compose run --rm --no-deps -T -e RFC_TESTS_FORMAT=markdown validator > report.md
 docker compose run --rm --no-deps -T -e RFC_TESTS_FORMAT=text validator > report.txt
-docker compose down
+docker compose down -v
 ```
 
 ## Local Go workflow
 
-Use Go 1.26 or later. These commands work from the repository root. The host example assumes a target listening at the destination in your file. For a locally published port, change `destination` to `127.0.0.1:8080` and preserve the intended virtual host in `authority`.
+Use Go 1.26 or later. For WebSocket runs, the Docker image includes Autobahn Testsuite 25.10.1. A native run needs `wstest` on PATH for upstream reports. Missing or invalid reports leave the run incomplete. Other categories have no Autobahn dependency. These commands work from the repository root. The host example assumes a target listening at the destination in your file. For a locally published port, change `destination` to `127.0.0.1:8080` and preserve the intended virtual host in `authority`.
 
 ```powershell
+$env:GODEBUG = "http2xconnect=1"  # Enable extended CONNECT on the Go test server
 go test ./...
 go vet ./...
 go build -o rfc-tests.exe ./cmd/rfc-tests

@@ -12,3 +12,6 @@
 !testdata/origin/**
 !testdata/static/
 !testdata/static/file
+!third_party/
+!third_party/autobahn/
+!third_party/autobahn/LICENSE

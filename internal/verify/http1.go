@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,7 +42,33 @@ func (o Options) connect(ctx context.Context, b contracts.Binding) (net.Conn, er
 	if b.Transport == "tcp" {
 		return d.DialContext(ctx, "tcp", b.Destination)
 	}
-	config := &tls.Config{ServerName: b.ServerName, NextProtos: []string{"http/1.1"}}
+	config, err := o.clientTLS(b)
+	if err != nil {
+		return nil, err
+	}
+	tcp, err := d.DialContext(ctx, "tcp", b.Destination)
+	if err != nil {
+		return nil, err
+	}
+	var transport net.Conn = tcp
+	if b.Protocol == "HTTP/1.1" {
+		transport = tlsTransport{tcp}
+	}
+	c := tls.Client(transport, config)
+	if err = c.HandshakeContext(ctx); err != nil {
+		tcp.Close()
+		return nil, err
+	}
+	if c.ConnectionState().NegotiatedProtocol != config.NextProtos[0] {
+		c.Close()
+		return nil, fmt.Errorf("expected ALPN %s", config.NextProtos[0])
+	}
+	return c, nil
+}
+
+func (o Options) clientTLS(b contracts.Binding) (*tls.Config, error) {
+	proto := map[string]string{"HTTP/1.1": "http/1.1", "HTTP/2": "h2", "HTTP/3": "h3"}[b.Protocol]
+	config := &tls.Config{ServerName: b.ServerName, NextProtos: []string{proto}}
 	if b.Trust != "system" {
 		if o.CADir == "" {
 			return nil, fmt.Errorf("missing --ca-dir for %s", b.Trust)
@@ -55,20 +82,7 @@ func (o Options) connect(ctx context.Context, b contracts.Binding) (net.Conn, er
 			return nil, fmt.Errorf("invalid CA bundle %s", b.Trust)
 		}
 	}
-	tcp, err := d.DialContext(ctx, "tcp", b.Destination)
-	if err != nil {
-		return nil, err
-	}
-	c := tls.Client(tlsTransport{tcp}, config)
-	if err = c.HandshakeContext(ctx); err != nil {
-		tcp.Close()
-		return nil, err
-	}
-	if c.ConnectionState().NegotiatedProtocol != "http/1.1" {
-		c.Close()
-		return nil, fmt.Errorf("expected ALPN http/1.1")
-	}
-	return c, nil
+	return config, nil
 }
 
 // Readiness identifies a stable public representation independently of HEAD.
@@ -92,12 +106,13 @@ func (o Options) baseline(ctx context.Context, j contracts.Job) (observation, er
 	return x, nil
 }
 
-func comparable(get, head observation) bool {
-	if coding := head.fields.Get("Content-Encoding"); coding != "" && !strings.EqualFold(coding, "identity") {
+func comparable(get, head observation) bool { return comparableFields(get.fields, head.fields) }
+func comparableFields(get, head http.Header) bool {
+	if coding := head.Get("Content-Encoding"); coding != "" && !strings.EqualFold(coding, "identity") {
 		return false
 	}
 	for _, k := range []string{"ETag", "Last-Modified", "Content-Type", "Content-Language", "Content-Location"} {
-		a, b := get.fields.Get(k), head.fields.Get(k)
+		a, b := get.Get(k), head.Get(k)
 		if a != "" && b != "" && a != b {
 			return false
 		}
