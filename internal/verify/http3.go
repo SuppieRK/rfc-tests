@@ -19,12 +19,18 @@ import (
 // RFC 9114 sections 4.1 and 7. Read the original request stream before
 // HTTP body filtering. Only extended CONNECT needs negotiated settings.
 func (o Options) frames3(ctx context.Context, j contracts.Job, method string, use func(socket) error, extra ...wireField) (exchange, error) {
-	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
-	defer cancel()
 	req, err := request(ctx, j.Binding, method, j.Fixture.Path)
 	if err != nil {
 		return exchange{}, err
 	}
+	return o.exchange3(ctx, j, streamRequest{
+		fields: append(requestFields(req), extra...), limit: contentLimit(j, method, extra), connection: method == "HEAD", use: use,
+	})
+}
+
+func (o Options) exchange3(ctx context.Context, j contracts.Job, r streamRequest) (exchange, error) {
+	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
+	defer cancel()
 	cfg, err := o.clientTLS(j.Binding)
 	if err != nil {
 		return exchange{}, err
@@ -41,7 +47,7 @@ func (o Options) frames3(ctx context.Context, j contracts.Job, method string, us
 	if state.TLS.NegotiatedProtocol != "h3" || state.Version != quic.Version1 {
 		return exchange{}, errors.New("expected h3 over QUIC v1")
 	}
-	if err := startHTTP3(ctx, conn, use != nil); err != nil {
+	if err := startHTTP3(ctx, conn, r.use != nil); err != nil {
 		return exchange{}, err
 	}
 	stream, err := conn.OpenStreamSync(ctx)
@@ -52,21 +58,34 @@ func (o Options) frames3(ctx context.Context, j contracts.Job, method string, us
 	if err = stream.SetDeadline(deadline); err != nil {
 		return exchange{}, err
 	}
-	if err := writeRequest3(stream, append(requestFields(req), extra...)); err != nil {
+	if err := writeRequest3(stream, r.fields); err != nil {
 		return exchange{}, err
 	}
 	reader := bufio.NewReader(stream)
-	if use != nil {
-		return openWebSocket3(reader, stream, use)
+	if r.use != nil {
+		return openWebSocket3(reader, stream, r.use)
 	}
-	if err := stream.Close(); err != nil {
-		return exchange{}, err
-	}
-	x, err := readResponse3(reader, contentLimit(j, method, extra), false)
-	if method == "HEAD" {
+	// A peer that already refused the request can stop reading before this FIN.
+	// Its reply decides the outcome.
+	_ = stream.Close()
+	x, err := readResponse3(reader, r.limit, false)
+	x.peerError = peerError3(err)
+	if r.connection {
 		x.control = observeControl3(ctx, conn)
 	}
 	return x, err
+}
+
+// RFC 9114 section 8. Name the code of a stream or connection error that the
+// peer sent. A local cancellation or timeout has none.
+func peerError3(err error) string {
+	if e, ok := errors.AsType[*quic.StreamError](err); ok && e.Remote {
+		return http3.ErrCode(e.ErrorCode).String()
+	}
+	if e, ok := errors.AsType[*quic.ApplicationError](err); ok && e.Remote {
+		return http3.ErrCode(e.ErrorCode).String()
+	}
+	return ""
 }
 
 func startHTTP3(ctx context.Context, conn *quic.Conn, connect bool) error {
@@ -121,8 +140,12 @@ func writeRequest3(stream io.Writer, fields []wireField) error {
 
 func readResponse3(r *bufio.Reader, limit int, connect bool) (exchange, error) {
 	x := exchange{protocol: protocolHTTP3}
-	for range 128 {
+	for count := 0; count < 128; {
 		kind, size, err := frameHeader3(r)
+		// The size of the known file bounds DATA with content.
+		if kind != 0 || size == 0 {
+			count++
+		}
 		if errors.Is(err, io.EOF) && x.status != 0 {
 			return x, nil
 		}

@@ -11,25 +11,49 @@ import (
 	"github.com/SuppieRK/rfc-tests/contracts"
 )
 
+// The suffix names the protocol version.
 const (
-	malformedRule       = "R9113-8.1.1-02.01"
-	connectionFieldRule = "R9113-8.2.2-02.01"
+	connectionFieldRule2 = "R9113-8.2.2-02.01"
+	connectionFieldRule3 = "R9114-4.2-04.01"
+	fieldValueRule2      = "R9113-8.2.1-03.01"
+	fieldValueRule3      = "R9114-10.3-01.01"
+	exampleField         = "x-example"
 )
 
 // A malformedRequest differs from the successful control GET in one respect.
 type malformedRequest struct {
-	name, id, evidence string
-	change             func([]wireField) []wireField
+	name, id2, id3, evidence string
+	change                   func([]wireField) []wireField
+	// Only a server that reads the content can detect the error. The RFCs
+	// require a stream error for malformed requests that are detected.
+	undetected bool
 }
 
+// RFC 9113 sections 8.1.1 to 8.3.1. RFC 9114 sections 4.1.2 to 4.3.1 and 10.3.
 var malformedRequests = []malformedRequest{
-	{"connection-field", connectionFieldRule, "connection: keep-alive", withField("connection", "keep-alive")},
-	{"transfer-encoding-field", connectionFieldRule, "transfer-encoding: chunked", withField("transfer-encoding", "chunked")},
-	{"te-field", connectionFieldRule, "te: gzip", withField("te", "gzip")},
-	{"uppercase-name", "R9113-8.2.1-02.01", "the field name X-Example", withField("X-Example", "value")},
-	{"missing-path", "R9113-8.3.1-02.01", "no :path", withoutField(":path")},
-	{"late-pseudo-field", "R9113-8.3-02.01", ":path after a regular field", lateField(":path")},
-	{"content-length-mismatch", "R9113-8.1.1-01.01", "content-length: 5 and no content", withField("content-length", "5")},
+	{name: "connection-field", id2: connectionFieldRule2, id3: connectionFieldRule3, evidence: "connection: keep-alive", change: withField("connection", "keep-alive")},
+	{name: "transfer-encoding-field", id2: connectionFieldRule2, id3: connectionFieldRule3, evidence: "transfer-encoding: chunked", change: withField("transfer-encoding", "chunked")},
+	{name: "te-field", id2: connectionFieldRule2, id3: connectionFieldRule3, evidence: "te: gzip", change: withField("te", "gzip")},
+	{name: "uppercase-name", id2: "R9113-8.2.1-02.01", id3: "R9114-4.2-03.01", evidence: "the field name X-Example", change: withField("X-Example", "value")},
+	{name: "cr-in-value", id2: fieldValueRule2, id3: fieldValueRule3, evidence: "CR inside a field value", change: withField(exampleField, "a\rb")},
+	{name: "lf-in-value", id2: fieldValueRule2, id3: fieldValueRule3, evidence: "LF inside a field value", change: withField(exampleField, "a\nb")},
+	{name: "nul-in-value", id2: fieldValueRule2, id3: fieldValueRule3, evidence: "NUL inside a field value", change: withField(exampleField, "a\x00b")},
+	{name: "missing-path", id2: "R9113-8.3.1-02.01", id3: "R9114-4.3.1-01.01", evidence: "no :path", change: withoutField(":path")},
+	{name: "late-pseudo-field", id2: "R9113-8.3-02.01", id3: "R9114-4.3-03.01", evidence: ":path after a regular field", change: lateField(":path")},
+	{name: "content-length-mismatch", id2: "R9113-8.1.1-01.01", id3: "R9114-4.1.2-02.01", evidence: "content-length: 5 and no content", change: withField("content-length", "5"), undetected: true},
+}
+
+func (m malformedRequest) rule(category string) string {
+	if category == "http3" {
+		return m.id3
+	}
+	return m.id2
+}
+
+// These codes can describe load or shutdown instead of the request.
+var unrelatedErrors = []string{
+	"NO_ERROR", "REFUSED_STREAM", "CANCEL", "ENHANCE_YOUR_CALM", "HTTP_1_1_REQUIRED",
+	"H3_NO_ERROR", "H3_REQUEST_REJECTED", "H3_REQUEST_CANCELLED", "H3_EXCESSIVE_LOAD", "H3_VERSION_FALLBACK",
 }
 
 func withField(name, value string) func([]wireField) []wireField {
@@ -49,34 +73,41 @@ func lateField(name string) func([]wireField) []wireField {
 	}
 }
 
-// RFC 9113 sections 8.1.1 to 8.3. Each malformed GET uses a fresh connection
-// after an ordinary GET for the same file has succeeded.
+// Each malformed GET uses a fresh connection after an ordinary GET for the
+// same file has succeeded.
 func (r *Report) checkMalformed(ctx context.Context, o Options, i int, j contracts.Job) {
 	for _, tc := range malformedRequests {
-		a := audit{r, i, tc.name, "HTTP/2 GET " + j.Fixture.Path + " with " + tc.evidence}
+		a := audit{r, i, tc.name, j.Binding.Protocol + " GET " + j.Fixture.Path + " with " + tc.evidence}
 		req, err := request(ctx, j.Binding, "GET", j.Fixture.Path)
 		if err != nil {
-			a.block(tc.id, err.Error())
+			a.block(tc.rule(j.Category), err.Error())
 			continue
 		}
-		x, err := o.exchange2(ctx, j, request2{fields: tc.change(requestFields(req)), limit: contentLimit(j, "GET", nil)})
-		a.malformedReply(tc.id, x, err)
+		x, err := o.streamExchange(ctx, j, streamRequest{fields: tc.change(requestFields(req)), limit: contentLimit(j, "GET", nil)})
+		a.malformedReply(tc, j.Category, x, err)
 	}
 }
 
-// RFC 9113 section 8.1.1 permits a response before the stream error, and
-// section 5.4.1 permits a connection error instead. A success shows that the
-// server processed the request. Other statuses do not reveal the reason.
-func (a audit) malformedReply(id string, x exchange, err error) {
+// The RFCs permit a response before the stream error. A connection error can
+// replace a stream error. A success shows that the server processed the
+// request. Other statuses do not reveal the reason.
+func (a audit) malformedReply(tc malformedRequest, category string, x exchange, err error) {
 	const want = "Treat the request as malformed"
-	// These codes can describe load or shutdown instead of the request.
-	unrelated := []string{"NO_ERROR", "REFUSED_STREAM", "CANCEL", "ENHANCE_YOUR_CALM", "HTTP_1_1_REQUIRED"}
+	id := tc.rule(category)
+	errorRule, errorType := "R9113-8.1.1-02.01", "PROTOCOL_ERROR"
+	if category == "http3" {
+		errorRule, errorType = "R9114-4.1.2-03.01", "H3_MESSAGE_ERROR"
+	}
+	decide := a.check
+	if tc.undetected {
+		decide = a.recommend
+	}
 	switch {
-	case x.peerError != "" && !slices.Contains(unrelated, x.peerError):
+	case x.peerError != "" && !slices.Contains(unrelatedErrors, x.peerError):
 		a.check(id, want, "Stream or connection error "+x.peerError, true)
-		a.check(malformedRule, "PROTOCOL_ERROR", x.peerError, x.peerError == "PROTOCOL_ERROR")
+		a.check(errorRule, errorType, x.peerError, x.peerError == errorType)
 	case x.status >= 200 && x.status < 300:
-		a.check(id, want, strconv.Itoa(x.status), false)
+		decide(id, want, strconv.Itoa(x.status), false)
 	case x.status == http.StatusBadRequest:
 		a.check(id, want, "400", true)
 	case x.status != 0:

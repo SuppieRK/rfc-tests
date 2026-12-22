@@ -140,9 +140,14 @@ jobs:
                passed("R9110-13.1.5-03.01") and passed("R9110-15.3.7.2-01.04"))) and
             ($protocol != "HTTP/2" or
               (passed("R9113-6.7-02.01") and passed("R9113-8.1.1-01.01") and
-               passed("R9113-8.2.1-02.01") and passed("R9113-8.2.2-02.01") and
+               passed("R9113-8.1.1-01.02") and passed("R9113-8.2.1-02.01") and
+               passed("R9113-8.2.1-03.01") and passed("R9113-8.2.2-02.01") and
                passed("R9113-8.3-02.01") and passed("R9113-8.3.1-02.01"))) and
-            ($protocol != "HTTP/3" or (passed("R9114-6.2.1-01.02") and passed("R9114-7.2.4-03.01"))) and
+            ($protocol != "HTTP/3" or
+              (passed("R9114-6.2.1-01.02") and passed("R9114-7.2.4-03.01") and
+               passed("R9114-4.1.2-01.01") and passed("R9114-4.2-03.01") and
+               passed("R9114-4.2-04.01") and passed("R9114-4.3-03.01") and
+               passed("R9114-4.3.1-01.01") and passed("R9114-10.3-01.01"))) and
             ([.findings[] | select(.rule == "R9110-9.3.2-01.01") | .outcome] | unique == ["pass"]) and
             all(.findings[]; .level != null and .requirement != null and .coverage != null)
           ' report.json

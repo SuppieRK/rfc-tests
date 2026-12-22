@@ -29,7 +29,7 @@ type exchange struct {
 	control        *control3
 	ping           *pingReply
 	firstFrame     string
-	peerError      string // Error code of an HTTP/2 RST_STREAM or GOAWAY
+	peerError      string // Code of a stream or connection error from the peer
 	ack, oversized bool
 	sections       []fieldSection
 	status         int

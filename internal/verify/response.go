@@ -156,6 +156,7 @@ func (a audit) metadata(m message, hasClock *bool) {
 		a.check("R9110-8.8.3-01.01", "One quoted opaque tag with optional W/ prefix", strconv.QuoteToASCII(tags[0]), len(tags) == 1 && entityTag.MatchString(tags[0]))
 	}
 	a.date(m, hasClock)
+	a.singletons(m.fields)
 	if m.code == 405 {
 		var allow []string
 		for _, v := range m.fields.Values("Allow") {
@@ -347,11 +348,39 @@ func (a audit) date(m message, hasClock *bool) {
 			a.check("R9110-6.6.1-01.01", "Include Date with a clock", seen, present)
 		}
 	}
-	if d := m.fields.Get("Date"); len(m.fields.Values("Date")) > 0 {
+	a.dateFormat("Date", m.fields)
+	a.dateFormat("Last-Modified", m.fields)
+}
+
+// RFC 9110 section 5.6.7. Judge each distinct value once.
+func (a audit) dateFormat(name string, fields http.Header) {
+	values := fields.Values(name)
+	for n, d := range values {
+		if slices.Contains(values[:n], d) {
+			continue // The report rejects two identical findings.
+		}
 		parsed, err := time.Parse(http.TimeFormat, d)
-		a.check("R9110-5.6.7-01.01", "IMF-fixdate", d, err == nil && parsed.Format(http.TimeFormat) == d)
-		a.check("R9110-5.6.7-01.02", "No additional whitespace in date", d, strings.Count(d, " ") == 5 && !strings.Contains(d, "\t"))
+		seen := name + " " + strconv.QuoteToASCII(d)
+		a.check("R9110-5.6.7-01.01", "IMF-fixdate", seen, err == nil && parsed.Format(http.TimeFormat) == d)
+		// Only dates in GMT resemble the format that prescribes the spaces.
+		if strings.HasSuffix(d, " GMT") {
+			a.check("R9110-5.6.7-01.02", "No additional whitespace in date", seen, strings.Join(strings.Fields(d), " ") == d)
+		}
 	}
+}
+
+// RFC 9110 section 5.3. These fields are not defined as lists. ETag and
+// Content-Length have their own grammar checks.
+func (a audit) singletons(fields http.Header) {
+	var repeated []string
+	for _, name := range []string{
+		"Age", "Content-Location", contentRange, contentType, "Date", "Expires", "Last-Modified", "Location", "Retry-After", "Server",
+	} {
+		if len(fields.Values(name)) > 1 {
+			repeated = append(repeated, name)
+		}
+	}
+	a.check("R9110-5.3-01.01", "One field line for each field that is not a list", fmt.Sprintf("Repeated %q", repeated), len(repeated) == 0)
 }
 
 func (a audit) resetContent(x observation) {

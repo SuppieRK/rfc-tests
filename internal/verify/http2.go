@@ -14,13 +14,15 @@ import (
 	"github.com/SuppieRK/rfc-tests/contracts"
 )
 
-// One request on a fresh connection. For extended CONNECT, use runs while
-// the negotiated stream is open.
-type request2 struct {
+// One request on a fresh HTTP/2 or HTTP/3 connection. For extended CONNECT,
+// use runs while the negotiated stream is open.
+type streamRequest struct {
 	fields []wireField
 	limit  int
-	ping   bool
-	use    func(socket) error
+	// Check a connection duty after the response, PING on HTTP/2 and the
+	// control stream on HTTP/3.
+	connection bool
+	use        func(socket) error
 }
 
 func (o Options) frames2(ctx context.Context, j contracts.Job, method string, use func(socket) error, extra ...wireField) (exchange, error) {
@@ -28,13 +30,13 @@ func (o Options) frames2(ctx context.Context, j contracts.Job, method string, us
 	if err != nil {
 		return exchange{}, err
 	}
-	return o.exchange2(ctx, j, request2{
-		fields: append(requestFields(req), extra...), limit: contentLimit(j, method, extra), ping: method == "HEAD", use: use,
+	return o.exchange2(ctx, j, streamRequest{
+		fields: append(requestFields(req), extra...), limit: contentLimit(j, method, extra), connection: method == "HEAD", use: use,
 	})
 }
 
 // RFC 9113 sections 3.4 and 8.1. Each exchange uses one fresh stream.
-func (o Options) exchange2(ctx context.Context, j contracts.Job, r request2) (exchange, error) {
+func (o Options) exchange2(ctx context.Context, j contracts.Job, r streamRequest) (exchange, error) {
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
 	c, release, err := o.open(ctx, j)
@@ -67,7 +69,7 @@ func (o Options) exchange2(ctx context.Context, j contracts.Job, r request2) (ex
 		request: headers, sent: r.use == nil, use: r.use,
 	}
 	err = response.read()
-	if err == nil && r.ping {
+	if err == nil && r.connection {
 		response.ping = response.ping2()
 	}
 	return response.exchange, err
@@ -155,7 +157,7 @@ func (x *response2) nextFrame() (http2.Frame, error) {
 }
 
 func (x *response2) read() error {
-	for ; x.count < 128; x.count++ {
+	for x.count < 128 {
 		frame, err := x.nextFrame()
 		if err != nil {
 			return err
@@ -168,6 +170,10 @@ func (x *response2) read() error {
 		done, err := x.consume(frame)
 		if done || err != nil {
 			return err
+		}
+		// The size of the known file bounds DATA with content.
+		if data, ok := frame.(*http2.DataFrame); !ok || len(data.Data()) == 0 {
+			x.count++
 		}
 	}
 	return errFrameLimit

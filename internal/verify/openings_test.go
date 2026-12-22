@@ -1,0 +1,131 @@
+package verify
+
+import (
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gobwas/ws"
+)
+
+// The server library refuses both openings and names version 13.
+func TestOpeningsRefused(t *testing.T) {
+	r := openingOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if c, _, _, err := ws.UpgradeHTTP(q, w); err == nil {
+			_ = c.Close()
+		}
+	})
+	expectRule(t, r, openingRule, "missing-key", "pass")
+	expectRule(t, r, openingVersionRule, "unsupported-version", "pass")
+	expectRule(t, r, supportedVersionRule, "unsupported-version", "pass")
+}
+
+// Accept an opening whatever its fields contain.
+func TestOpeningsAccepted(t *testing.T) {
+	r := openingOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		raw(t, w, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: "+acceptValue(q.Header.Get(webSocketKey))+"\r\n\r\n")
+	})
+	expectRule(t, r, openingRule, "missing-key", "fail")
+	expectRule(t, r, openingVersionRule, "unsupported-version", "fail")
+	expectCoverageGap(t, r, supportedVersionRule, "not-exercised")
+}
+
+func TestOpeningReplies(t *testing.T) {
+	for _, tc := range []struct{ name, reply, version, state string }{
+		{"no version", "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n", "fail", ""},
+		{"ordinary page", "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", "", "unobservable"},
+		{"closed", "", "", "blocked"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := openingOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+				if q.Header.Get(webSocketKey) == "" || q.Header.Get(webSocketVersion) != "13" {
+					raw(t, w, tc.reply)
+					return
+				}
+				if c, _, _, err := ws.UpgradeHTTP(q, w); err == nil {
+					_ = c.Close()
+				}
+			})
+			if tc.version != "" {
+				expectRule(t, r, supportedVersionRule, "unsupported-version", tc.version)
+				return
+			}
+			expectCoverageGap(t, r, openingRule, tc.state)
+			expectCoverageGap(t, r, openingVersionRule, tc.state)
+		})
+	}
+}
+
+func openingOrigin(t *testing.T, serve http.HandlerFunc) Report {
+	t.Helper()
+	t.Setenv("PATH", t.TempDir())
+	s := httptest.NewServer(serve)
+	defer s.Close()
+	return evaluate(t, protocolTarget(t, s, "websocket", "HTTP/1.1"), Options{Timeout: 500 * time.Millisecond})
+}
+
+// Hold writes after a number of octets until the peer has closed.
+type closedPeerWriter struct {
+	net.Conn
+	open   int
+	closed <-chan struct{}
+}
+
+func (w *closedPeerWriter) Write(p []byte) (int, error) {
+	if w.open <= 0 {
+		<-w.closed
+	}
+	w.open -= len(p)
+	return w.Conn.Write(p)
+}
+
+// RFC 6455 section 8.1. The peer sends Close 1007 and closes while the client
+// still sends fragments. The failed write must not hide that reply.
+func TestCloseBeforeLastFragment(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeFixture(t, listener)
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		c, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.Close() }()
+		text := ""
+		for !strings.Contains(text, invalidScalar) {
+			f, ok := readFixtureFrame(c)
+			if !ok {
+				return
+			}
+			text += string(f.Payload)
+		}
+		_ = ws.WriteFrame(c, ws.NewCloseFrame(ws.NewCloseFrameBody(ws.StatusInvalidFramePayloadData, "")))
+	}()
+	c, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if err = c.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	r := Report{Scopes: []Scope{{Protocol: http11}}, Violations: map[string]int{}}
+	a := audit{&r, 0, "6.3.2", ""}
+	// Each fragment has a two-octet header, a mask and one octet of text.
+	open := 7 * (strings.Index(invalidText, invalidScalar) + len(invalidScalar))
+	s := socket{Reader: c, Writer: &closedPeerWriter{c, open, closed}}
+	if _, err = s.text(autobahnCases[2]); err != nil {
+		t.Fatal(err)
+	}
+	if err = a.invalidTextResponse(s); err != nil {
+		t.Fatal(err)
+	}
+	expectRule(t, r, rejectInvalidUTF8, "6.3.2", "pass")
+}

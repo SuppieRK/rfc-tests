@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -294,4 +295,42 @@ func TestUnannouncedNonpersistentClose(t *testing.T) {
 	target.Suites["http1"][0].NonPersistent = true
 	r := evaluate(t, target, Options{})
 	expectRule(t, r, "R9112-9.6-01.01", "nonpersistent", "warning")
+}
+
+// RFC 9110 sections 5.3, 5.6.7 and 8.8.2.
+func TestResponseFieldViolations(t *testing.T) {
+	const format, spaces, repeated = "R9110-5.6.7-01.01", "R9110-5.6.7-01.02", "R9110-5.3-01.01"
+	const date = "Thu, 01 Jan 2026 00:00:00 GMT"
+	for _, tc := range []struct {
+		name, field string
+		values      []string
+		failed      []string
+	}{
+		{"valid", "Last-Modified", []string{date}, nil},
+		{"ISO 8601", "Last-Modified", []string{"2026-01-01T00:00:00Z"}, []string{format}},
+		{"RFC 850", "Last-Modified", []string{"Thursday, 01-Jan-26 00:00:00 GMT"}, []string{format}},
+		{"extra space", "Last-Modified", []string{"Thu,  01 Jan 2026 00:00:00 GMT"}, []string{format, spaces}},
+		{"repeated date", "Date", []string{date, date}, []string{repeated}},
+		{"second date", "Date", []string{date, "yesterday"}, []string{format, repeated}},
+		{"repeated type", "Content-Type", []string{"text/plain", "text/html"}, []string{repeated}},
+		{"list field", "Vary", []string{"Accept", "Origin"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+				w.Header()[tc.field] = tc.values
+				serveIdentity(w, q)
+			})
+			var failed []string
+			for _, f := range r.Findings {
+				if f.Scenario == "get" && f.Outcome == "fail" && !slices.Contains(failed, f.Rule) {
+					failed = append(failed, f.Rule)
+				}
+			}
+			slices.Sort(failed)
+			slices.Sort(tc.failed)
+			if !slices.Equal(failed, tc.failed) {
+				t.Errorf("failed rules %v, expected %v", failed, tc.failed)
+			}
+		})
+	}
 }

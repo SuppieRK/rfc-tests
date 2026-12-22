@@ -188,20 +188,31 @@ func (w *reportWriter) summary(r verify.Report) {
 		}
 	}
 	fmt.Fprintf(&w.b, "\nPlan complete %t · Inventory complete %t · Fail on %s · Exit %d\n", r.Complete, r.InventoryComplete, r.FailOn, r.Code)
-	w.missingEcho(r)
+	w.missingSettings(r)
 }
 
-// Name the framing rules that a target without an echo route leaves out.
-func (w *reportWriter) missingEcho(r verify.Report) {
-	var ids []string
+// Count the rules that need a setting missing from the target. The verbose
+// report lists each of them.
+func (w *reportWriter) missingSettings(r verify.Report) {
+	var settings []string
+	rules := map[string][]string{}
 	for _, g := range r.Gaps {
-		if g.Reason == verify.EchoRouteRequired && !slices.Contains(ids, g.Rule) {
-			ids = append(ids, g.Rule)
+		setting, ok := strings.CutPrefix(g.Reason, verify.MissingSetting)
+		if !ok || slices.Contains(rules[setting], g.Rule) {
+			continue
 		}
+		if rules[setting] == nil {
+			settings = append(settings, setting)
+		}
+		rules[setting] = append(rules[setting], g.Rule)
 	}
-	if len(ids) > 0 {
-		fmt.Fprintf(&w.b, "\nNo echo route · Request framing not checked for %s\n", strings.Join(ids, " and "))
+	if len(settings) == 0 {
+		return
 	}
+	for i, setting := range settings {
+		settings[i] = fmt.Sprintf("%s %d", setting, len(rules[setting]))
+	}
+	fmt.Fprintf(&w.b, "\nRules not checked without these target settings · %s\n", strings.Join(settings, " · "))
 }
 
 func (w *reportWriter) section(a row, s verify.Scope) string {
