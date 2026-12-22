@@ -8,6 +8,8 @@ import (
 	"strings"
 )
 
+var errFrameLimit = errors.New("frame observation limit reached")
+
 // Preserve field order and spelling before net/http canonicalizes names.
 type wireField struct{ name, value string }
 
@@ -103,5 +105,10 @@ func (a audit) responseSection(section fieldSection, prefix, order, connectionID
 }
 
 func requestFields(req *http.Request) []wireField {
-	return []wireField{{":method", req.Method}, {":scheme", req.URL.Scheme}, {":authority", req.Host}, {":path", req.URL.RequestURI()}, {"accept-encoding", "identity"}, {"user-agent", req.UserAgent()}}
+	fields := []wireField{{":method", req.Method}, {":scheme", req.URL.Scheme}, {":authority", req.Host}, {":path", req.URL.RequestURI()}, {"accept-encoding", "identity"}, {"user-agent", req.UserAgent()}}
+	if req.Method == "CONNECT" {
+		fields = append([]wireField{{":protocol", "websocket"}}, fields...)
+		fields = append(fields, wireField{"sec-websocket-version", "13"})
+	}
+	return fields
 }

@@ -28,10 +28,10 @@ Both Compose files use `linux/amd64`. ARM hosts need [amd64 emulation](https://d
 
 | Image | Versioned tag |
 |---|---|
-| Validator | `ghcr.io/suppierk/rfc-tests:0.1.2` |
-| [Server base](#build-the-static-file-base-image) with `/static/file` | `ghcr.io/suppierk/rfc-tests:static-files-0.1.2` |
+| Validator | `ghcr.io/suppierk/rfc-tests:0.1.3` |
+| [Server base](#build-the-static-file-base-image) with `/static/file` | `ghcr.io/suppierk/rfc-tests:static-files-0.1.3` |
 
-[check.yaml](check.yaml) starts your server on a private network and checks HTTP/1.1. From the repository root, replace `my-server:1.0` with your image. To pin the release, run `export VALIDATOR_IMAGE=ghcr.io/suppierk/rfc-tests:0.1.2` first.
+[check.yaml](check.yaml) starts your server on a private network and checks HTTP/1.1. From the repository root, replace `my-server:1.0` with your image. To pin the release, run `export VALIDATOR_IMAGE=ghcr.io/suppierk/rfc-tests:0.1.3` first.
 
 ```sh
 export SERVER_IMAGE=my-server:1.0
@@ -57,7 +57,7 @@ If your image already serves the expected bytes, skip this step. The server base
 Copy the file into your document root. Replace `your-server:tag` and `/srv/www` as needed.
 
 ```dockerfile
-FROM ghcr.io/suppierk/rfc-tests:static-files-0.1.2 AS files
+FROM ghcr.io/suppierk/rfc-tests:static-files-0.1.3 AS files
 FROM your-server:tag
 COPY --from=files /static/file /srv/www/static/file
 ```
@@ -65,7 +65,7 @@ COPY --from=files /static/file /srv/www/static/file
 For a standalone Linux amd64 executable that runs on scratch, use the base directly.
 
 ```dockerfile
-FROM ghcr.io/suppierk/rfc-tests:static-files-0.1.2
+FROM ghcr.io/suppierk/rfc-tests:static-files-0.1.3
 COPY server /server
 USER 65532:65532
 ENTRYPOINT ["/server"]
@@ -126,7 +126,7 @@ After checkout, build your image as `my-server:ci`. Keep [check.yaml](check.yaml
 - name: Check HTTP/1.1 conformance
   env:
     SERVER_IMAGE: my-server:ci
-    VALIDATOR_IMAGE: ghcr.io/suppierk/rfc-tests:0.1.2
+    VALIDATOR_IMAGE: ghcr.io/suppierk/rfc-tests:0.1.3
     RFC_TESTS_FAIL_ON: incomplete
   run: |
     trap 'docker compose -f check.yaml down -v' EXIT
@@ -229,91 +229,16 @@ A reset counts as closure only after a response with a known boundary. It cannot
 ### Other protocols
 
 - [HTTP/2](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.2) and [HTTP/3](https://www.rfc-editor.org/rfc/rfc9114.html#section-4.2) are experimental. The client reads raw GET and HEAD frames and checks field names, connection fields, pseudo-field order and status. HTTP/2 also checks initial SETTINGS and frame size. Framing, compression and QUIC coverage is partial. Neither h2spec nor h3spec runs.
-- WebSocket uses [Autobahn Testsuite](https://github.com/crossbario/autobahn-testsuite) cases `6.2.3`, `6.3.1` and `6.3.2` for fragmented text and invalid UTF-8. Go handles [Upgrade](https://www.rfc-editor.org/rfc/rfc6455.html#section-4), [HTTP/2 CONNECT](https://www.rfc-editor.org/rfc/rfc8441.html#section-5) and [HTTP/3 CONNECT](https://www.rfc-editor.org/rfc/rfc9220.html#section-3). It checks the handshake, Ping/Pong, flags, control frames, selected Close codes and closure. Reports include the upstream case and result. Extensions are outside this plan.
+- WebSocket uses [Autobahn Testsuite](https://github.com/crossbario/autobahn-testsuite) cases `6.2.3`, `6.3.1` and `6.3.2` for fragmented text and invalid UTF-8. Go handles [Upgrade](https://www.rfc-editor.org/rfc/rfc6455.html#section-4), [HTTP/2 CONNECT](https://www.rfc-editor.org/rfc/rfc8441.html#section-5) and [HTTP/3 CONNECT](https://www.rfc-editor.org/rfc/rfc9220.html#section-3). It reads the original HTTP/2 and HTTP/3 CONNECT response fields and checks the handshake, Ping/Pong, flags, control frames, selected Close codes and closure. Reports include the upstream case and result. Extensions are outside this plan.
 - SSE checks opening status, media type, charset, UTF-8, lines and blocks. Browser dispatch, retry and replay are outside the sender checks.
 
 </details>
 
-## Local development
+## Contributing
 
-<details>
-<summary>Docker commands, sample server and Go CLI</summary>
+See [CONTRIBUTING.md](CONTRIBUTING.md) to [run the CLI locally](CONTRIBUTING.md#run-the-go-cli), [test the sample server](CONTRIBUTING.md#test-the-packaged-validator) or [review CI results](CONTRIBUTING.md#continuous-integration).
 
-### Run a custom target with Docker
-
-For a local Compose build, run `docker build --platform linux/amd64 -t rfc-tests:local .` and `export VALIDATOR_IMAGE=rfc-tests:local`.
-
-Build from the repository root. Replace `your-server:tag` and wait for the server to start.
-
-```sh
-docker build --platform linux/amd64 -t rfc-tests .
-docker network create --internal rfc-check
-docker run --platform linux/amd64 -d --name origin --network rfc-check your-server:tag
-```
-
-```sh
-docker run --platform linux/amd64 --rm --network rfc-check --mount "type=bind,source=$PWD/testdata/http1-only.json,target=/input/target.json,readonly" rfc-tests verify --target /input/target.json --only http1 --format json
-```
-
-Use `testdata/http1.json` for optional routes. Remove the temporary server and network after the run. For HTTP and SSE only, use `docker build --platform linux/amd64 --target http-only -t rfc-tests-http .`.
-
-### Run the two-container example
-
-The [sample origin](testdata/origin/main.go) runs all five suites on a private network. It shares only its temporary public certificate.
-
-```sh
-docker compose up --build --abort-on-container-exit --exit-code-from validator
-docker compose down -v
-```
-
-To save reports without Compose logs, run the validator separately.
-
-```sh
-docker compose up -d --build --wait origin
-docker compose build validator
-docker compose run --rm --no-deps -T validator > report.json
-docker compose run --rm --no-deps -T -e RFC_TESTS_FORMAT=csv validator > report.csv
-docker compose run --rm --no-deps -T -e RFC_TESTS_FORMAT=markdown validator > report.md
-docker compose run --rm --no-deps -T -e RFC_TESTS_FORMAT=text validator > report.txt
-docker compose down -v
-```
-
-To select one suite after startup, use `docker compose run --rm --no-deps -T validator verify --target /input/target.json --ca-dir /trust --only http3`.
-
-### Local Go workflow
-
-Use Go 1.27.5 or later. Native WebSocket runs need `wstest` on PATH from Autobahn Testsuite 25.10.1. Missing or invalid upstream reports leave the run incomplete. For a published host port, set `destination` to `127.0.0.1:8080` and keep the virtual host in `authority`.
-
-```powershell
-$env:GODEBUG = "http2xconnect=1"  # Enable extended CONNECT on the Go test server
-go test ./...
-go vet ./...
-go build -o rfc-tests.exe ./cmd/rfc-tests
-./rfc-tests.exe verify --target ./target.json --timeout 5s --report ./report.json
-```
-
-[Target schema](contracts/target.schema.json) · [Report schema](contracts/report.schema.json)
-
-</details>
-
-<details>
-<summary>Continuous integration and releases</summary>
-
-Run `bash scripts/validate.sh` with Go, Git and a C compiler. It checks formatting, modules, vet, [lint rules](.golangci.yml), race tests and 80% statement coverage per internal package.
-
-The [Build workflow](.github/workflows/build.yml) repeats these checks and tests the packaged validator and both TLS starters. SonarQube Cloud imports coverage on pushes to `main` and pull requests.
-
-The [compatibility matrix](testdata/servers/Dockerfile) checks readiness, protocol, HEAD behavior and report fields. CI fails if the observed failures differ from the [reviewed list](testdata/servers/violations.json). These results apply only to the pinned samples.
-
-| Sample | Observed behavior | Requirement |
-|---|---|---|
-| nginx | OPTIONS returned 405 without listing GET in Allow. | [RFC 9110 section 10.2.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.1) |
-| Node and Jetty | A wildcard If-None-Match GET returned 200 for an existing file. | [RFC 9110 section 13.1.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.2) requires 304. |
-| Apache and Node | Duplicate or invalid Host fields received 200 with absolute-form targets. Node also returned 200 for origin-form. | [RFC 9112 section 3.2](https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2) requires 400. [Section 3.2.2](https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2.2) selects the authority from the absolute URI. We interpret that routing rule as independent of Host validation. |
-
-To release, run **Build** on `main`, enable `publish` and enter an unused version such as `0.1.2`. CI requires passing tests, a passing Sonar quality gate and zero open issues for that commit. It publishes the tested images, creates the Git tag and generates a GitHub Release. Validator tags are `latest`, the full commit SHA and the version. The base uses `static-files`, `static-files-<SHA>` and `static-files-<version>`.
-
-</details>
+[Report a security issue privately](SECURITY.md) or read the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## License
 

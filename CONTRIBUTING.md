@@ -1,0 +1,94 @@
+# Contributing to rfc-tests
+
+Follow the [code of conduct](CODE_OF_CONDUCT.md). [Report security issues privately](SECURITY.md). For other changes, [open an issue](https://github.com/SuppieRK/rfc-tests/issues/new/choose) or submit a pull request.
+
+Start with the [server requirements](README.md#server-image-checklist). Keep the server a black box. Use only evidence available to a client over the configured connection.
+
+## Change a conformance check
+
+1. Link the requirement to its specification section in [RULES.md](RULES.md). The validator reads this file to build reports.
+2. Add a test that reproduces the expected verdict through the public verifier. Check the rule ID, scenario and outcome.
+3. Label the check with the RFC and section. Update the [plan](internal/verify/plan.go) when you add a rule. Report missing evidence as a gap.
+
+## Validate changes
+
+Run the following command from the repository root with Bash, Git, Go 1.27.5 or later and a C compiler for the race detector.
+
+```sh
+bash scripts/validate.sh
+```
+
+The [script](scripts/validate.sh) checks formatting, modules, Go vet and [lint rules](.golangci.yml). It runs race tests and requires at least 80% statement coverage per internal package. The complexity limit is 15. The coverage profile is `coverage.out`.
+
+## Run the Go CLI
+
+Native WebSocket runs need `wstest` on PATH from Autobahn Testsuite 25.10.1. Missing or invalid upstream reports leave the run incomplete. Copy `testdata/http1-only.json` to `target.json`. For a published host port, set `destination` to `127.0.0.1:8080` and keep the virtual host in `authority`.
+
+```powershell
+$env:GODEBUG = "http2xconnect=1"  # Enable extended CONNECT on the Go test server
+go test ./...
+go vet ./...
+go build -o rfc-tests.exe ./cmd/rfc-tests
+./rfc-tests.exe verify --target ./target.json --timeout 5s --report ./report.json
+```
+
+[Target schema](contracts/target.schema.json) · [Report schema](contracts/report.schema.json)
+
+## Test the packaged validator
+
+The [sample origin](testdata/origin/main.go) runs all five suites on a private network. It shares only its temporary public certificate.
+
+```sh
+docker compose up --build --abort-on-container-exit --exit-code-from validator
+docker compose down -v
+```
+
+To save reports without Compose logs, run the validator separately.
+
+```sh
+docker compose up -d --build --wait origin
+docker compose build validator
+docker compose run --rm --no-deps -T validator > report.json
+docker compose run --rm --no-deps -T -e RFC_TESTS_FORMAT=csv validator > report.csv
+docker compose run --rm --no-deps -T -e RFC_TESTS_FORMAT=markdown validator > report.md
+docker compose run --rm --no-deps -T -e RFC_TESTS_FORMAT=text validator > report.txt
+docker compose down -v
+```
+
+To select one suite after startup, use `docker compose run --rm --no-deps -T validator verify --target /input/target.json --ca-dir /trust --only http3`.
+
+## Test a local build with your server
+
+For a local Compose build, run `docker build --platform linux/amd64 -t rfc-tests:local .` and `export VALIDATOR_IMAGE=rfc-tests:local`.
+
+Build from the repository root. Replace `your-server:tag` and wait for the server to start.
+
+```sh
+docker build --platform linux/amd64 -t rfc-tests .
+docker network create --internal rfc-check
+docker run --platform linux/amd64 -d --name origin --network rfc-check your-server:tag
+```
+
+```sh
+docker run --platform linux/amd64 --rm --network rfc-check --mount "type=bind,source=$PWD/testdata/http1-only.json,target=/input/target.json,readonly" rfc-tests verify --target /input/target.json --only http1 --format json
+```
+
+Use `testdata/http1.json` for optional routes. Remove the temporary server and network after the run. For HTTP and SSE only, use `docker build --platform linux/amd64 --target http-only -t rfc-tests-http .`.
+
+## Continuous integration
+
+The [Build workflow](.github/workflows/build.yml) repeats these checks and tests the packaged validator and both TLS starters. SonarQube Cloud imports coverage on pushes to `main` and pull requests from this repository. Fork pull requests still run the Go, Docker and compatibility checks.
+
+The [compatibility matrix](testdata/servers/Dockerfile) checks readiness, protocol, HEAD behavior and report fields. CI fails if the observed failures differ from the [reviewed list](testdata/servers/violations.json). These results apply only to the pinned samples.
+
+| Sample | Observed behavior | Requirement |
+|---|---|---|
+| nginx | OPTIONS returned 405 without listing GET in Allow. | [RFC 9110 section 10.2.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.1) |
+| Node sample app and Jetty | A wildcard If-None-Match GET returned 200 for an existing file. The [Node sample app](testdata/servers/origin.mjs) omits conditional request handling. | [RFC 9110 section 13.1.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.2) requires 304. |
+| Apache and Node | Duplicate or invalid Host fields received 200 with absolute-form targets. Node also returned 200 for origin-form. | [RFC 9112 section 3.2](https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2) requires 400. [Section 3.2.2](https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2.2) selects the authority from the absolute URI. We interpret that routing rule as independent of Host validation. |
+
+## Publish a release
+
+To release, run **Build** on `main`, enable `publish` and enter an unused `major.minor.patch` version. CI requires passing tests, a passing Sonar quality gate and zero open issues for that commit. It publishes the tested images, creates the Git tag and generates a GitHub Release. Validator tags are `latest`, the full commit SHA and the version. The base uses `static-files`, `static-files-<SHA>` and `static-files-<version>`.
+
+If a release fails after either versioned image reaches GHCR, use a new patch version. CI protects existing version tags from replacement. If neither image nor the Git tag exists, you can retry the same version.

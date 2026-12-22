@@ -12,7 +12,7 @@ on:
         type: boolean
         default: false
       version:
-        description: Unused release version (required when publishing, for example 0.1.2)
+        description: Unused release version (major.minor.patch, required when publishing)
         type: string
 
 permissions:
@@ -129,7 +129,8 @@ jobs:
   sonarqube:
     name: SonarQube
     needs: test
-    if: github.event_name != 'workflow_dispatch'
+    # Fork pull requests can run all tests without an OIDC token.
+    if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     permissions:
       contents: read
