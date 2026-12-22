@@ -1,5 +1,6 @@
-# Reusable document root for the public HTTP/1.1 file checks.
+# Reusable document root for the HTTP/1.1, HTTP/2 and HTTP/3 file checks.
 FROM scratch AS static-files
+LABEL org.opencontainers.image.source="https://github.com/SuppieRK/rfc-tests"
 # Create a traversable directory before applying the file-only mode.
 WORKDIR /static
 COPY --chmod=0444 testdata/static/file ./file

@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish this revision to GitHub Container Registry after tests
+        description: Publish the tested validator and static file base to GitHub Container Registry
         type: boolean
         default: false
 
@@ -37,9 +37,20 @@ jobs:
           path: coverage.out
           if-no-files-found: error
           retention-days: 1
+      - name: Verify the server base and image platforms
+        run: |
+          docker build --platform linux/amd64 --target static-files -t rfc-tests-static .
+          docker compose build
+          for image in rfc-tests-static rfc-tests-origin rfc-tests-validator; do
+            test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+          done
+          base=$(docker create rfc-tests-static /unused)
+          trap 'docker rm "$base"' EXIT
+          docker cp "$base:/static/file" ./served-file
+          printf 0123456789 | cmp - served-file
+          test "$(stat -c %a served-file)" = 444
       - name: Verify the packaged client against the isolated sample origin
         run: |
-          docker compose build
           docker compose up -d --wait origin
           docker compose run --rm --no-deps -T validator verify --target /input/target.json --ca-dir /trust --fail-on incomplete > report.json
           RFC_TESTS_SMOKE_REPORT="$PWD/report.json" go test -count=1 ./cmd/rfc-tests -run '^TestPackagedValidator$'
@@ -60,14 +71,14 @@ jobs:
           done
       - if: always()
         run: docker compose down -v
-      - name: Save the tested image
+      - name: Save both tested images
         if: inputs.publish
-        run: docker image save -o validator.tar rfc-tests-validator
+        run: docker image save -o images.tar rfc-tests-validator rfc-tests-static
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.publish
         with:
-          name: tested-validator
-          path: validator.tar
+          name: tested-images
+          path: images.tar
           if-no-files-found: error
           retention-days: 1
 
@@ -89,8 +100,8 @@ jobs:
           persist-credentials: false
       - name: Build isolated images
         run: |
-          docker build --target http-only -t "$VALIDATOR_IMAGE" .
-          docker build -f testdata/servers/Dockerfile --target "${{ matrix.server }}" -t "$SERVER_IMAGE" testdata
+          docker build --platform linux/amd64 --target http-only -t "$VALIDATOR_IMAGE" .
+          docker build --platform linux/amd64 -f testdata/servers/Dockerfile --target "${{ matrix.server }}" -t "$SERVER_IMAGE" testdata
       - name: Check that the CLI reports the selected server
         run: |
           docker compose -f check.yaml run --rm -T validator > report.json
@@ -163,7 +174,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: tested-validator
+          name: tested-images
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -173,15 +184,20 @@ jobs:
         env:
           IMAGE: ghcr.io/suppierk/rfc-tests
         run: |
-          docker image load -i validator.tar
-          tags=("$GITHUB_SHA" latest)
+          docker image load -i images.tar
+          tags=("$GITHUB_SHA")
           while read -r tag; do
             if [[ "$tag" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
               tags+=("$tag")
             fi
           done < <(git tag --points-at "$GITHUB_SHA")
-          for tag in "${tags[@]}"; do
+          for tag in "${tags[@]}" latest; do
+            files_tag="static-files-$tag"
+            if [[ "$tag" == latest ]]; then files_tag=static-files; fi
+            docker tag rfc-tests-static "$IMAGE:$files_tag"
+            docker push "$IMAGE:$files_tag"
             docker tag rfc-tests-validator "$IMAGE:$tag"
             docker push "$IMAGE:$tag"
           done
+          docker buildx imagetools inspect "$IMAGE:static-files-$GITHUB_SHA"
           docker buildx imagetools inspect "$IMAGE:$GITHUB_SHA"
