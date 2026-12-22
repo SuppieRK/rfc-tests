@@ -13,8 +13,9 @@ import (
 	"github.com/SuppieRK/rfc-tests/contracts"
 )
 
-// RFC 9113 sections 3.4 and 8.1. Use one fresh stream for each GET or HEAD.
-func (o Options) frames2(ctx context.Context, j contracts.Job, method string) (exchange, error) {
+// RFC 9113 sections 3.4 and 8.1. Each exchange uses one fresh stream.
+// For extended CONNECT, use runs while the negotiated stream is open.
+func (o Options) frames2(ctx context.Context, j contracts.Job, method string, use func(socket) error) (exchange, error) {
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
 	c, err := o.connect(ctx, j.Binding)
@@ -45,7 +46,7 @@ func (o Options) frames2(ctx context.Context, j contracts.Job, method string) (e
 	var buf bytes.Buffer
 	enc := hpack.NewEncoder(&buf)
 	fields := requestFields(req)
-	connect := method == "CONNECT"
+	connect := use != nil
 	if connect {
 		fields = append([]wireField{{":protocol", "websocket"}}, fields...)
 		fields = append(fields, wireField{"sec-websocket-version", "13"})
@@ -67,7 +68,7 @@ func (o Options) frames2(ctx context.Context, j contracts.Job, method string) (e
 	limit := contentLimit(j, method)
 
 	for n := 0; n < 128; n++ {
-		frame, err := f.ReadFrame()
+		frame, err := readFrame(f)
 		if err != nil {
 			// A cleartext HTTP/1 response wraps this error and is not an HTTP/2 frame.
 			x.oversized = err == http2.ErrFrameTooLarge
@@ -88,8 +89,6 @@ func (o Options) frames2(ctx context.Context, j contracts.Job, method string) (e
 		case *http2.SettingsFrame:
 			if v.IsAck() {
 				x.ack = true
-			} else if err = f.WriteSettingsAck(); err != nil {
-				return x, err
 			}
 			// RFC 8441 section 3. Wait for explicit peer support.
 			if !sent {
@@ -100,14 +99,8 @@ func (o Options) frames2(ctx context.Context, j contracts.Job, method string) (e
 					sent = true
 				}
 			}
-		case *http2.PingFrame:
-			if !v.IsAck() {
-				if err = f.WritePing(true, v.Data); err != nil {
-					return x, err
-				}
-			}
 		case *http2.HeadersFrame:
-			if v.StreamID != 1 {
+			if !sent || v.StreamID != 1 {
 				return x, fmt.Errorf("response on unrelated stream")
 			}
 			ended := v.StreamEnded()
@@ -149,7 +142,14 @@ func (o Options) frames2(ctx context.Context, j contracts.Job, method string) (e
 			if ended && x.status == 0 {
 				return x, fmt.Errorf("response ended before final status")
 			}
-			if ended || connect && x.status != 0 {
+			if connect && x.status != 0 {
+				if x.status/100 != 2 {
+					return x, fmt.Errorf("extended CONNECT did not open a stream (status %d)", x.status)
+				}
+				stream := &webSocketStream{frames: f, ended: ended}
+				return x, use(socket{Reader: stream, Writer: stream, status: x.status, fields: x.fields})
+			}
+			if ended {
 				return x, nil
 			}
 		case *http2.DataFrame:
@@ -178,4 +178,72 @@ func (o Options) frames2(ctx context.Context, j contracts.Job, method string) (e
 		}
 	}
 	return x, fmt.Errorf("frame observation limit reached")
+}
+
+// RFC 9113 sections 6.5 and 6.7. Acknowledge connection-level control
+// frames both before and after the extended CONNECT response.
+func readFrame(f *http2.Framer) (http2.Frame, error) {
+	frame, err := f.ReadFrame()
+	if err != nil {
+		return nil, err
+	}
+	switch v := frame.(type) {
+	case *http2.SettingsFrame:
+		if !v.IsAck() {
+			err = f.WriteSettingsAck()
+		}
+	case *http2.PingFrame:
+		if !v.IsAck() {
+			err = f.WritePing(true, v.Data)
+		}
+	}
+	return frame, err
+}
+
+// RFC 8441 section 5. WebSocket bytes can span multiple HTTP/2 DATA frames.
+// Only END_STREAM is an orderly end. Losing the connection is inconclusive.
+type webSocketStream struct {
+	frames  *http2.Framer
+	pending []byte
+	ended   bool
+}
+
+func (s *webSocketStream) Read(p []byte) (int, error) {
+	for len(s.pending) == 0 {
+		if s.ended {
+			return 0, io.EOF
+		}
+		frame, err := readFrame(s.frames)
+		if errors.Is(err, io.EOF) {
+			return 0, io.ErrUnexpectedEOF
+		}
+		if err != nil {
+			return 0, err
+		}
+		switch v := frame.(type) {
+		case *http2.DataFrame:
+			if v.StreamID != 1 {
+				return 0, fmt.Errorf("DATA on unrelated stream")
+			}
+			s.pending, s.ended = v.Data(), v.StreamEnded()
+		case *http2.RSTStreamFrame:
+			if v.StreamID != 1 {
+				return 0, fmt.Errorf("reset on unrelated stream")
+			}
+			return 0, http2.StreamError{StreamID: v.StreamID, Code: v.ErrCode}
+		}
+	}
+	n := copy(p, s.pending)
+	s.pending = s.pending[n:]
+	return n, nil
+}
+
+func (s *webSocketStream) Write(p []byte) (int, error) {
+	if s.ended {
+		return 0, io.ErrClosedPipe
+	}
+	if err := s.frames.WriteData(1, false, p); err != nil {
+		return 0, err
+	}
+	return len(p), nil
 }

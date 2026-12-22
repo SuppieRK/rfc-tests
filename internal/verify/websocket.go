@@ -40,6 +40,12 @@ type socket struct {
 }
 
 func (o Options) withSocket(ctx context.Context, j contracts.Job, use func(socket) error) error {
+	if j.Binding.Protocol == "HTTP/2" {
+		// RFC 8441 sections 3 and 5. :protocol belongs in the HTTP/2
+		// pseudo-header block, not in net/http's ordinary header map.
+		_, err := o.frames2(ctx, j, "CONNECT", use)
+		return err
+	}
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
 	tr, release, err := o.transport(j.Binding)
@@ -61,13 +67,9 @@ func (o Options) withSocket(ctx context.Context, j contracts.Job, use func(socke
 		req.Header.Set("Connection", "Upgrade")
 		req.Header.Set("Upgrade", "websocket")
 	} else {
-		// RFC 8441 section 5 and RFC 9220. Use only a negotiated stream.
+		// RFC 9220 section 3. Use only a negotiated HTTP/3 stream.
 		req.Method = "CONNECT"
-		if j.Binding.Protocol == "HTTP/2" {
-			req.Header.Set(":protocol", "websocket")
-		} else {
-			req.Proto = "websocket"
-		}
+		req.Proto = "websocket"
 		reader, writer := io.Pipe()
 		defer reader.Close()
 		defer writer.Close()
@@ -220,6 +222,11 @@ func (a audit) closePayload(data []byte) {
 func (r *Report) ping(ctx context.Context, o Options, i int, j contracts.Job) {
 	a := audit{r, i, "ping", j.Binding.Protocol + " " + j.Fixture.Path + " Ping"}
 	err := o.withSocket(ctx, j, func(c socket) error {
+		if j.Binding.Protocol == "HTTP/2" {
+			// RFC 8441 section 5. Reuse this stream's original field block.
+			opening := audit{r, i, "connect-fields", "HTTP/2 CONNECT " + j.Fixture.Path + " raw field block"}
+			opening.connectFields(c.fields)
+		}
 		if !a.opening(c) {
 			return fmt.Errorf("opening failed")
 		}
@@ -303,16 +310,6 @@ func (a audit) connectFields(fields http.Header) {
 }
 
 func (r *Report) webSocket(ctx context.Context, o Options, i int, j contracts.Job) {
-	if j.Binding.Protocol == "HTTP/2" {
-		// x/net/http2 removes hop-by-hop fields before exposing the response.
-		a := audit{r, i, "connect-fields", "HTTP/2 CONNECT " + j.Fixture.Path + " raw field block"}
-		x, err := o.frames2(ctx, j, "CONNECT")
-		if err != nil || x.status/100 != 2 {
-			a.block("R8441-5-02.01", fmt.Sprintf("No complete CONNECT opening (status %d, error %v)", x.status, err))
-		} else {
-			a.connectFields(x.fields)
-		}
-	}
 	r.ping(ctx, o, i, j)
 	client, err := startCases(ctx, o.Timeout)
 	if err != nil {
