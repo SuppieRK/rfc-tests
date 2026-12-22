@@ -16,6 +16,7 @@ import (
 )
 
 const (
+	contentType       = "Content-Type"
 	multipartOverhead = 64 << 10
 	byteRanges        = "multipart/byteranges"
 	multipartBodyRule = "R9110-15.3.7.2-01.01"
@@ -23,7 +24,7 @@ const (
 
 // RFC 9110 section 15.3.7.2 forbids multipart for a single requested range.
 func (a audit) singlePart(x observation) bool {
-	value := x.fields.Get("Content-Type")
+	value := x.fields.Get(contentType)
 	kind, _, _ := mime.ParseMediaType(value)
 	ok := kind != byteRanges
 	a.check("R9110-15.3.7.2-04.01", "No multipart/byteranges for a single requested range", strconv.Quote(value), ok)
@@ -52,13 +53,14 @@ func (r *Report) checkMultipart(ctx context.Context, o Options, i int, j contrac
 		a.block(multipartBodyRule, "No comparable multipart representation")
 		return
 	}
-	kind, params, err := mime.ParseMediaType(x.fields.Get("Content-Type"))
+	mediaType := x.fields.Get(contentType)
+	kind, params, err := mime.ParseMediaType(mediaType)
 	if kind != byteRanges && x.fields.Get(contentRange) != "" {
 		return
 	}
 	boundary := params["boundary"]
-	valid := kind == byteRanges && err == nil && boundary != "" && len(x.fields.Values("Content-Type")) == 1
-	a.check("R9110-15.3.7.2-01.02", "multipart/byteranges with boundary", strconv.Quote(x.fields.Get("Content-Type")), valid)
+	valid := kind == byteRanges && err == nil && boundary != "" && len(x.fields.Values(contentType)) == 1
+	a.check("R9110-15.3.7.2-01.02", "multipart/byteranges with boundary", strconv.Quote(mediaType), valid)
 	if kind == byteRanges {
 		a.check("R9110-15.3.7.2-01.03", "Omit top-level Content-Range", fmt.Sprint(x.fields.Values(contentRange)), x.fields.Values(contentRange) == nil)
 	}
@@ -69,6 +71,7 @@ func (r *Report) checkMultipart(ctx context.Context, o Options, i int, j contrac
 }
 
 func (a audit) multipartBody(x observation, j contracts.Job, boundary string) {
+	const completeBody = "Complete multipart body"
 	want, _ := hex.DecodeString(j.Fixture.IdentityHex)
 	limit := len(want) + multipartOverhead
 	body, err := x.content(limit)
@@ -84,19 +87,19 @@ func (a audit) multipartBody(x observation, j contracts.Job, boundary string) {
 		// NextRawPart returns literal EOF only for the closing boundary.
 		// A wrapped EOF means that the delimiter was truncated.
 		if errors.Is(err, io.EOF) && errors.Unwrap(err) == nil {
-			a.check(multipartBodyRule, "Complete multipart body", fmt.Sprintf("%d parts", count), count > 0)
+			a.check(multipartBodyRule, completeBody, fmt.Sprintf("%d parts", count), count > 0)
 			if count > 0 {
 				a.check("R9110-15.3.7.2-01.04", "Content-Range matching the enclosed bytes in every part", fmt.Sprintf("%d parts, all match %t", count, matches), matches)
 			}
 			return
 		}
 		if err != nil {
-			a.check(multipartBodyRule, "Complete multipart body", err.Error(), false)
+			a.check(multipartBodyRule, completeBody, err.Error(), false)
 			return
 		}
 		data, err := io.ReadAll(part)
 		if err != nil {
-			a.check(multipartBodyRule, "Complete multipart body", err.Error(), false)
+			a.check(multipartBodyRule, completeBody, err.Error(), false)
 			return
 		}
 		count++

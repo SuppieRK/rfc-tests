@@ -9,6 +9,8 @@ import (
 	"github.com/SuppieRK/rfc-tests/internal/verify"
 )
 
+const passOnlyCoverage = "pass-only"
+
 type totals struct {
 	protocol, source                                  string
 	passed, passOnly, violations, warnings, unchecked int
@@ -27,13 +29,13 @@ func summarize(r verify.Report) []totals {
 			outcomes[key{gap.Scope, gap.Rule}] = "unchecked"
 		}
 	}
-	priority := map[string]int{"pass": 1, "pass-only": 1, "warning": 2, "fail": 3}
+	priority := map[string]int{"pass": 1, passOnlyCoverage: 1, "warning": 2, "fail": 3}
 	for _, f := range r.Findings {
 		k := key{f.Scope, f.Rule}
 		if priority[f.Outcome] > priority[outcomes[k]] {
 			outcomes[k] = f.Outcome
-			if f.Coverage == "pass-only" && f.Outcome == "pass" {
-				outcomes[k] = "pass-only"
+			if f.Coverage == passOnlyCoverage && f.Outcome == "pass" {
+				outcomes[k] = passOnlyCoverage
 			}
 		}
 	}
@@ -61,7 +63,7 @@ func (t *totals) count(outcome string) {
 		t.violations++
 	case "warning":
 		t.warnings++
-	case "pass-only":
+	case passOnlyCoverage:
 		t.passOnly++
 	case "pass":
 		t.passed++
@@ -214,7 +216,7 @@ func (w *reportWriter) label(a row, s verify.Scope) {
 		label = "[" + label + "](" + a.source + ")"
 	}
 	switch a.coverage {
-	case "pass-only":
+	case passOnlyCoverage:
 		label += " · Pass only"
 	case "info-only":
 		label += " · Info only"

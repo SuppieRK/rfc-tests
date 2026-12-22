@@ -49,9 +49,10 @@ func (r *Report) checkRequests(ctx context.Context, o Options, i int, j contract
 		control.response(get, "GET", false)
 	}
 	if err != nil {
-		r.blockHead(i, "fresh control GET: "+err.Error())
-		control.block(absoluteFormRule, "fresh control GET: "+err.Error())
-		control.block(ifNoneMatchRule, "fresh control GET: "+err.Error())
+		reason := "fresh control GET: " + err.Error()
+		r.blockHead(i, reason)
+		control.block(absoluteFormRule, reason)
+		control.block(ifNoneMatchRule, reason)
 	} else {
 		// Positive request grammar control only. Tolerance for other separators
 		// or methods cannot be inferred from acceptance of this line.
