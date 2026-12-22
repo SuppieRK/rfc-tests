@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -76,6 +77,24 @@ func TestToleratedFraming(t *testing.T) {
 	}
 }
 
+// RFC 9112 section 9.6. Closure without a response says nothing about the
+// status or the order of events, so no framing rule receives a verdict.
+func TestUnansweredFraming(t *testing.T) {
+	r := tolerantOrigin(t, 0)
+	rules := []string{
+		"R9112-6.1-09.01", "R9112-6.1-09.02", "R9112-6.1-10.02", "R9112-6.3-05.01",
+		"R9112-6.3-05.02", "R9112-6.3-07.03",
+	}
+	for _, id := range rules {
+		expectCoverageGap(t, r, id, "blocked")
+	}
+	for _, f := range r.Findings {
+		if slices.Contains(rules, f.Rule) {
+			t.Errorf("verdict without a response: %v", f)
+		}
+	}
+}
+
 // Prefer Content-Length and truncate chunk sizes to 64 bits.
 func TestMisreadContent(t *testing.T) {
 	r := tolerantOrigin(t, 200)
@@ -84,6 +103,21 @@ func TestMisreadContent(t *testing.T) {
 	expectRule(t, r, "R9112-7.1-01.01", "prefixed-chunk-size", "warning")
 	expectRule(t, r, "R9112-7.1-01.01", "signed-chunk-size", "warning")
 	expectRule(t, r, "R9112-7.1-03.02", "large-chunk-size", "fail")
+}
+
+// Without a connection there is no response and no closure to judge.
+func TestFollowWithoutConnection(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(serveIdentity))
+	target := fixture(t, server, "/file")
+	server.Close()
+	jobs, err := target.Select(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := Options{Timeout: time.Second}.follow(t.Context(), jobs[0], "GET /file HTTP/1.1\r\n\r\n")
+	if _, known := f.closed(); f.err == nil || f.answered() || known {
+		t.Fatalf("error %v, answered %v, closure known %v", f.err, f.answered(), known)
+	}
 }
 
 // A complete response alone cannot show what the server does next.
@@ -143,9 +177,10 @@ func serveTolerant(c net.Conn, status int) {
 			return
 		}
 		body := tolerantBody(head, in)
-		code := 200
-		if status != 200 && ambiguous(head) {
-			code = status
+		code := tolerantStatus(head, status)
+		// Status 0 closes without an answer.
+		if code == 0 {
+			return
 		}
 		if !strings.HasPrefix(head, "POST /echo ") {
 			body = identity
@@ -174,8 +209,12 @@ func tolerantHead(in *bufio.Reader) (string, error) {
 	}
 }
 
-func ambiguous(head string) bool {
-	return !strings.HasPrefix(head, "POST /echo ") && (strings.Contains(head, "Transfer-Encoding:") || strings.Contains(head, "Content-Length:"))
+// Apply the configured status only to file requests with a framing field.
+func tolerantStatus(head string, status int) int {
+	if !strings.HasPrefix(head, "POST /echo ") && (strings.Contains(head, "Transfer-Encoding:") || strings.Contains(head, "Content-Length:")) {
+		return status
+	}
+	return 200
 }
 
 func tolerantBody(head string, in *bufio.Reader) string {
