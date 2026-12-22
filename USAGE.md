@@ -187,9 +187,9 @@ docker compose down -v
 
 ## Continuous integration
 
-The [workflow](.github/workflows/test.yml) runs Go vet, race-enabled tests and a packaged run with `--fail-on incomplete`. A separate matrix uses [nginx, Apache, Node and Jetty](testdata/servers/Dockerfile) with a shared HTTP/1.1 resource. It checks readiness, the observed protocol, a passing HEAD body check and report metadata. Other server findings remain informational. These runs test the validator and make no certification claim about the servers.
+The [Build workflow](.github/workflows/build.yml) runs Go vet, race-enabled tests with coverage and a packaged run with `--fail-on incomplete`. For pushes to `main` and pull requests, SonarQube Cloud imports the same coverage report using GitHub OIDC. A separate matrix uses [nginx, Apache, Node and Jetty](testdata/servers/Dockerfile) with a shared HTTP/1.1 resource. It checks readiness, the observed protocol, a passing HEAD body check and report metadata. Other server findings remain informational. These runs test the validator and make no certification claim about the servers.
 
-To publish a revision, run **Conformance validator** on `main` with `publish` enabled. After both test jobs succeed, the workflow pushes the full Linux amd64 image to `ghcr.io/suppierk/rfc-tests` with the full commit SHA and `latest` tags. Ordinary pushes and pull requests only test.
+To publish a revision, run **Build** on `main` with `publish` enabled. After both test jobs succeed, the workflow pushes the full Linux amd64 image to `ghcr.io/suppierk/rfc-tests` with the full commit SHA and `latest` tags. Ordinary pushes and pull requests never publish an image.
 
 ## Local Go workflow
 
