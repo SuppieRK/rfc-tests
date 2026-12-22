@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	rfctests "github.com/SuppieRK/rfc-tests"
 	"github.com/SuppieRK/rfc-tests/internal/verify"
 )
 
@@ -203,6 +204,9 @@ func runFormat(t *testing.T, input, format string, flags ...string) string {
 
 func checkBriefReport(t *testing.T, body string) {
 	t.Helper()
+	if !strings.Contains(body, "Pass only") {
+		t.Error("summary hides pass-only evidence")
+	}
 	if strings.Count(body, "R9110-5.6.7-01.01") != 1 || !strings.Contains(body, "get · Expected IMF-fixdate") || !strings.Contains(body, "head · Expected IMF-fixdate") {
 		t.Error("expected one Date violation retaining both GET and HEAD observations")
 	}
@@ -214,6 +218,11 @@ func checkBriefReport(t *testing.T, body string) {
 
 func checkVerboseReport(t *testing.T, body string) {
 	t.Helper()
+	_, tail, found := strings.Cut(body, "R9110-9.1-05.01")
+	line, _, _ := strings.Cut(tail, "\n")
+	if !found || !strings.Contains(line, "Pass only") {
+		t.Error("missing GET evidence label")
+	}
 	if !strings.Contains(body, "R9112-3.2-04.01") {
 		t.Error("missing verbose results")
 	}
@@ -238,11 +247,17 @@ func checkFormat(t *testing.T, format, body string) {
 	case "csv":
 		checkCSV(t, body)
 	case "json":
+		var r verify.Report
+		if err := json.Unmarshal([]byte(body), &r); err != nil {
+			t.Fatal(err)
+		}
+		if r.Revision != "report-4" || !slices.ContainsFunc(r.Findings, func(f verify.Finding) bool {
+			return f.Rule == "R9110-9.1-05.01" && f.Coverage == "pass-only" && f.Outcome == "pass"
+		}) {
+			t.Error("missing GET evidence in report revision 4")
+		}
 		if !strings.Contains(body, `"level": "MUST NOT"`) || !strings.Contains(body, `"requirement": "Do not send Content-Length unless equal`) {
 			t.Error("missing level or requirement")
-		}
-		if !json.Valid([]byte(body)) {
-			t.Fatal("invalid JSON")
 		}
 	case "markdown":
 		if !strings.HasPrefix(body, "# HTTP") {
@@ -263,6 +278,10 @@ func checkCSV(t *testing.T, body string) {
 	}
 	if err != nil || len(rec) < 3 || len(rec[0]) <= 19 || rec[0][19] != "rule" {
 		t.Fatalf("invalid CSV %v", err)
+	}
+	coverage := slices.Index(rec[0], "coverage")
+	if coverage < 0 || !slices.ContainsFunc(rec[1:], func(r []string) bool { return r[19] == "R9110-9.1-05.01" && r[coverage] == "pass-only" }) {
+		t.Error("missing GET coverage in CSV")
 	}
 }
 
@@ -458,6 +477,9 @@ func TestPublishedRules(t *testing.T) {
 
 func checkRuleLabels(t *testing.T, id, protocols, level string) {
 	t.Helper()
+	if rfctests.LookupRule(id).Coverage == "" {
+		t.Errorf("%s has unknown coverage", id)
+	}
 	for protocol := range strings.SplitSeq(protocols, ", ") {
 		if !slices.Contains([]string{"HTTP/1.1", "HTTP/2", "HTTP/3", "WebSocket", "SSE"}, protocol) {
 			t.Errorf("%s has unknown protocol %q", id, protocol)
@@ -528,6 +550,47 @@ func TestStarters(t *testing.T) {
 			t.Error(name, "expected one scope")
 		}
 	}
+}
+
+func TestProtocolCoverageGaps(t *testing.T) {
+	for _, tc := range []struct {
+		suite string
+		areas []string
+	}{
+		{"http2", []string{"Stream states", "Flow control", "Invalid frame sizes", "Malformed requests", "HPACK"}},
+		{"http3", []string{"Invalid streams", "Invalid frames", "Malformed requests", "GOAWAY", "QPACK", "QUIC stream flow control"}},
+	} {
+		var out, diag bytes.Buffer
+		args := []string{"verify", "--target", "../../testdata/" + tc.suite + "-only.json", "--format", "json", "--fail-on", "none"}
+		if run(t.Context(), args, &out, &diag) != 0 {
+			t.Fatal(diag.String())
+		}
+		var report verify.Report
+		if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+			t.Fatal(err)
+		}
+		gaps := unimplementedAreas(t, report)
+		for _, area := range tc.areas {
+			if !strings.Contains(gaps, area) {
+				t.Errorf("%s missing %s", tc.suite, area)
+			}
+		}
+	}
+}
+
+func unimplementedAreas(t *testing.T, report verify.Report) string {
+	t.Helper()
+	var gaps []string
+	for _, g := range report.Gaps {
+		if g.State != "unimplemented" {
+			continue
+		}
+		if g.Coverage != "gap" || !strings.HasPrefix(g.Source, "https://www.rfc-editor.org/rfc/") {
+			t.Error("wrong gap coverage or source", g)
+		}
+		gaps = append(gaps, g.Reason)
+	}
+	return strings.Join(gaps, " ")
 }
 
 func TestWaitForOrigin(t *testing.T) {

@@ -10,11 +10,17 @@ import (
 	"github.com/SuppieRK/rfc-tests/contracts"
 )
 
-func contentLimit(j contracts.Job, method string) int {
+func contentLimit(j contracts.Job, method string, extra []wireField) int {
 	if method == "HEAD" {
 		return 0
 	}
-	return len(j.Fixture.IdentityHex) / 2
+	size := len(j.Fixture.IdentityHex) / 2
+	for _, f := range extra {
+		if f.name == "range" && strings.Contains(f.value, ",") {
+			return size + multipartOverhead
+		}
+	}
+	return size
 }
 
 func (x exchange) identity(j contracts.Job) bool {
@@ -22,22 +28,22 @@ func (x exchange) identity(j contracts.Job) bool {
 	return x.status == 200 && x.readErr == nil && (coding == "" || strings.EqualFold(coding, "identity")) && strings.EqualFold(hex.EncodeToString(x.data), j.Fixture.IdentityHex)
 }
 
-func (o Options) httpExchange(ctx context.Context, j contracts.Job, method string) (exchange, error) {
+func (o Options) httpExchange(ctx context.Context, j contracts.Job, method string, extra ...wireField) (exchange, error) {
 	if j.Category == "http2" {
-		return o.frames2(ctx, j, method, nil)
+		return o.frames2(ctx, j, method, nil, extra...)
 	}
-	return o.frames3(ctx, j, method, nil)
+	return o.frames3(ctx, j, method, nil, extra...)
 }
 
 // RFC 9110 sections 8.6 and 9.3.2 apply on each declared HTTP transport.
 func (r *Report) multiplexed(ctx context.Context, o Options, i int, j contracts.Job, sample exchange) {
 	a := audit{r, i, "get", j.Binding.Protocol + " GET " + j.Fixture.Path + " during readiness"}
-	a.responseFrames(sample)
+	a.responseFrames(sample, sample.readErr)
 	get, err := sample, sample.readErr
 	if err == nil && sample.identity(j) {
 		get, err = o.httpExchange(ctx, j, "GET")
 		a.evidence = j.Binding.Protocol + " GET " + j.Fixture.Path
-		a.responseFrames(get)
+		a.responseFrames(get, err)
 	}
 	if err != nil || !get.identity(j) {
 		reason := "GET no longer matches the known representation"
@@ -60,12 +66,13 @@ func (r *Report) multiplexed(ctx context.Context, o Options, i int, j contracts.
 		a.check("R9114-3.2-01.02", "Negotiate h3 through TLS ALPN", "h3", true)
 	}
 	r.multiplexedHead(ctx, o, i, j, get)
+	r.checkFile(ctx, o, i, j, observation{version: get.protocol, code: get.status, fields: get.fields})
 }
 
 func (r *Report) multiplexedHead(ctx context.Context, o Options, i int, j contracts.Job, get exchange) {
 	a := audit{r, i, "head", j.Binding.Protocol + " HEAD " + j.Fixture.Path}
 	head, err := o.httpExchange(ctx, j, "HEAD")
-	a.responseFrames(head)
+	a.responseFrames(head, err)
 	if head.control != nil {
 		a.controlStream(head.control)
 	}
@@ -83,9 +90,7 @@ func (r *Report) multiplexedHead(ctx context.Context, o Options, i int, j contra
 	} else {
 		a.check(noBody, "No content on the HEAD stream", fmt.Sprintf("Content observed: %t", len(head.data) > 0), len(head.data) == 0)
 	}
-	if head.status == 200 && len(head.data) == 0 && head.readErr == nil {
-		a.check("R9110-9.1-06.01", "Support HEAD", "HEAD 200 without content", true)
-	}
+	a.headSupport(head.status, len(head.data) == 0 && head.readErr == nil)
 	lengths := head.fields.Values(contentLength)
 	if len(lengths) == 0 {
 		r.gap(i, headLength, "inapplicable", "HEAD omitted Content-Length")

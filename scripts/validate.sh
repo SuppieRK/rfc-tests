@@ -26,7 +26,7 @@ go vet "${packages[@]}"
 go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run "${packages[@]}"
 
 echo "Run the race detector and measure statement coverage"
-go test -race -count=1 -covermode=atomic -coverpkg=./...,./testdata/origin -coverprofile=coverage.out "${packages[@]}"
+RFC_TESTS_REQUIRE_NEGATIVES=1 go test -race -count=1 -covermode=atomic -coverpkg=./...,./testdata/origin -coverprofile=coverage.out "${packages[@]}"
 
 # Reuse the Sonar profile. Every internal package must reach 80%.
 awk -v prefix="$(go list -m)/internal/" '

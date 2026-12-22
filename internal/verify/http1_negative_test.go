@@ -1,0 +1,297 @@
+package verify
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"strings"
+	"testing"
+	"time"
+)
+
+func responseForMethod(t *testing.T, method, reply string) Report {
+	t.Helper()
+	return publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.Method == method {
+			raw(t, w, reply)
+			return
+		}
+		serveIdentity(w, q)
+	})
+}
+
+// RFC 9110 sections 8.6 and 9.3.2 and RFC 9112 section 6.3.
+// A HEAD length describes GET content. Actual content is forbidden.
+func TestHeadLengthAndContentViolations(t *testing.T) {
+	r := publicOrigin(t, headHandler(t, "Content-Length: 9\r\n\r\nx", false))
+	expectRule(t, r, "R9110-8.6-03.02", "head", "fail")
+	expectRule(t, r, "R9110-9.3.2-01.01", "head", "fail")
+	expectRule(t, r, "R9112-6-01.02", "head", "fail")
+	expectRule(t, r, "R9112-6.3-01.01", "head", "fail")
+	expectRule(t, r, "R9112-9.6-03.01", "head", "warning")
+}
+
+// RFC 9112 section 9.2 exempts protocol switches from ordinary final response handling.
+func TestProtocolSwitchAfterInterim(t *testing.T) {
+	r := responseForMethod(t, "OPTIONS", "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: example\r\n\r\n")
+	expectRule(t, r, "R9112-6.3-01.02", "options-interim-1", "pass")
+	const id = "R9112-9.2-01.01"
+	expectCoverageGap(t, r, id, "not-exercised")
+	final := responseForMethod(t, "OPTIONS", "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+	expectRule(t, final, id, "options", "pass")
+}
+
+// RFC 9110 sections 5.6.7 and 8.6 and RFC 9112 sections 2, 4 and 5.
+// Keep the status readable so field violations can be attributed independently.
+func TestResponseHeadViolations(t *testing.T) {
+	for _, tc := range []struct {
+		name, reply string
+		rules       []string
+	}{
+		{"date", "HTTP/1.1 200 OK\r\nDate: Sun,  06 Nov 1994 08:49:37 GMT", []string{"R9110-5.6.7-01.01", "R9110-5.6.7-01.02"}},
+		{"length", "HTTP/1.1 200 OK\r\nContent-Length: negative", []string{"R9110-8.6-01.01"}},
+		{"first field", "HTTP/1.1 200 OK\r\n X-Note: value", []string{"R9112-2.2-06.01", "R9112-5-01.01"}},
+		{"bare CR", "HTTP/1.1 200 OK\r\nX-Note: a\rb", []string{"R9112-2.2-03.01", "R9112-5-01.01"}},
+		{"version", "HTTP/1.11 200 OK", []string{"R9112-2.3-01.01"}},
+		{"empty reason", "HTTP/1.1 200", []string{"R9112-4-01.01", "R9112-4-02.01"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := responseForMethod(t, "HEAD", tc.reply+"\r\nConnection: close\r\n\r\n")
+			for _, id := range tc.rules {
+				expectRule(t, r, id, "head", "fail")
+			}
+		})
+	}
+}
+
+// RFC 9110 sections 8.6, 15.2 and 15.3.5 and RFC 9112 sections 6 and 7.4.
+func TestResponseFramingViolations(t *testing.T) {
+	for _, tc := range []struct {
+		name, reply, scenario string
+		rules                 []string
+	}{
+		{"interim length", "HTTP/1.1 103 Early Hints\r\nContent-Length: 0\r\n\r\nHTTP/1.1 200 OK\r\n\r\n", "options-interim-1", []string{"R9110-8.6-08.01"}},
+		{"interim coding", "HTTP/1.1 103 Early Hints\r\nTransfer-Encoding: chunked\r\n\r\nHTTP/1.1 200 OK\r\n\r\n", "options-interim-1", []string{"R9112-6.1-06.01"}},
+		{"204 content", "HTTP/1.1 204 No Content\r\n\r\nx", "options", []string{"R9110-15.3.5-01.02", "R9112-6.3-01.03"}},
+		{"204 coding", "HTTP/1.1 204 No Content\r\nTransfer-Encoding: chunked\r\n\r\n", "options", []string{"R9112-6.1-06.02"}},
+		{"coding and length", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n0\r\n\r\n", "options", []string{"R9112-6.2-01.01"}},
+		{"repeated coding", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked, chunked\r\n\r\n0\r\n\r\n", "options", []string{"R9112-6.1-02.01", "R9112-7.4-01.03"}},
+		{"short chunk", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nab", "options", []string{"R9112-6.1-01.01", "R9112-7.1-01.01", "R9112-6.3-04.01"}},
+		{"short body", "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nab", "options", []string{"R9112-6.3-08.01"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := responseForMethod(t, "OPTIONS", tc.reply)
+			for _, id := range tc.rules {
+				expectRule(t, r, id, tc.scenario, "fail")
+			}
+		})
+	}
+}
+
+// RFC 9110 section 15.2 and RFC 9112 sections 6.1 and 7.4.
+func TestResponseCodingNegotiationViolations(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		switch {
+		case q.Proto == "HTTP/1.0":
+			raw(t, w, "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")
+		case q.Header.Get("TE") != "":
+			raw(t, w, "HTTP/1.1 200 OK\r\nTransfer-Encoding: compress, chunked\r\n\r\n0\r\n\r\n")
+		default:
+			serveIdentity(w, q)
+		}
+	})
+	expectRule(t, r, "R9110-15.2-01.01", "http10", "fail")
+	expectRule(t, r, "R9112-6.1-07.01", "http10", "fail")
+	expectRule(t, r, "R9112-7.4-02.01", "te-quality", "fail")
+}
+
+// RFC 9112 sections 3 and 3.3. The URI route returns an absolute link
+// whose scheme, authority and path disagree with the direct binding.
+func TestRequestLimitAndSelfLinkViolations(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		switch {
+		case q.URL.Path == "/self":
+			writeFixture(t, w, "https://other.example.test/elsewhere")
+		case len(q.RequestURI) > 1024:
+			w.WriteHeader(http.StatusRequestURITooLong)
+		case len(q.RequestURI) > 128 || len(q.Method) > 8:
+			w.WriteHeader(http.StatusBadRequest)
+		default:
+			serveIdentity(w, q)
+		}
+	}))
+	defer s.Close()
+	target := fixture(t, s, "/")
+	f := &target.Suites["http1"][0]
+	f.URIPath = "/self"
+	f.LongestMethodBytes = 8
+	f.TargetLimitBytes = 128
+	r := evaluate(t, target, Options{})
+	expectRule(t, r, "R9112-3-03.01", "long-method", "warning")
+	expectRule(t, r, "R9112-3-04.01", "target-limit", "fail")
+	expectRule(t, r, "R9112-3-05.01", "request-line-8000", "warning")
+	expectRule(t, r, "R9112-3.3-02.01", "origin-uri", "fail")
+	expectRule(t, r, "R9112-3.3-03.01", "origin-uri", "fail")
+	expectRule(t, r, "R9112-3.3-04.01", "origin-uri", "fail")
+}
+
+// RFC 9110 section 5.1 and RFC 9112 sections 1.2, 2.2, 3.2 and 5.
+// A permissive sample always serves the file and loses field values.
+func TestLostFieldsAndMissingRejections(t *testing.T) {
+	r := scriptedOrigin(t)
+	for _, tc := range []struct{ id, scenario string }{
+		{"R9110-5.1-01.01", "field-case"},
+		{"R9112-1.2-02.01", "opaque-field"},
+		{"R9112-2.2-04.01", "bare-cr-field"},
+		{"R9112-2.2-07.01", "leading-field"},
+		{"R9112-5.1-01.02", "field-ows"},
+		{"R9112-5.2-02.01", "folded-field"},
+		{"R9112-3.2-04.01", "missing-host"},
+		{"R9112-3.2-04.02", "duplicate-host"},
+		{"R9112-3.2-04.03", "invalid-host"},
+		{"R9112-5.1-02.01", "space-before-colon"},
+		{"R9112-6.3-07.01", "invalid-length"},
+	} {
+		expectRule(t, r, tc.id, tc.scenario, "fail")
+	}
+	expectRule(t, r, "R9112-3.2-02.01", "invalid-target", "warning")
+}
+
+// The standard HTTP server rejects several requests before its handler runs.
+// Serve fixed replies on one local connection per exchange instead.
+func scriptedOrigin(t *testing.T) Report {
+	t.Helper()
+	s := httptest.NewUnstartedServer(http.HandlerFunc(serveIdentity))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			c, err := s.Listener.Accept()
+			if err != nil {
+				return
+			}
+			serveScript(t, c)
+		}
+	}()
+	defer func() { closeFixture(t, s.Listener); <-done }()
+	target := fixture(t, s, "/")
+	target.Suites["http1"][0].FieldPath = "/field"
+	target.Suites["http1"][0].EchoPath = "/echo"
+	return evaluate(t, target, Options{})
+}
+
+func serveScript(t *testing.T, c net.Conn) {
+	defer closeFixture(t, c)
+	if err := c.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Error(err)
+		return
+	}
+	in := bufio.NewReader(c)
+	var b strings.Builder
+	for {
+		line, err := in.ReadString('\n')
+		if err != nil {
+			return
+		}
+		b.WriteString(line)
+		if line == "\r\n" {
+			break
+		}
+	}
+	request := b.String()
+	body := identity
+	switch {
+	case strings.HasPrefix(request, "GET /field "):
+		body = "lost"
+		if strings.Contains(request, "\r\n X-Example:") {
+			body = "ignored"
+		} else if strings.Contains(request, "X-Example: normal") {
+			body = "normal"
+		}
+	case strings.HasPrefix(request, "POST /echo "):
+		if rejectChunkVariant(request, in) {
+			writeFixture(t, c, "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+			return
+		}
+		body = scriptedEcho(t, request, in)
+	}
+	writeFixture(t, c, fmt.Sprintf("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s", len(body), body))
+}
+
+// Deliberately accept plain chunked uploads but reject case variations
+// and valid extensions on the first chunk.
+func rejectChunkVariant(request string, in *bufio.Reader) bool {
+	if strings.Contains(request, "Transfer-Encoding: ChUnKeD") {
+		return true
+	}
+	if !strings.Contains(request, "Transfer-Encoding: chunked\r\n") {
+		return false
+	}
+	first, err := in.ReadString('\n')
+	return err == nil && strings.Contains(first, ";")
+}
+
+func scriptedEcho(t *testing.T, request string, in *bufio.Reader) string {
+	switch {
+	case strings.Contains(request, "Content-Transfer-Encoding:"):
+		return "abc"
+	case strings.Contains(request, "Content-Length: 4"):
+		return "test"
+	case strings.Contains(request, "Transfer-Encoding: gzip,"):
+		data, err := io.ReadAll(io.LimitReader(httputil.NewChunkedReader(in), 4096))
+		if err != nil {
+			t.Error(err)
+		}
+		return string(data)
+	default:
+		return "0123456789ab"
+	}
+}
+
+// RFC 9112 sections 6.1, 6.3, 7.1, 7.2 and Appendix B.5.
+// The sample returns bytes even without content and treats MIME coding as HTTP.
+func TestEchoCodingViolations(t *testing.T) {
+	r := scriptedOrigin(t)
+	expectRule(t, r, "R9112-6.3-10.01", "zero-request", "fail")
+	expectRule(t, r, "R9112-B.5-01.01", "mime-coding", "fail")
+	expectRule(t, r, "R9112-6.1-08.01", "unknown-coding", "warning")
+	expectRule(t, r, "R9112-7.1-04.01", "chunked-parameter", "warning")
+	expectRule(t, r, "R9112-7.2-01.01", "transfer-gzip", "fail")
+	expectRule(t, r, "R9112-7.2-01.02", "transfer-deflate", "warning")
+	expectRule(t, r, "R9112-7.1-03.01", "chunked-plain", "pass")
+	expectRule(t, r, "R9112-7-01.01", "chunked-mixed-case", "fail")
+	expectRule(t, r, "R9112-7.1.1-02.01", "chunked-request", "fail")
+}
+
+// RFC 9112 section 7.1. Establish the fixed-length control first.
+func TestRejectedValidChunkedEcho(t *testing.T) {
+	r := echoOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if len(q.TransferEncoding) > 0 {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		echoBody(w, q)
+	})
+	expectRule(t, r, "R9112-7.1-03.01", "chunked-plain", "fail")
+}
+
+// RFC 9112 sections 9.3 and 9.6. A declared nonpersistent listener
+// closes without announcing it even when the request allows reuse.
+func TestUnannouncedNonpersistentClose(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		if !q.Close {
+			raw(t, w, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n"+identity)
+			return
+		}
+		serveIdentity(w, q)
+	}))
+	defer s.Close()
+	target := fixture(t, s, "/")
+	target.Suites["http1"][0].NonPersistent = true
+	r := evaluate(t, target, Options{})
+	expectRule(t, r, "R9112-9.6-01.01", "nonpersistent", "warning")
+}

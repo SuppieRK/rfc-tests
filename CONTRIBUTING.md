@@ -7,7 +7,7 @@ Start with the [server requirements](README.md#server-image-checklist). Keep the
 ## Change a conformance check
 
 1. Link the requirement to its specification section in [RULES.md](RULES.md). Keep the rule ID stable, list each applicable suite and number the rows in order. The validator reads this file to build reports.
-2. Add a test that reproduces the expected verdict through the public verifier. Check the rule ID, scenario and outcome.
+2. Add a test that reproduces the expected verdict through the public verifier. Check the rule ID, scenario and outcome. Every Live or Partial rule needs a response that produces a failure or warning. Use Pass only when the evidence can only confirm behavior.
 3. Label the check with the RFC and section. Update the [plan](internal/verify/plan.go) when you add a rule. Report missing evidence as a gap.
 
 ## Validate changes
@@ -18,7 +18,7 @@ Run the following command from the repository root with Bash, Git, Go 1.27.5 or 
 bash scripts/validate.sh
 ```
 
-The [script](scripts/validate.sh) checks formatting, modules, Go vet and [lint rules](.golangci.yml). It runs race tests and requires at least 80% statement coverage per internal package. The complexity limit is 15. The coverage profile is `coverage.out`.
+The [script](scripts/validate.sh) checks formatting, modules, Go vet and [lint rules](.golangci.yml). It runs race tests, requires at least 80% statement coverage per internal package and checks that every Live or Partial rule produced a failure or warning in the verifier tests. The complexity limit is 15. The coverage profile is `coverage.out`.
 
 ## Run the Go CLI
 
@@ -81,7 +81,7 @@ The [Build workflow](.github/workflows/build.yml) repeats these checks and tests
 
 The [compatibility matrix](testdata/servers/Dockerfile) checks readiness, protocol, HEAD behavior and report fields. CI fails if the observed failures differ from the [reviewed list](testdata/servers/violations.json). These results apply only to the pinned samples.
 
-CI runs the four HTTP/1.1 samples below. Two additional jobs use the [nginx TLS configuration](testdata/servers/nginx.conf) with a temporary certificate. HTTP/2 must return a matching PING ACK. HTTP/3 must start its control stream with SETTINGS and send each setting ID at most once. Both jobs expect zero violations.
+CI runs the four HTTP/1.1 samples below. Two additional jobs use the [nginx TLS configuration](testdata/servers/nginx.conf) with a temporary certificate. HTTP/2 must return a matching PING ACK. HTTP/3 must start its control stream with SETTINGS and send each setting ID at most once. Both jobs require date, If-Range and multipart checks to pass and expect zero violations.
 
 | Sample | Observed behavior | Requirement |
 |---|---|---|

@@ -28,7 +28,7 @@ func formatName(v string) (string, error) {
 
 type row struct {
 	related                                                                                               []string
-	level, condition, requirement                                                                         string
+	level, condition, requirement, coverage                                                               string
 	scope                                                                                                 int
 	kind, standard, id, scenario, outcome, expected, observed, reason, source, producer, caseID, evidence string
 }
@@ -40,14 +40,14 @@ func rowsOf(r verify.Report) []row {
 	}
 	for _, f := range r.Findings {
 		rows = append(rows, row{
-			level: f.Level, condition: f.Condition, requirement: f.Requirement,
+			coverage: f.Coverage, level: f.Level, condition: f.Condition, requirement: f.Requirement,
 			scope: f.Scope, kind: "finding", standard: f.Standard, id: f.Rule, scenario: f.Scenario,
 			outcome: f.Outcome, expected: f.Expected, observed: f.Observed, reason: f.Reason,
 			source: f.Source, related: f.RelatedSources, producer: f.Producer, caseID: f.Case, evidence: strings.Join(f.Evidence, "; "),
 		})
 	}
 	for _, g := range r.Gaps {
-		rows = append(rows, row{scope: g.Scope, kind: "gap", id: g.Rule, source: g.Source, related: g.RelatedSources, outcome: g.State, reason: g.Reason})
+		rows = append(rows, row{scope: g.Scope, kind: "gap", coverage: g.Coverage, id: g.Rule, source: g.Source, related: g.RelatedSources, outcome: g.State, reason: g.Reason})
 	}
 	return rows
 }
@@ -75,7 +75,7 @@ func render(r verify.Report, format string, verbose bool) ([]byte, error) {
 func csvReport(r verify.Report) ([]byte, error) {
 	var buf bytes.Buffer
 	writer := csv.NewWriter(&buf)
-	header := []string{"revision", "container", "targetRevision", "inventoryRevision", "selection", "complete", "rfcViolations", "htmlViolations", "exitCode", "kind", "scope", "category", "endpoint", "path", "mode", "protocol", "observedProtocol", "gate", "standard", "rule", "scenario", "outcome", "expected", "observed", "reason", "source", "producer", "case", "evidence", "inventoryComplete", "failOn", "level", "condition", "requirement", "relatedSources"}
+	header := []string{"revision", "container", "targetRevision", "inventoryRevision", "selection", "complete", "rfcViolations", "htmlViolations", "exitCode", "kind", "scope", "category", "endpoint", "path", "mode", "protocol", "observedProtocol", "gate", "standard", "rule", "scenario", "outcome", "expected", "observed", "reason", "source", "producer", "case", "evidence", "inventoryComplete", "failOn", "level", "condition", "requirement", "relatedSources", "coverage"}
 	records := [][]string{header}
 	prefix := []string{r.Revision, r.Container, r.TargetRevision, r.InventoryRevision, r.Selection, strconv.FormatBool(r.Complete), strconv.Itoa(r.Violations["RFC"]), strconv.Itoa(r.Violations["WHATWG-HTML"]), strconv.Itoa(r.ExitCode())}
 	if len(r.Scopes) == 0 {
@@ -92,7 +92,7 @@ func csvReport(r verify.Report) ([]byte, error) {
 		if s.Observed != nil {
 			v = *s.Observed
 		}
-		record := append(slices.Clip(prefix), a.kind, strconv.Itoa(a.scope), s.Category, s.Endpoint, s.Path, s.Mode, s.Protocol, v, s.Gate, a.standard, a.id, a.scenario, a.outcome, a.expected, a.observed, a.reason, a.source, a.producer, a.caseID, a.evidence, strconv.FormatBool(r.InventoryComplete), r.FailOn, a.level, a.condition, a.requirement, strings.Join(a.related, " "))
+		record := append(slices.Clip(prefix), a.kind, strconv.Itoa(a.scope), s.Category, s.Endpoint, s.Path, s.Mode, s.Protocol, v, s.Gate, a.standard, a.id, a.scenario, a.outcome, a.expected, a.observed, a.reason, a.source, a.producer, a.caseID, a.evidence, strconv.FormatBool(r.InventoryComplete), r.FailOn, a.level, a.condition, a.requirement, strings.Join(a.related, " "), a.coverage)
 		for i, s := range record {
 			if s != "" && strings.ContainsAny(s[:1], "=+-@\t\r\n") {
 				record[i] = "'" + s

@@ -18,7 +18,7 @@ import (
 
 // RFC 9114 sections 4.1 and 7. Read the original request stream before
 // HTTP body filtering. Only extended CONNECT needs negotiated settings.
-func (o Options) frames3(ctx context.Context, j contracts.Job, method string, use func(socket) error) (exchange, error) {
+func (o Options) frames3(ctx context.Context, j contracts.Job, method string, use func(socket) error, extra ...wireField) (exchange, error) {
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
 	req, err := request(ctx, j.Binding, method, j.Fixture.Path)
@@ -52,7 +52,7 @@ func (o Options) frames3(ctx context.Context, j contracts.Job, method string, us
 	if err = stream.SetDeadline(deadline); err != nil {
 		return exchange{}, err
 	}
-	if err := writeRequest3(stream, requestFields(req)); err != nil {
+	if err := writeRequest3(stream, append(requestFields(req), extra...)); err != nil {
 		return exchange{}, err
 	}
 	reader := bufio.NewReader(stream)
@@ -62,7 +62,7 @@ func (o Options) frames3(ctx context.Context, j contracts.Job, method string, us
 	if err := stream.Close(); err != nil {
 		return exchange{}, err
 	}
-	x, err := readResponse3(reader, contentLimit(j, method), false)
+	x, err := readResponse3(reader, contentLimit(j, method, extra), false)
 	if method == "HEAD" {
 		x.control = observeControl3(ctx, conn)
 	}
