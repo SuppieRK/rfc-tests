@@ -180,7 +180,7 @@ Use `--wait 15s` to retry readiness checks during startup. The CLI defaults to z
 
 For WebSocket over [HTTP/2](https://www.rfc-editor.org/rfc/rfc8441.html#section-3) or [HTTP/3](https://www.rfc-editor.org/rfc/rfc9220.html#section-3), select `extended-connect` and advertise `SETTINGS_ENABLE_CONNECT_PROTOCOL=1`.
 
-SSE `finite` and `prefix` require 200 and one `text/event-stream` media type. A mismatch blocks the check. Use `finite` for a closed response up to 256 KiB. For an open stream, `prefix` reads up to 16 KiB once. It cannot judge the stream ending. Use `capacity` only to simulate exhaustion with `X-Example-Capacity: exhausted`. Without that marker, the recommendation is unobservable. No load is generated.
+SSE `finite` and `prefix` require 200 and one `text/event-stream` media type. A mismatch blocks the check. Use `finite` for a closed response up to 256 KiB. For an open stream, `prefix` reads up to 16 KiB once. It cannot judge the stream ending. Use `capacity` only to simulate exhaustion with `X-Example-Capacity: exhausted`. A capacity sample covers that endpoint, even if it also has finite or prefix streams. Without that marker, the recommendation is unobservable. No load is generated.
 
 ### Public routes for the extended checks
 
@@ -199,7 +199,7 @@ The [extended HTTP/1.1 target](testdata/http1.json) uses these routes. Omit keys
 
 For `alternateAuthority`, serve `/self` on both `app.example.test:8080` and `other.example.test:8080`. Each must return its own URI, such as `http://app.example.test:8080/self?part=one&part=two`. This adds a seventh readiness check. `OPTIONS *` needs no `/*` route. Conditional and range checks use the file. No `/conditional`, `/range`, `/health` or `/metrics` route is required.
 
-Set `hasClock` only when known. With `true`, checks require Date on audited 2xx, 3xx and 4xx responses. With `false`, the server must omit Date. Without the setting, the Date requirement stays unchecked. The validator always checks the syntax of `Date` and `Last-Modified`. See [RFC 9110 section 6.6.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-6.6.1).
+Set `hasClock` only when known. With `true`, checks require Date on audited 2xx, 3xx and 4xx responses. With `false`, the server must omit Date. Without the setting, the Date requirement stays unchecked. The validator checks [HTTP date syntax](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.7) for `Date` and `Last-Modified`. It accepts `23:59:60 GMT` at month end without consulting a historical leap-second table. See [RFC 9110 section 6.6.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-6.6.1).
 
 Declare `longestMethodBytes` (4–63) or `targetLimitBytes` (8–32768) only for known limits. The target length excludes method, separators and version. Allow query padding. Set `nonPersistent` only if the listener disables persistence.
 
@@ -207,18 +207,18 @@ Declare `longestMethodBytes` (4–63) or `targetLimitBytes` (8–32768) only for
 
 ## Coverage and evidence
 
-**A zero exit code does not prove full conformance.** See the [rule reference](RULES.md) and [implemented plan](internal/verify/plan.go) (`origin-wire-14`). It uses only network exchanges, never follows redirects and performs no benchmarks. The published `0.1.3` images use the [previous plan](https://github.com/SuppieRK/rfc-tests/blob/0.1.3/RULES.md). [Build locally](CONTRIBUTING.md#test-a-local-build-with-your-server) to use the current checks and report format.
+**A zero exit code does not prove full conformance.** See the [rule reference](RULES.md) and [implemented plan](internal/verify/plan.go) (`origin-wire-15`). It uses only network exchanges, never follows redirects and performs no benchmarks. The published `0.1.3` images use the [previous plan](https://github.com/SuppieRK/rfc-tests/blob/0.1.3/RULES.md). [Build locally](CONTRIBUTING.md#test-a-local-build-with-your-server) to use the current checks and report format.
 
 - `complete` is true when all selected checks finish. A failed readiness check blocks only the checks that depend on it. Check the bind address, port, authority, status and exact file bytes first.
 - `inventoryComplete` remains false. A `not-exercised` rule lacked an applicable observation. An `unimplemented` gap has no check.
-- Some rules need an optional setting, such as `echoPath` or `hasClock`. Without it, the report lists each rule as `not-exercised` and names the setting. The text and Markdown reports count these rules by setting below the result. Rules for a missing route appear once per endpoint.
+- Some rules need an optional setting, such as `echoPath` or `hasClock`. Without it, the report lists each rule as `not-exercised` and names the setting. The text and Markdown reports count these rules by setting below the result. Counts include each rule once per scope. Missing HTTP/1.1 routes appear once per endpoint. If an endpoint lacks an echo route, the default report also lists the two unchecked framing rules with their source links.
 
 <details>
 <summary>Protocol checks and limits</summary>
 
 ### File checks across HTTP/1.1, HTTP/2 and HTTP/3
 
-Every audited response is checked for repeated fields that are [not lists](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.3), such as `Date` or `Content-Type`. The client compares HEAD and [conditional requests](https://www.rfc-editor.org/rfc/rfc9110.html#section-13) with a fresh GET. Date checks need a valid `Last-Modified`. Tag comparisons need an `ETag`. A server can ignore [Range](https://www.rfc-editor.org/rfc/rfc9110.html#section-14.2). After a single-range 206, the client tries an unsatisfiable range, a stale `If-Range` with a known tag and [multiple ranges](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.3.7.2) on files of at least three bytes.
+The client checks a subset of [non-list fields](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.3) for duplicates, including `Date`, `Content-Type`, `ETag` and `Content-Length`. The client compares HEAD and [conditional requests](https://www.rfc-editor.org/rfc/rfc9110.html#section-13) with a fresh GET. Date checks need a valid `Last-Modified`. Tag comparisons need an `ETag`. A server can ignore [Range](https://www.rfc-editor.org/rfc/rfc9110.html#section-14.2). After a single-range 206, the client tries an unsatisfiable range, a stale `If-Range` with a known tag and [multiple ranges](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.3.7.2) on files of at least three bytes.
 
 ### HTTP/1.1 checks
 

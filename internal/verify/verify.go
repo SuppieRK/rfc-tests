@@ -55,6 +55,7 @@ type Finding struct {
 	Reason   string   `json:"reason"`
 }
 type Gap struct {
+	Setting        string   `json:"-"` // Missing target setting for readable reports.
 	Coverage       string   `json:"coverage"`
 	RelatedSources []string `json:"relatedSources,omitempty"`
 	Source         string   `json:"source"`
@@ -85,7 +86,7 @@ func (r Report) ExitCode() int {
 	return 0
 }
 
-const inventoryRevision = "origin-wire-14"
+const inventoryRevision = "origin-wire-15"
 const statusLine = "R9112-4-01.01"
 const noBody = "R9110-9.3.2-01.01"
 const headLength = "R9110-8.6-03.02"
@@ -137,14 +138,20 @@ func Run(ctx context.Context, t contracts.Target, jobs []contracts.Job, opt Opti
 }
 
 func (r *Report) gap(i int, rule, state, reason string) {
+	r.addGap(i, rule, Gap{State: state, Reason: reason})
+}
+
+func (r *Report) addGap(i int, rule string, g Gap) {
 	details := rfctests.LookupRule(rule)
 	// A client failure describes the tool, never a protocol requirement.
 	if rule == "Autobahn" || strings.HasPrefix(rule, "Autobahn ") {
 		details.Coverage = "tool"
 		details.Source = "https://github.com/crossbario/autobahn-testsuite"
 	}
-	r.Gaps = append(r.Gaps, Gap{Scope: i, Rule: rule, Coverage: details.Coverage, State: state, Reason: reason, Source: details.Source, RelatedSources: details.RelatedSources})
-	if state == "blocked" || state == "pending" {
+	g.Scope, g.Rule = i, rule
+	g.Coverage, g.Source, g.RelatedSources = details.Coverage, details.Source, details.RelatedSources
+	r.Gaps = append(r.Gaps, g)
+	if g.State == "blocked" || g.State == "pending" {
 		r.Complete = false
 	}
 }

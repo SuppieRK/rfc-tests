@@ -11,7 +11,7 @@ Use the **ID** to find a check in a report. **#** is the row number in this tabl
 | # | ID | Protocol | Section | Level | Condition and requirement | Plan |
 |---:|---|---|---|---|---|---|
 | 1 | R9110-5.1-01.01 | HTTP/1.1 | [RFC 9110 5.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.1) | Grammar | Names &mdash; Recognize field names as case-insensitive tokens. Version-specific casing on output still applies. | Live |
-| 2 | R9110-5.3-01.01 | HTTP/1.1, HTTP/2, HTTP/3 | [RFC 9110 5.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.3) | MUST NOT | Field not defined as a list &mdash; Do not send more than one field line with its name. | Live |
+| 2 | R9110-5.3-01.01 | HTTP/1.1, HTTP/2, HTTP/3 | [RFC 9110 5.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.3) | MUST NOT | Field not defined as a list &mdash; Do not send more than one field line with its name. | Partial |
 | 3 | R9110-5.6.7-01.01 | HTTP/1.1, HTTP/2, HTTP/3 | [RFC 9110 5.6.7](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.7) | MUST | Emitting HTTP dates &mdash; Use IMF-fixdate with its fixed widths, case-sensitive literals, valid date and time, and GMT. | Live |
 | 4 | R9110-5.6.7-01.02 | HTTP/1.1, HTTP/2, HTTP/3 | [RFC 9110 5.6.7](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.7) | MUST NOT | Emitting HTTP dates &mdash; Do not generate additional whitespace beyond the prescribed spaces. | Live |
 | 5 | R9110-6.1-01.02 | HTTP/1.1 | [RFC 9110 6.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-6.1) | Semantics | Permitted close-delimited response &mdash; Consider it complete at close absent a transport error. | Pass only |

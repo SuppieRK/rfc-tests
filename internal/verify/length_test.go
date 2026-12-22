@@ -89,3 +89,26 @@ func TestHTTP2EmptyDataLimit(t *testing.T) {
 		t.Fatalf("scope %+v", r.Scopes[0])
 	}
 }
+
+// RFC 9114 section 7.2.1. A response may split a known file across more
+// than 128 DATA frames. Flush each byte separately.
+func TestHTTP3ManyDataFrames(t *testing.T) {
+	data := bytes.Repeat([]byte("x"), 160)
+	target, opt := http3Fixture(t, "http3", func(w http.ResponseWriter, q *http.Request) {
+		if q.Method != http.MethodGet || q.Header.Get("Range") != "" || q.Header.Get("If-None-Match") != "" {
+			http.ServeContent(w, q, "file", time.Time{}, bytes.NewReader(data))
+			return
+		}
+		w.Header().Set("Content-Length", "160")
+		flush := w.(http.Flusher)
+		for i := range data {
+			if _, err := w.Write(data[i : i+1]); err != nil {
+				return
+			}
+			flush.Flush()
+		}
+	})
+	target.Suites["http3"][0].IdentityHex = hex.EncodeToString(data)
+	r := evaluate(t, target, opt)
+	expectRule(t, r, "R9114-4.1.2-01.01", "get", "pass")
+}

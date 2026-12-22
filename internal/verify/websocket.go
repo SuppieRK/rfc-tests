@@ -58,14 +58,9 @@ func (x exchange) useWebSocket(stream io.ReadWriter, use func(socket) error) err
 }
 
 func (o Options) withSocket(ctx context.Context, j contracts.Job, use func(socket) error) error {
-	switch j.Binding.Protocol {
-	case protocolHTTP3:
-		_, err := o.frames3(ctx, j, "CONNECT", use)
-		return err
-	case protocolHTTP2:
-		// RFC 8441 sections 3 and 5. :protocol belongs in the HTTP/2
-		// pseudo-header block, not in net/http's ordinary header map.
-		_, err := o.frames2(ctx, j, "CONNECT", use)
+	// RFC 8441 section 5 and RFC 9220 section 3 use extended CONNECT.
+	if j.Binding.Protocol == protocolHTTP2 || j.Binding.Protocol == protocolHTTP3 {
+		_, err := o.frames(ctx, j, "CONNECT", use)
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)

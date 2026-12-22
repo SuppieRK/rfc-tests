@@ -18,16 +18,6 @@ import (
 
 // RFC 9114 sections 4.1 and 7. Read the original request stream before
 // HTTP body filtering. Only extended CONNECT needs negotiated settings.
-func (o Options) frames3(ctx context.Context, j contracts.Job, method string, use func(socket) error, extra ...wireField) (exchange, error) {
-	req, err := request(ctx, j.Binding, method, j.Fixture.Path)
-	if err != nil {
-		return exchange{}, err
-	}
-	return o.exchange3(ctx, j, streamRequest{
-		fields: append(requestFields(req), extra...), limit: contentLimit(j, method, extra), connection: method == "HEAD", use: use,
-	})
-}
-
 func (o Options) exchange3(ctx context.Context, j contracts.Job, r streamRequest) (exchange, error) {
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()

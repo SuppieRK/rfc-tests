@@ -95,37 +95,6 @@ var plannedRules = map[string][]string{
 `),
 }
 
-// Apply fixture and transport choices before accounting for coverage.
-func selectedRule(j contracts.Job, id string) bool {
-	switch id {
-	case "SSE-07":
-		return j.Fixture.Sample == "capacity"
-	case "R9113-3.3-01.02", "R9112-9.7-01.01", "R9112-9.8-02.01":
-		return j.Binding.Transport == "tls/tcp"
-	case "R8441-5-05.01", "R8441-5-05.02":
-		return j.Binding.Protocol == "HTTP/2"
-	case "R9220-3-04.01", "R9220-3-04.02":
-		return j.Binding.Protocol == "HTTP/3"
-	case "R9110-6.6.1-01.01":
-		return j.Fixture.HasClock != nil && *j.Fixture.HasClock
-	case "R9110-6.6.1-02.01":
-		return j.Fixture.HasClock != nil && !*j.Fixture.HasClock
-	case "R9112-9.6-05.02", "R9112-9.6-05.01", "R9112-6.3-09.01", "R9112-6.3-09.02", "R9112-8-01.01":
-		return j.Binding.Transport == "tcp"
-	case "R9112-3-03.01":
-		return j.Fixture.LongestMethodBytes > 0
-	case "R9112-3-04.01":
-		return j.Fixture.TargetLimitBytes > 0
-	case "R9112-3.2.2-02.01", "R9112-3.3-01.01":
-		return j.Fixture.AlternateAuthority != ""
-	case "R9112-9.3-03.01":
-		return j.Fixture.NonPersistent
-	case "R9112-9-01.01", "R9112-9.1-01.01", "R9112-9.3-02.02", "R9112-9.3-04.01", "R9112-9.3.2-02.01":
-		return !j.Fixture.NonPersistent
-	}
-	return true
-}
-
 // Name the plan for a scope. HTTP/1.1 and WebSocket modes have their own.
 func planName(j contracts.Job) string {
 	switch j.Category {
@@ -153,10 +122,11 @@ func (r *Report) summarize(jobs []contracts.Job) {
 			if covered[scopeRule{i, id}] {
 				continue
 			}
-			if selectedRule(j, id) {
+			g, excluded := ruleExclusion(j, id, jobs)
+			if !excluded {
 				r.gap(i, id, state, reason)
-			} else if left, why := unselected(j, id); left != "" {
-				r.gap(i, id, left, why)
+			} else if g.State != "" {
+				r.addGap(i, id, g)
 			}
 		}
 	}
