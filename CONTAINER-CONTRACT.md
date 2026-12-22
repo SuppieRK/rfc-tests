@@ -67,7 +67,7 @@ Use the [report schema](contracts/report.schema.json).
 |---|---|
 | Run | Report and inventory revisions, one target identity, validator, public contract revision, endpoint entries, effective selection and completeness |
 | Preflight | Endpoint ID, requested and observed version, check ID, expected and observed baseline, client evidence, prerequisite and gate state |
-| Finding | Category, endpoint ID, mode, observed version, standard, rule ID, clause, level, condition, requirement, triggering scenario, expected and actual outcome, evidence, producer and original case, verdict and reason. The report carries its own source links. |
+| Finding | Category, endpoint ID, mode, observed version, standard, rule ID, clause, level, condition, requirement, triggering scenario, expected and actual outcome, evidence, producer and original case, verdict and reason. Findings and rule gaps carry the relevant section URL in every output format. |
 | Coverage | Applicable, evaluated, unimplemented, unobservable, blocked, inapplicable and unresolved cases within each selected scope. Preserve variants and distinguish RFC from HTML counts. |
 
 The [rule reference](RULES.md) includes named gaps for the experimental HTTP/2 and HTTP/3 suites and the WebSocket profile. The HTTP/1.1 plan lists six unimplemented framing requirements and two unimplemented scenarios for partially covered rules as coverage gaps for each selected echo scope. Coverage gaps marked `unimplemented` leave `inventoryComplete` false and do not change the execution status of the implemented plan. A blocked scope still makes the run incomplete. A selected implemented rule with neither a finding nor another gap receives one `not-exercised` gap in that scope. That state leaves the exit code unchanged.

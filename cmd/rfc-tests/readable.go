@@ -10,7 +10,7 @@ import (
 )
 
 type totals struct {
-	protocol                                string
+	protocol, source                        string
 	passed, violations, warnings, unchecked int
 }
 
@@ -46,16 +46,10 @@ func summarize(r verify.Report) []totals {
 	index := map[string]int{}
 	groups := make([]int, len(r.Scopes))
 	for i, s := range r.Scopes {
-		name := s.Protocol
-		switch s.Category {
-		case "websocket":
-			name = "WebSocket / " + name
-		case "sse":
-			name = "SSE / " + name
-		}
+		name, source := protocolReference(s)
 		if _, ok := index[name]; !ok {
 			index[name] = len(rows)
-			rows = append(rows, totals{protocol: name})
+			rows = append(rows, totals{protocol: name, source: source})
 		}
 		groups[i] = index[name]
 	}
@@ -73,6 +67,21 @@ func summarize(r verify.Report) []totals {
 		}
 	}
 	return rows
+}
+
+// Each summary row names a protocol or a mapping. Individual checks
+// link to their particular sections, including shared HTTP semantics.
+func protocolReference(s verify.Scope) (name, source string) {
+	name = s.Protocol
+	rfc := map[string]string{"HTTP/1.1": "9112", "HTTP/2": "9113", "HTTP/3": "9114"}[s.Protocol]
+	switch s.Category {
+	case "websocket":
+		name = "WebSocket / " + s.Protocol
+		rfc = map[string]string{"HTTP/1.1": "6455", "HTTP/2": "8441", "HTTP/3": "9220"}[s.Protocol]
+	case "sse":
+		return "SSE / " + s.Protocol, "https://html.spec.whatwg.org/multipage/server-sent-events.html"
+	}
+	return name, "https://www.rfc-editor.org/rfc/rfc" + rfc + ".html"
 }
 
 func readable(r verify.Report, md, verbose bool) []byte {
@@ -112,7 +121,7 @@ func readable(r verify.Report, md, verbose bool) []byte {
 	}
 	for _, t := range summarize(r) {
 		if md {
-			fmt.Fprintf(&b, "| %s | %d | %d | %d | %d |\n", t.protocol, t.passed, t.violations, t.warnings, t.unchecked)
+			fmt.Fprintf(&b, "| [%s](%s) | %d | %d | %d | %d |\n", t.protocol, t.source, t.passed, t.violations, t.warnings, t.unchecked)
 		} else {
 			fmt.Fprintf(&b, "%-23s %7d %11d %9d %12d\n", t.protocol, t.passed, t.violations, t.warnings, t.unchecked)
 		}
@@ -172,11 +181,17 @@ func readable(r verify.Report, md, verbose bool) []byte {
 					fmt.Fprintf(&b, "%s — ", clean(a.condition))
 				}
 				fmt.Fprintf(&b, "%s Expected %s. Observed %s.\n", clean(a.requirement), clean(a.expected), clean(a.observed))
-				if !md {
-					fmt.Fprintf(&b, "  %s\n", a.source)
-				}
 			} else {
 				fmt.Fprintf(&b, " · %s · %s\n", a.outcome, clean(a.reason))
+			}
+			if !md && a.source != "" {
+				fmt.Fprintf(&b, "  %s\n", a.source)
+			}
+			for _, link := range a.related {
+				if md {
+					link = "<" + link + ">"
+				}
+				fmt.Fprintf(&b, "  See also %s\n", link)
 			}
 			if verbose && a.evidence != "" {
 				fmt.Fprintf(&b, "  Evidence %s\n", clean(a.evidence))

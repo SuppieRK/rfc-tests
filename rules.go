@@ -11,9 +11,11 @@ import (
 var reference string
 
 type RuleDetails struct {
-	Level       string `json:"level"`
-	Condition   string `json:"condition,omitempty"`
-	Requirement string `json:"requirement"`
+	RelatedSources []string `json:"relatedSources,omitempty"`
+	Source         string   `json:"source"`
+	Level          string   `json:"level"`
+	Condition      string   `json:"condition,omitempty"`
+	Requirement    string   `json:"requirement"`
 }
 
 var rules = loadRules()
@@ -31,11 +33,20 @@ func loadRules() map[string]RuleDetails {
 			sentence = condition
 			condition = ""
 		}
-		rules[id] = RuleDetails{columns[2], html.UnescapeString(condition), html.UnescapeString(sentence)}
+		links := strings.Split(columns[1], ", ")
+		for i, label := range links {
+			_, link, _ := strings.Cut(label, "](")
+			links[i] = strings.TrimSuffix(link, ")")
+		}
+		rules[id] = RuleDetails{
+			Source: links[0], RelatedSources: links[1:],
+			Level: columns[2], Condition: html.UnescapeString(condition),
+			Requirement: html.UnescapeString(sentence),
+		}
 	}
 	return rules
 }
 
 // LookupRule returns an empty rule for an unknown identifier. Report schema
-// validation rejects findings that lack a level or requirement.
+// validation rejects findings that lack a source, level or requirement.
 func LookupRule(id string) RuleDetails { return rules[id] }

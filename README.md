@@ -64,7 +64,7 @@ With Compose, use `CA_DIR=./trust TARGET_FILE=./testdata/http2-only.json`. Custo
 
 An omitted protocol schedules no work. A selected endpoint that fails readiness is **blocked**. Other ready endpoints still run. Coverage is partial, and an exit of zero alone says nothing about full conformance.
 
-Choose `json`, `csv`, `markdown` or `text` with `--format` or `RFC_TESTS_FORMAT`. The CLI defaults to JSON and `check.yaml` to text. Add `--verbose` for passing checks and all evidence in human-readable reports.
+Choose `json`, `csv`, `markdown` or `text` with `--format` or `RFC_TESTS_FORMAT`. The CLI defaults to JSON and `check.yaml` to text. Every reported rule, including coverage gaps, links to its source section in all four formats. Add `--verbose` for passing checks and all evidence in human-readable reports.
 
 | `--fail-on` or `RFC_TESTS_FAIL_ON` | When the validator exits nonzero |
 |---|---|

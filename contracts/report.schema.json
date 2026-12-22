@@ -2,6 +2,19 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Origin conformance report",
   "$defs": {
+    "section": {
+      "type": "string",
+      "pattern": "^https://(www[.]rfc-editor[.]org/rfc/rfc[0-9]+[.]html#(section|appendix)-[A-Za-z0-9.]+|html[.]spec[.]whatwg[.]org/multipage/[a-z-]+[.]html#[^\\s]+)$"
+    },
+    "relatedSources": {
+      "type": "array",
+      "items": {
+        "anyOf": [
+          {"$ref": "#/$defs/section"},
+          {"type": "string", "pattern": "^https://errata[.]rfc-editor[.]org/eid[0-9]+/$"}
+        ]
+      }
+    },
     "id": {
       "type": "string",
       "pattern": "^[a-z][a-z0-9_-]*$"
@@ -319,10 +332,8 @@
           "type": "string",
           "minLength": 1
         },
-        "source": {
-          "type": "string",
-          "minLength": 1
-        },
+        "source": {"$ref": "#/$defs/section"},
+        "relatedSources": {"$ref": "#/$defs/relatedSources"},
         "scenario": {
           "type": "string",
           "minLength": 1
@@ -488,6 +499,13 @@
           "type": "string",
           "minLength": 1
         },
+        "source": {
+          "anyOf": [
+            {"$ref": "#/$defs/section"},
+            {"const": "https://github.com/crossbario/autobahn-testsuite"}
+          ]
+        },
+        "relatedSources": {"$ref": "#/$defs/relatedSources"},
         "state": {
           "enum": [
             "blocked",
@@ -506,6 +524,7 @@
       "required": [
         "scope",
         "rule",
+        "source",
         "state",
         "reason"
       ]
@@ -515,7 +534,7 @@
   "additionalProperties": false,
   "properties": {
     "revision": {
-      "const": "report-2"
+      "const": "report-3"
     },
     "failOn": {"enum": ["none", "violation", "warning", "incomplete"]},
     "exitCode": {"enum": [0, 1, 2]},

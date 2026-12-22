@@ -58,7 +58,7 @@ jobs:
         run: |
           docker compose -f check.yaml run --rm -T validator > report.json
           jq -e '
-            .revision == "report-2" and .failOn == "none" and .exitCode == 0 and
+            .revision == "report-3" and .failOn == "none" and .exitCode == 0 and
             .complete and (.scopes | length) == 1 and .scopes[0].gate == "ready" and
             .scopes[0].observedProtocol == "HTTP/1.1" and
             ([.findings[] | select(.rule == "R9110-9.3.2-01.01") | .outcome] | unique == ["pass"]) and

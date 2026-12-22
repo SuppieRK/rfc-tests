@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -307,16 +308,23 @@ func TestPackagedValidator(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, g := range r.Gaps {
-		if !bytes.Contains(rules, []byte("| "+g.Rule+" |")) {
-			t.Errorf("undocumented gap %s", g.Rule)
+	checkSource := func(id, source string) {
+		t.Helper()
+		start := bytes.Index(rules, []byte("| "+id+" |"))
+		if start >= 0 {
+			line, _, _ := bytes.Cut(rules[start:], []byte("\n"))
+			if source != "" && bytes.Contains(line, []byte("]("+source+")")) {
+				return
+			}
 		}
+		t.Errorf("wrong or missing source for %s: %s", id, source)
+	}
+	for _, g := range r.Gaps {
+		checkSource(g.Rule, g.Source)
 	}
 	seen := map[string]bool{}
 	for _, f := range r.Findings {
-		if !bytes.Contains(rules, []byte("| "+f.Rule+" |")) || !bytes.Contains(rules, []byte("]("+f.Source+")")) {
-			t.Errorf("undocumented finding %s %s", f.Rule, f.Source)
-		}
+		checkSource(f.Rule, f.Source)
 		s := r.Scopes[f.Scope]
 		if s.Category != "websocket" || f.Scenario != f.Case {
 			continue
@@ -360,6 +368,17 @@ func TestPublishedRules(t *testing.T) {
 		id := strings.TrimPrefix(fields[0], "| ")
 		if seen[id] || !strings.Contains(fields[1], "](https://") || fields[2] == "" || fields[3] == "" {
 			t.Error("duplicate or incomplete rule", id)
+		}
+		if strings.HasPrefix(id, "R") {
+			parts := strings.Split(id, "-")
+			anchor := "section-"
+			if strings.HasPrefix(parts[1], "B.") {
+				anchor = "appendix-"
+			}
+			want := "](https://www.rfc-editor.org/rfc/rfc" + parts[0][1:] + ".html#" + anchor + parts[1] + ")"
+			if !strings.HasSuffix(strings.Split(fields[1], ", ")[0], want) {
+				t.Errorf("%s must cite its own section, got %s", id, fields[1])
+			}
 		}
 		seen[id] = true
 	}
@@ -452,5 +471,100 @@ func TestWaitForOrigin(t *testing.T) {
 	var out, diag bytes.Buffer
 	if code := run(t.Context(), []string{"verify", "--target", input, "--wait", "2s"}, &out, &diag); code != 0 || !strings.Contains(out.String(), `"gate": "ready"`) {
 		t.Fatal(code, diag.String())
+	}
+}
+
+func TestMarkdownLinksCoverageGaps(t *testing.T) {
+	// The starter has no CA here. Even blocked work has a known RFC section.
+	for _, verbose := range []bool{false, true} {
+		var out, diag bytes.Buffer
+		args := []string{"verify", "--target", "../../testdata/http2-only.json", "--format", "markdown", "--fail-on", "none"}
+		if verbose {
+			args = append(args, "--verbose")
+		}
+		if code := run(t.Context(), args, &out, &diag); code != 0 {
+			t.Fatal(code, diag.String())
+		}
+		if !strings.Contains(out.String(), "| [HTTP/2](https://www.rfc-editor.org/rfc/rfc9113.html) |") {
+			t.Errorf("summary lacks the HTTP/2 specification (verbose=%t)", verbose)
+		}
+		if !strings.Contains(out.String(), "[R9113-6.7-02.01](https://www.rfc-editor.org/rfc/rfc9113.html#section-6.7)") {
+			t.Errorf("missing link to the HTTP/2 PING requirement (verbose=%t)", verbose)
+		}
+		if strings.Contains(out.String(), "\n- R9") {
+			t.Errorf("unlinked RFC rule (verbose=%t)", verbose)
+		}
+	}
+}
+
+func TestRuleSourcesInAllReports(t *testing.T) {
+	// The absent CA blocks HTTP/3 before any connection.
+	checkGapSources(t, "../../testdata/http3-only.json", "R9114-6.2.1-01.02", "https://www.rfc-editor.org/rfc/rfc9114.html#section-6.2.1", "")
+}
+
+func TestRelatedRuleSources(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, "0123456789")
+	}))
+	defer server.Close()
+	data, err := os.ReadFile("../../testdata/http1-only.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := filepath.Join(t.TempDir(), "target.json")
+	data = bytes.ReplaceAll(data, []byte("origin:8080"), []byte(server.Listener.Addr().String()))
+	if err := os.WriteFile(input, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// A full response makes the single-part 206 rule inapplicable.
+	checkGapSources(t, input, "R9110-15.3.7.1-01.01", "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.3.7.1", "https://www.rfc-editor.org/rfc/rfc9110.html#section-14.2")
+}
+
+func checkGapSources(t *testing.T, input, id, source, related string) {
+	t.Helper()
+	for _, format := range []string{"json", "csv", "markdown", "text"} {
+		t.Run(format, func(t *testing.T) {
+			var out, diag bytes.Buffer
+			if run(t.Context(), []string{"verify", "--target", input, "--format", format, "--fail-on", "none", "--verbose"}, &out, &diag) != 0 {
+				t.Fatal(diag.String())
+			}
+			switch format {
+			case "json":
+				var report verify.Report
+				if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+					t.Fatal(err)
+				}
+				for _, g := range report.Gaps {
+					if g.Rule == id && g.Source == source && (related == "" || slices.Contains(g.RelatedSources, related)) {
+						return
+					}
+				}
+			case "csv":
+				rows, err := csv.NewReader(&out).ReadAll()
+				if err != nil {
+					t.Fatal(err)
+				}
+				ruleCol, sourceCol, relatedCol := slices.Index(rows[0], "rule"), slices.Index(rows[0], "source"), slices.Index(rows[0], "relatedSources")
+				if ruleCol < 0 || sourceCol < 0 || relatedCol < 0 {
+					t.Fatal("missing rule or source column")
+				}
+				for _, row := range rows[1:] {
+					if row[ruleCol] == id && row[sourceCol] == source && row[relatedCol] == related {
+						return
+					}
+				}
+			default:
+				label := id
+				if format == "markdown" {
+					label = "- [" + id + "](" + source + ")"
+				}
+				for _, entry := range strings.Split(out.String(), "\n\n") {
+					if strings.HasPrefix(entry, label) && strings.Contains(entry, source) && strings.Contains(entry, related) {
+						return
+					}
+				}
+			}
+			t.Errorf("wrong or missing sources for %s", id)
+		})
 	}
 }

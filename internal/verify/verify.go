@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/SuppieRK/rfc-tests"
@@ -44,7 +45,6 @@ type Finding struct {
 	Scope    int      `json:"scope"`
 	Standard string   `json:"standard"`
 	Rule     string   `json:"rule"`
-	Source   string   `json:"source"`
 	Scenario string   `json:"scenario"`
 	Expected string   `json:"expected"`
 	Observed string   `json:"observed"`
@@ -55,10 +55,12 @@ type Finding struct {
 	Reason   string   `json:"reason"`
 }
 type Gap struct {
-	Scope  int    `json:"scope"`
-	Rule   string `json:"rule"`
-	State  string `json:"state"`
-	Reason string `json:"reason"`
+	RelatedSources []string `json:"relatedSources,omitempty"`
+	Source         string   `json:"source"`
+	Scope          int      `json:"scope"`
+	Rule           string   `json:"rule"`
+	State          string   `json:"state"`
+	Reason         string   `json:"reason"`
 }
 
 // Exit policy never changes a verdict or the completeness of the evidence.
@@ -88,7 +90,7 @@ const noBody = "R9110-9.3.2-01.01"
 const headLength = "R9110-8.6-03.02"
 
 func Run(ctx context.Context, t contracts.Target, jobs []contracts.Job, opt Options) Report {
-	r := Report{Revision: "report-2", FailOn: cmp.Or(opt.FailOn, "none"), Container: t.Container, TargetRevision: t.TargetRevision,
+	r := Report{Revision: "report-3", FailOn: cmp.Or(opt.FailOn, "none"), Container: t.Container, TargetRevision: t.TargetRevision,
 		InventoryRevision: inventoryRevision, Selection: "empty", Scopes: []Scope{}, Findings: []Finding{}, Gaps: []Gap{},
 		Violations: map[string]int{"RFC": 0, "WHATWG-HTML": 0}}
 	if len(jobs) == 0 {
@@ -168,7 +170,12 @@ func Run(ctx context.Context, t contracts.Target, jobs []contracts.Job, opt Opti
 	return r
 }
 func (r *Report) gap(i int, rule, state, reason string) {
-	r.Gaps = append(r.Gaps, Gap{i, rule, state, reason})
+	details := rfctests.LookupRule(rule)
+	// A client failure describes the tool, never a protocol requirement.
+	if rule == "Autobahn" || strings.HasPrefix(rule, "Autobahn ") {
+		details.Source = "https://github.com/crossbario/autobahn-testsuite"
+	}
+	r.Gaps = append(r.Gaps, Gap{Scope: i, Rule: rule, State: state, Reason: reason, Source: details.Source, RelatedSources: details.RelatedSources})
 	if state == "blocked" || state == "pending" {
 		r.Complete = false
 	}

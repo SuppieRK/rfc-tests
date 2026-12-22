@@ -216,11 +216,6 @@ func (a audit) recommend(id, want, seen string, ok bool) {
 	a.decide(id, want, seen, ok, "warning")
 }
 func (a audit) decide(id, want, seen string, ok bool, severity string) {
-	section, _, _ := strings.Cut(id[6:], "-")
-	anchor := "section-"
-	if strings.HasPrefix(section, "B.") {
-		anchor = "appendix-"
-	}
 	outcome := "pass"
 	reason := "Observed the expected behavior."
 	if !ok {
@@ -228,7 +223,7 @@ func (a audit) decide(id, want, seen string, ok bool, severity string) {
 		reason = "Observed a different outcome."
 	}
 	a.r.Findings = append(a.r.Findings, Finding{
-		Scope: a.i, Standard: "RFC", Rule: id, Source: "https://www.rfc-editor.org/rfc/rfc" + id[1:5] + ".html#" + anchor + section,
+		Scope: a.i, Standard: "RFC", Rule: id,
 		Scenario: a.scenario, Expected: want, Observed: seen, Evidence: []string{a.evidence}, Producer: "rfc-tests/" + inventoryRevision, Case: a.scenario, Outcome: outcome, Reason: reason})
 }
 func (a audit) block(id, why string) { a.r.gap(a.i, id, "blocked", a.scenario+" - "+why) }
