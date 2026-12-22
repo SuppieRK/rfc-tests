@@ -83,6 +83,29 @@ func TestInvalidLength(t *testing.T) {
 	expectRule(t, r, "R9112-6.3-07.04", "invalid-length", "pass")
 }
 
+// RFC 9112 sections 6.3 and 7.1. A complete chunked response ends
+// with an empty line after any trailer fields.
+func TestChunkedTrailers(t *testing.T) {
+	const response = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\na\r\n0123456789\r\n0\r\n"
+	for _, tc := range []struct{ trailers, want string }{
+		{"\r\n", "pass"},
+		{"X-Note: done\r\n\r\n", "pass"},
+		{"X-Note: done\r\n", "fail"},
+		{"Bad Name: done\r\n\r\n", "fail"},
+	} {
+		r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+			if q.Method == "OPTIONS" {
+				raw(t, w, response+tc.trailers)
+				return
+			}
+			serveIdentity(w, q)
+		})
+		expectRule(t, r, "R9112-7.1-01.01", "options", "pass")
+		expectRule(t, r, "R9112-7.1-02.01", "options", tc.want)
+		expectRule(t, r, "R9112-6.3-04.01", "options", tc.want)
+	}
+}
+
 func TestChunkedOutput(t *testing.T) {
 	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
 		if q.Method == "GET" && q.Host != "" {
@@ -1263,5 +1286,52 @@ func TestIndeterminateDispatch(t *testing.T) {
 	}
 	if r.ExitCode() != 0 {
 		t.Errorf("exit %d", r.ExitCode())
+	}
+}
+
+// RFC 9112 sections 10.1 and 10.2. Incomplete enclosed messages do not
+// establish the number of messages in a representation.
+func TestEnclosedBoundaries(t *testing.T) {
+	for _, tc := range []struct{ media, body, id string }{
+		{"message/http", "HTTP/1.1 200 OK\r\n", "R9112-10.1-01.01"},
+		{"application/http", "GET / HTTP/1.1\r\n", "R9112-10.2-01.01"},
+	} {
+		r := mediaFixture(t, tc.media, "binary", tc.body)
+		expectCoverageGap(t, r, tc.id, "blocked")
+	}
+}
+
+// RFC 9112 Appendix B.1 distinguishes duplicate declarations from a
+// single MIME version that the validator cannot interpret.
+func TestMIMEVersionEvidence(t *testing.T) {
+	for _, versions := range [][]string{{"1.0", "1.0"}, {"2.0"}} {
+		r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+			w.Header().Set("Content-Type", "text/plain")
+			for _, version := range versions {
+				w.Header().Add("MIME-Version", version)
+			}
+			serveIdentity(w, q)
+		})
+		if len(versions) > 1 {
+			expectRule(t, r, "R9112-B.1-01.02", "get", "fail")
+		} else {
+			expectCoverageGap(t, r, "R9112-B.1-01.02", "blocked")
+		}
+	}
+}
+
+// RFC 9110 section 7.6.1. Connection options are scoped to one hop.
+func TestConnectionOptions(t *testing.T) {
+	for _, tc := range []struct{ options, nomination, metadata string }{
+		{"keep-alive, close", "pass", "pass"},
+		{"etag, close", "fail", "fail"},
+	} {
+		r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+			w.Header().Set("Keep-Alive", "timeout=5")
+			w.Header().Set("Connection", tc.options)
+			serveIdentity(w, q)
+		})
+		expectRule(t, r, "R9110-7.6.1-01.01", "get", tc.nomination)
+		expectRule(t, r, "R9110-7.6.1-02.01", "get", tc.metadata)
 	}
 }

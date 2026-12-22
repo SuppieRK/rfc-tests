@@ -17,15 +17,15 @@ import (
 )
 
 const (
-	fixedRequest       = "fixed-request"
-	plainChunked       = "chunked-plain"
-	equalLengthRule    = "R9112-6.3-07.02"
-	methodFramingRule  = "R9112-6-01.01"
-	codingAliasRule    = "R9112-7.2-01.02"
-	transferCodingRule = "R9112-7.2-01.01"
-	leadingFieldRule   = "R9112-2.2-07.01"
-	continueStatusRule = "R9110-10.1.1-04.01"
-	continueFinalRule  = "R9110-10.1.1-06.01"
+	fixedRequest             = "fixed-request"
+	plainChunked             = "chunked-plain"
+	equalLengthRule          = "R9112-6.3-07.02"
+	methodFramingRule        = "R9112-6-01.01"
+	compressionParameterRule = "R9112-7.2-01.02"
+	transferCodingRule       = "R9112-7.2-01.01"
+	leadingFieldRule         = "R9112-2.2-07.01"
+	continueStatusRule       = "R9110-10.1.1-04.01"
+	continueFinalRule        = "R9110-10.1.1-06.01"
 )
 
 // RFC 9112 sections 6.3, 7 and 7.1.1. Hold the decoded message constant.
@@ -165,10 +165,10 @@ func (r *Report) checkCompression(ctx context.Context, o Options, i int, j contr
 		a.check(transferCodingRule, "Remove the transfer coding", "Exact decoded content", true)
 		y := send(coding + ";example=1")
 		if y.err != nil {
-			a.block(codingAliasRule, y.err.Error())
+			a.block(compressionParameterRule, y.err.Error())
 			continue
 		}
-		a.codingParameter(codingAliasRule, y)
+		a.codingParameter(compressionParameterRule, y)
 	}
 }
 
@@ -339,7 +339,7 @@ func (r *Report) checkTransferEcho(ctx context.Context, o Options, i int, j cont
 
 func (r *Report) blockTransferChecks(i int, j contracts.Job) {
 	// The unfinished upload and transfer coding checks require a plain chunked echo.
-	for _, id := range []string{"R9112-8-01.01", "R9112-6.1-08.01", "R9112-7.1-04.01", transferCodingRule, codingAliasRule} {
+	for _, id := range []string{"R9112-8-01.01", "R9112-6.1-08.01", "R9112-7.1-04.01", transferCodingRule, compressionParameterRule} {
 		if selectedRule(j, id) {
 			r.gap(i, id, "blocked", "Plain chunked echo control did not succeed")
 		}

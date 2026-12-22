@@ -1,0 +1,83 @@
+package main
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gobwas/ws"
+	"github.com/gobwas/ws/wsutil"
+)
+
+func TestOriginRoutes(t *testing.T) {
+	handler := routes()
+	for _, tc := range []struct {
+		method, path, body string
+		status             int
+		want               string
+	}{
+		{"POST", "/echo", "hello", 200, "hello"},
+		{"OPTIONS", "/echo", "test", 200, "test"},
+		{"POST", "/echo", strings.Repeat("x", 4097), 400, ""},
+		{"POST", "/message", "HTTP/1.1 204 No Content\r\nX-Example: inside\r\n\r\n", 200, "inside"},
+		{"POST", "/message", "incomplete", 400, ""},
+		{"GET", "/self?q=1", "", 200, "http://app.example.test:8080/self?q=1"},
+		{"GET", "/field", "", 200, "outside"},
+		{"GET", "/busy", "", 503, ""},
+		{"GET", "/events", "", 200, "data: hello\n\n"},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			r := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			r.Host = "app.example.test:8080"
+			r.Header.Set("X-Example", "outside")
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			if w.Code != tc.status || w.Body.String() != tc.want {
+				t.Fatalf("got %d %q, want %d %q", w.Code, w.Body, tc.status, tc.want)
+			}
+		})
+	}
+}
+
+func TestOriginWebSocket(t *testing.T) {
+	s := httptest.NewServer(routes())
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	c, _, _, err := ws.Dial(ctx, "ws"+strings.TrimPrefix(s.URL, "http")+"/websocket")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeFixture(c)
+	deadline, _ := ctx.Deadline()
+	if err := c.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	if err := wsutil.WriteClientText(c, []byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	msg, op, err := wsutil.ReadServerData(c)
+	if err != nil || op != ws.OpText || string(msg) != "hello" {
+		t.Fatalf("echo %q, opcode %v, error %v", msg, op, err)
+	}
+	if err := wsutil.WriteClientMessage(c, ws.OpClose, nil); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := ws.ReadHeader(c)
+	if err != nil || reply.OpCode != ws.OpClose {
+		t.Fatalf("close frame %v, error %v", reply, err)
+	}
+}
+
+func TestOriginWebSocketRequiresConnect(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/websocket", nil)
+	r.ProtoMajor = 2
+	w := httptest.NewRecorder()
+	routes().ServeHTTP(w, r)
+	if w.Code != 400 {
+		t.Fatalf("GET on HTTP/2 returned %d", w.Code)
+	}
+}

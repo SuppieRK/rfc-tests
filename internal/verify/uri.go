@@ -9,9 +9,7 @@ import (
 	"github.com/SuppieRK/rfc-tests/contracts"
 )
 
-const (
-	targetPathRule = "R9112-3.3-05.01"
-)
+const emptyAuthorityRule = "R9112-3.3-05.01"
 
 // This optional public representation is one absolute self link.
 // Readiness checks only its shape. Never follow the returned link.
@@ -51,11 +49,11 @@ func (r *Report) checkURI(ctx context.Context, o Options, i int, j contracts.Job
 	blank.Binding.Authority = ""
 	y := o.observe(ctx, j, requestLine(blank, "GET", path, ""), false)
 	if y.code >= 400 && y.code < 500 {
-		empty.check(targetPathRule, "Reject or select a consistent default", strconv.Itoa(y.code), true)
+		empty.check(emptyAuthorityRule, "Reject or select a consistent default", strconv.Itoa(y.code), true)
 	} else if u, ok := y.selfLink(); ok && u.Scheme == scheme && strings.EqualFold(u.Host, host) && u.RequestURI() == path {
-		empty.check(targetPathRule, "Reject or select a consistent default", "Known binding self link", true)
+		empty.check(emptyAuthorityRule, "Reject or select a consistent default", "Known binding self link", true)
 	} else {
-		empty.block(targetPathRule, "No independently identifiable default")
+		empty.block(emptyAuthorityRule, "No independently identifiable default")
 	}
 }
 

@@ -23,6 +23,13 @@ func main() {
 		}
 		return
 	}
+	mux := routes()
+	startTLS(mux)
+	srv := http.Server{Addr: ":8080", Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	log.Fatal(srv.ListenAndServe())
+}
+
+func routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /static/file", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", `"demo-1"`)
@@ -72,9 +79,7 @@ func main() {
 		writeText(w, "data: hello\n\n")
 	})
 	mux.HandleFunc("/websocket", websocket)
-	startTLS(mux)
-	srv := http.Server{Addr: ":8080", Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-	log.Fatal(srv.ListenAndServe())
+	return mux
 }
 
 func writeText(w http.ResponseWriter, text string) {

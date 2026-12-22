@@ -254,6 +254,7 @@ func (r *Report) checkTransferPreferences(ctx context.Context, o Options, i int,
 func (r *Report) checkTargets(ctx context.Context, o Options, i int, j contracts.Job, absolute string) {
 	path := j.Fixture.Path
 	r.checkTargetEscape(ctx, o, i, j, absolute)
+	// RFC 9112 section 3.2.2. Same authority as the ordinary GET.
 	abs := o.observe(ctx, j, requestLine(j, "GET", absolute, ""), false)
 	direct := audit{r, i, "absolute-form", "Absolute target with the same authority as the control"}
 	if !abs.echoesIdentity(j) {
@@ -479,7 +480,6 @@ func (r *Report) checkTargetEscape(ctx context.Context, o Options, i int, j cont
 			r.gap(i, "R9112-3.2-03.01", "unobservable", fmt.Sprintf("Status %d does not reveal which path was processed", reply.code))
 		}
 	}
-	// RFC 9112 section 3.2.2. Same authority as the ordinary GET.
 }
 
 func (r *Report) checkTargetLimit(ctx context.Context, o Options, i int, j contracts.Job) {
