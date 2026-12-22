@@ -27,19 +27,11 @@ func summarize(r verify.Report) []totals {
 			outcomes[key{gap.Scope, gap.Rule}] = "unchecked"
 		}
 	}
+	priority := map[string]int{"pass": 1, "warning": 2, "fail": 3}
 	for _, f := range r.Findings {
 		k := key{f.Scope, f.Rule}
-		switch f.Outcome {
-		case "fail":
-			outcomes[k] = "fail"
-		case "warning":
-			if outcomes[k] != "fail" {
-				outcomes[k] = "warning"
-			}
-		case "pass":
-			if outcomes[k] != "warning" && outcomes[k] != "fail" {
-				outcomes[k] = "pass"
-			}
+		if priority[f.Outcome] > priority[outcomes[k]] {
+			outcomes[k] = f.Outcome
 		}
 	}
 	var rows []totals
@@ -107,130 +99,161 @@ func readableGroups(rows []row) [][]row {
 	return groups
 }
 
+type reportWriter struct {
+	b           strings.Builder
+	md, verbose bool
+}
+
 func readable(r verify.Report, md, verbose bool) []byte {
-	var b strings.Builder
-	clean := func(v string) string {
-		v = strings.Map(func(r rune) rune {
-			if unicode.IsControl(r) {
-				return ' '
-			}
-			return r
-		}, v)
-		if md {
-			v = html.EscapeString(v)
-			v = strings.NewReplacer("\\", "&#92;", "|", "&#124;", "[", "&#91;", "]", "&#93;", "`", "&#96;", "*", "&#42;", "_", "&#95;").Replace(v)
-		}
-		return v
+	w := reportWriter{md: md, verbose: verbose}
+	if w.md {
+		w.b.WriteString("# ")
 	}
-	heading := func(title string) {
-		b.WriteString("\n")
-		if md {
-			b.WriteString("## ")
-		}
-		b.WriteString(title + "\n\n")
-	}
-	if md {
-		b.WriteString("# ")
-	}
-	fmt.Fprintf(&b, "HTTP conformance · %s · %s\n\n", clean(r.Container), clean(r.TargetRevision))
+	fmt.Fprintf(&w.b, "HTTP conformance · %s · %s\n\n", w.clean(r.Container), w.clean(r.TargetRevision))
 	if r.Selection == "empty" {
-		b.WriteString("No work selected.\n")
-		return []byte(b.String())
+		w.b.WriteString("No work selected.\n")
+		return []byte(w.b.String())
 	}
-	if md {
-		b.WriteString("| Protocol | Passed | Violations | Warnings | Not checked |\n|---|---:|---:|---:|---:|\n")
-	} else {
-		fmt.Fprintf(&b, "%-23s %7s %11s %9s %12s\n", "Protocol", "Passed", "Violations", "Warnings", "Not checked")
-	}
-	for _, t := range summarize(r) {
-		if md {
-			fmt.Fprintf(&b, "| [%s](%s) | %d | %d | %d | %d |\n", t.protocol, t.source, t.passed, t.violations, t.warnings, t.unchecked)
-		} else {
-			fmt.Fprintf(&b, "%-23s %7d %11d %9d %12d\n", t.protocol, t.passed, t.violations, t.warnings, t.unchecked)
+	w.summary(r)
+	groups := map[string][][]row{}
+	for _, group := range readableGroups(rowsOf(r)) {
+		a := group[0]
+		if section := w.section(a, r.Scopes[a.scope]); section != "" {
+			groups[section] = append(groups[section], group)
 		}
 	}
-	fmt.Fprintf(&b, "\nPlan complete %t · Inventory complete %t · Fail on %s · Exit %d\n", r.Complete, r.InventoryComplete, r.FailOn, r.Code)
-	groups := readableGroups(rowsOf(r))
 	for _, section := range []struct{ outcome, title string }{
 		{"fail", "Violations"}, {"warning", "Warnings"}, {"blocked", "Blocked work"}, {"unimplemented", "Unimplemented checks"},
 		{"other", "Other gaps"}, {"ready", "Readiness"}, {"info", "Information"}, {"pass", "Passed checks"},
 	} {
-		shown := false
-		for _, group := range groups {
-			a := group[0]
-			s := r.Scopes[a.scope]
-			match := a.outcome == section.outcome
-			if section.outcome == "other" {
-				match = a.kind == "gap" && a.outcome != "blocked" && a.outcome != "unimplemented"
-			}
-			if !match {
-				continue
-			}
-			if !verbose {
-				if section.outcome == "other" || a.outcome == "pass" || a.outcome == "info" || a.outcome == "ready" {
-					continue
-				}
-				if s.Gate == "blocked" && a.kind == "gap" && a.outcome == "blocked" {
-					continue
-				}
-			}
-			if !shown {
-				heading(section.title)
-				shown = true
-			}
-			label := clean(a.id)
-			if label == "" {
-				label = a.kind
-			}
-			if md && a.source != "" {
-				label = "[" + label + "](" + a.source + ")"
-			}
-			if a.level != "" {
-				label += " · " + clean(a.level)
-			}
-			if md {
-				b.WriteString("- ")
-			}
-			fmt.Fprintf(&b, "%s · %s %s %s", label, clean(s.Endpoint), s.Protocol, clean(s.Path))
-			if verbose {
-				observed := "unknown"
-				if s.Observed != nil {
-					observed = clean(*s.Observed)
-				}
-				fmt.Fprintf(&b, " · %s/%s · observed %s", clean(s.Category), clean(s.Mode), observed)
-			}
-			if a.kind == "finding" {
-				b.WriteString("\n  ")
-				if a.condition != "" {
-					fmt.Fprintf(&b, "%s — ", clean(a.condition))
-				}
-				fmt.Fprintln(&b, clean(a.requirement))
-				for _, item := range group {
-					fmt.Fprintf(&b, "  - %s · Expected %s. Observed %s.\n", clean(item.scenario), clean(item.expected), clean(item.observed))
-					if verbose && item.evidence != "" {
-						fmt.Fprintf(&b, "    Evidence %s\n", clean(item.evidence))
-					}
-				}
-			} else {
-				fmt.Fprintf(&b, " · %s · %s\n", a.outcome, clean(a.reason))
-			}
-			if !md && a.source != "" {
-				fmt.Fprintf(&b, "  %s\n", a.source)
-			}
-			for _, link := range a.related {
-				if md {
-					link = "<" + link + ">"
-				}
-				fmt.Fprintf(&b, "  See also %s\n", link)
-			}
-			if verbose && a.kind != "finding" && a.evidence != "" {
-				fmt.Fprintf(&b, "  Evidence %s\n", clean(a.evidence))
-			}
-			b.WriteString("\n")
+		if len(groups[section.outcome]) == 0 {
+			continue
+		}
+		w.heading(section.title)
+		for _, group := range groups[section.outcome] {
+			w.group(r.Scopes[group[0].scope], group)
 		}
 	}
 	if !verbose {
-		b.WriteString("Use --verbose for all observations and gaps.\n")
+		w.b.WriteString("Use --verbose for all observations and gaps.\n")
 	}
-	return []byte(b.String())
+	return []byte(w.b.String())
+}
+
+func (w *reportWriter) clean(v string) string {
+	v = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, v)
+	if w.md {
+		v = html.EscapeString(v)
+		v = strings.NewReplacer("\\", "&#92;", "|", "&#124;", "[", "&#91;", "]", "&#93;", "`", "&#96;", "*", "&#42;", "_", "&#95;").Replace(v)
+	}
+	return v
+}
+
+func (w *reportWriter) heading(title string) {
+	w.b.WriteString("\n")
+	if w.md {
+		w.b.WriteString("## ")
+	}
+	w.b.WriteString(title + "\n\n")
+}
+
+func (w *reportWriter) summary(r verify.Report) {
+	if w.md {
+		w.b.WriteString("| Protocol | Passed | Violations | Warnings | Not checked |\n|---|---:|---:|---:|---:|\n")
+	} else {
+		fmt.Fprintf(&w.b, "%-23s %7s %11s %9s %12s\n", "Protocol", "Passed", "Violations", "Warnings", "Not checked")
+	}
+	for _, t := range summarize(r) {
+		if w.md {
+			fmt.Fprintf(&w.b, "| [%s](%s) | %d | %d | %d | %d |\n", t.protocol, t.source, t.passed, t.violations, t.warnings, t.unchecked)
+		} else {
+			fmt.Fprintf(&w.b, "%-23s %7d %11d %9d %12d\n", t.protocol, t.passed, t.violations, t.warnings, t.unchecked)
+		}
+	}
+	fmt.Fprintf(&w.b, "\nPlan complete %t · Inventory complete %t · Fail on %s · Exit %d\n", r.Complete, r.InventoryComplete, r.FailOn, r.Code)
+}
+
+func (w *reportWriter) section(a row, s verify.Scope) string {
+	outcome := a.outcome
+	if a.kind == "gap" && outcome != "blocked" && outcome != "unimplemented" {
+		outcome = "other"
+	}
+	if !w.verbose {
+		switch outcome {
+		case "other", "pass", "info", "ready":
+			return ""
+		case "blocked":
+			if s.Gate == "blocked" && a.kind == "gap" {
+				return ""
+			}
+		}
+	}
+	return outcome
+}
+
+func (w *reportWriter) label(a row, s verify.Scope) {
+	label := w.clean(a.id)
+	if label == "" {
+		label = a.kind
+	}
+	if w.md && a.source != "" {
+		label = "[" + label + "](" + a.source + ")"
+	}
+	if a.level != "" {
+		label += " · " + w.clean(a.level)
+	}
+	if w.md {
+		w.b.WriteString("- ")
+	}
+	fmt.Fprintf(&w.b, "%s · %s %s %s", label, w.clean(s.Endpoint), s.Protocol, w.clean(s.Path))
+	if w.verbose {
+		observed := "unknown"
+		if s.Observed != nil {
+			observed = w.clean(*s.Observed)
+		}
+		fmt.Fprintf(&w.b, " · %s/%s · observed %s", w.clean(s.Category), w.clean(s.Mode), observed)
+	}
+}
+
+func (w *reportWriter) group(s verify.Scope, group []row) {
+	a := group[0]
+	w.label(a, s)
+	if a.kind == "finding" {
+		w.findings(group)
+	} else {
+		fmt.Fprintf(&w.b, " · %s · %s\n", a.outcome, w.clean(a.reason))
+	}
+	if !w.md && a.source != "" {
+		fmt.Fprintf(&w.b, "  %s\n", a.source)
+	}
+	for _, link := range a.related {
+		if w.md {
+			link = "<" + link + ">"
+		}
+		fmt.Fprintf(&w.b, "  See also %s\n", link)
+	}
+	if w.verbose && a.kind != "finding" && a.evidence != "" {
+		fmt.Fprintf(&w.b, "  Evidence %s\n", w.clean(a.evidence))
+	}
+	w.b.WriteString("\n")
+}
+
+func (w *reportWriter) findings(group []row) {
+	a := group[0]
+	w.b.WriteString("\n  ")
+	if a.condition != "" {
+		fmt.Fprintf(&w.b, "%s — ", w.clean(a.condition))
+	}
+	fmt.Fprintln(&w.b, w.clean(a.requirement))
+	for _, item := range group {
+		fmt.Fprintf(&w.b, "  - %s · Expected %s. Observed %s.\n", w.clean(item.scenario), w.clean(item.expected), w.clean(item.observed))
+		if w.verbose && item.evidence != "" {
+			fmt.Fprintf(&w.b, "    Evidence %s\n", w.clean(item.evidence))
+		}
+	}
 }

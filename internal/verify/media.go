@@ -3,11 +3,18 @@ package verify
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
 	"net/http"
 	"strings"
+)
+
+const (
+	messageHTTP     = "message/http"
+	applicationHTTP = "application/http"
+	mimeVersionRule = "R9112-B.1-01.02"
 )
 
 // RFC 9112 section 10 and Appendix B. Embedded messages are data.
@@ -22,7 +29,7 @@ func (a audit) media(x observation) {
 		encoding = "7bit"
 	}
 	allowed := encoding == "7bit" || encoding == "8bit" || encoding == "binary"
-	if media == "message/http" {
+	if media == messageHTTP {
 		a.check("R9112-10.1-01.02", "7bit, 8bit or binary", encoding, allowed)
 		if !allowed {
 			return
@@ -30,44 +37,19 @@ func (a audit) media(x observation) {
 	}
 	versions := x.fields.Values("MIME-Version")
 	mhtml := media == "multipart/related" && strings.EqualFold(params["type"], "text/html") && params["boundary"] != ""
-	if len(versions) == 0 && !mhtml && media != "message/http" && media != "application/http" {
+	embedded := media == messageHTTP || media == applicationHTTP
+	if len(versions) == 0 && !mhtml && !embedded {
 		return
 	}
 	body, err := x.content(len(x.raw))
 	if err != nil {
 		return
 	} // The fresh GET control must already have matched.
-	if len(versions) > 0 {
-		switch {
-		case len(versions) != 1:
-			a.check("R9112-B.1-01.02", "Single MIME version", fmt.Sprintf("%d fields", len(versions)), false)
-		case versions[0] != "1.0":
-			a.block("R9112-B.1-01.02", "Unrecognized MIME version or version comment")
-		case allowed:
-			a.check("R9112-B.1-01.02", "Single 1.0 declaration with conforming transfer line boundaries", fmt.Sprintf("%s, %d octets", encoding, len(body)), mimeLines(body, encoding))
-		}
-	}
-	if mhtml && (encoding == "7bit" || encoding == "8bit") {
-		a.check("R9112-B.6-01.01", "Apply MIME line boundaries within MHTML", fmt.Sprintf("%s HTML multipart, %d octets", encoding, len(body)), mimeLines(body, encoding))
-	}
-	if media != "message/http" && media != "application/http" {
+	a.mimeMetadata(versions, body, encoding, allowed, mhtml)
+	if !embedded {
 		return
 	}
-	count, mixed, err := enclosed(body)
-	if media == "application/http" {
-		if err != nil {
-			a.block("R9112-10.2-01.01", "Embedded HTTP boundary unavailable")
-			return
-		}
-		a.check("R9112-10.2-01.01", "One or more requests or responses, never mixed", fmt.Sprintf("%d messages, mixed %t", count, mixed), count > 0 && !mixed)
-		return
-	}
-	if err != nil {
-		a.block("R9112-10.1-01.01", "Embedded HTTP boundary unavailable")
-		return
-	}
-	valid := count == 1 && mimeLines(body, encoding)
-	a.check("R9112-10.1-01.01", "One enclosed message within applicable MIME limits", fmt.Sprintf("%d messages, encoding %s", count, encoding), valid)
+	a.embeddedHTTP(media, body, encoding)
 }
 
 // RFC 2045 sections 2.7-2.9. Binary data has no line limit.
@@ -101,7 +83,7 @@ func enclosed(data []byte) (int, bool, error) {
 	var firstResponse, mixed bool
 	for {
 		prefix, err := reader.Peek(5)
-		if len(prefix) == 0 && err == io.EOF {
+		if len(prefix) == 0 && errors.Is(err, io.EOF) {
 			return count, mixed, nil
 		}
 		if err != nil {
@@ -113,25 +95,62 @@ func enclosed(data []byte) (int, bool, error) {
 		} else if response != firstResponse {
 			mixed = true
 		}
-		var body io.ReadCloser
-		if response {
-			res, err := http.ReadResponse(reader, nil)
-			if err != nil {
-				return count, mixed, err
-			}
-			body = res.Body
-		} else {
-			req, err := http.ReadRequest(reader)
-			if err != nil {
-				return count, mixed, err
-			}
-			body = req.Body
-		}
-		_, err = io.Copy(io.Discard, body)
-		body.Close()
-		if err != nil {
+		if err := consumeMessage(reader, response); err != nil {
 			return count, mixed, err
 		}
 		count++
 	}
+}
+
+func (a audit) mimeMetadata(versions []string, body []byte, encoding string, allowed, mhtml bool) {
+	if len(versions) > 0 {
+		switch {
+		case len(versions) != 1:
+			a.check(mimeVersionRule, "Single MIME version", fmt.Sprintf("%d fields", len(versions)), false)
+		case versions[0] != "1.0":
+			a.block(mimeVersionRule, "Unrecognized MIME version or version comment")
+		case allowed:
+			a.check(mimeVersionRule, "Single 1.0 declaration with conforming transfer line boundaries", fmt.Sprintf("%s, %d octets", encoding, len(body)), mimeLines(body, encoding))
+		}
+	}
+	if mhtml && (encoding == "7bit" || encoding == "8bit") {
+		a.check("R9112-B.6-01.01", "Apply MIME line boundaries within MHTML", fmt.Sprintf("%s HTML multipart, %d octets", encoding, len(body)), mimeLines(body, encoding))
+	}
+}
+
+func (a audit) embeddedHTTP(media string, body []byte, encoding string) {
+	count, mixed, err := enclosed(body)
+	if media == applicationHTTP {
+		if err != nil {
+			a.block("R9112-10.2-01.01", "Embedded HTTP boundary unavailable")
+			return
+		}
+		a.check("R9112-10.2-01.01", "One or more requests or responses, never mixed", fmt.Sprintf("%d messages, mixed %t", count, mixed), count > 0 && !mixed)
+		return
+	}
+	if err != nil {
+		a.block("R9112-10.1-01.01", "Embedded HTTP boundary unavailable")
+		return
+	}
+	valid := count == 1 && mimeLines(body, encoding)
+	a.check("R9112-10.1-01.01", "One enclosed message within applicable MIME limits", fmt.Sprintf("%d messages, encoding %s", count, encoding), valid)
+}
+
+func consumeMessage(reader *bufio.Reader, response bool) error {
+	var body io.ReadCloser
+	if response {
+		res, err := http.ReadResponse(reader, nil)
+		if err != nil {
+			return err
+		}
+		body = res.Body
+	} else {
+		req, err := http.ReadRequest(reader)
+		if err != nil {
+			return err
+		}
+		body = req.Body
+	}
+	_, err := io.Copy(io.Discard, body)
+	return errors.Join(err, body.Close())
 }

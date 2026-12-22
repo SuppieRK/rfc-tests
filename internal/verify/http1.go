@@ -18,6 +18,13 @@ import (
 	"github.com/SuppieRK/rfc-tests/contracts"
 )
 
+const (
+	http11           = "HTTP/1.1"
+	contentLength    = "Content-Length"
+	transferEncoding = "Transfer-Encoding"
+	contentRange     = "Content-Range"
+)
+
 type Options struct {
 	FailOn  string
 	Wait    time.Duration
@@ -33,7 +40,7 @@ type tlsTransport struct{ net.Conn }
 
 func (c tlsTransport) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
-	if err == io.EOF {
+	if errors.Is(err, io.EOF) {
 		return n, errTCPOnly
 	}
 	return n, err
@@ -52,24 +59,24 @@ func (o Options) connect(ctx context.Context, b contracts.Binding) (net.Conn, er
 	if err != nil {
 		return nil, err
 	}
-	var transport net.Conn = tcp
-	if b.Protocol == "HTTP/1.1" {
+	var transport = tcp
+	if b.Protocol == http11 {
 		transport = tlsTransport{tcp}
 	}
 	c := tls.Client(transport, config)
 	if err = c.HandshakeContext(ctx); err != nil {
-		tcp.Close()
+		_ = tcp.Close()
 		return nil, err
 	}
 	if c.ConnectionState().NegotiatedProtocol != config.NextProtos[0] {
-		c.Close()
+		_ = c.Close()
 		return nil, fmt.Errorf("expected ALPN %s", config.NextProtos[0])
 	}
 	return c, nil
 }
 
 func (o Options) clientTLS(b contracts.Binding) (*tls.Config, error) {
-	proto := map[string]string{"HTTP/1.1": "http/1.1", "HTTP/2": "h2", "HTTP/3": "h3"}[b.Protocol]
+	proto := map[string]string{http11: "http/1.1", "HTTP/2": "h2", "HTTP/3": "h3"}[b.Protocol]
 	config := &tls.Config{ServerName: b.ServerName, NextProtos: []string{proto}}
 	if b.Trust != "system" {
 		if o.CADir == "" {
@@ -93,14 +100,14 @@ func (o Options) baseline(ctx context.Context, j contracts.Job) (observation, er
 	if x.err != nil {
 		return x, x.err
 	}
-	if x.version != "HTTP/1.1" {
+	if x.version != http11 {
 		return x, fmt.Errorf("expected HTTP/1.1, received %s", x.version)
 	}
 	if x.code != 200 {
 		return x, fmt.Errorf("baseline GET returned %d, expected 200", x.code)
 	}
 	if coding := x.fields.Get("Content-Encoding"); coding != "" && !strings.EqualFold(coding, "identity") {
-		return x, fmt.Errorf("expected identity representation")
+		return x, errors.New("expected identity representation")
 	}
 	if !x.echoesIdentity(j) {
 		return x, fmt.Errorf("GET differs from the %d-byte fixture", len(j.Fixture.IdentityHex)/2)
@@ -108,7 +115,10 @@ func (o Options) baseline(ctx context.Context, j contracts.Job) (observation, er
 	return x, nil
 }
 
-func comparable(get, head observation) bool { return comparableFields(get.fields, head.fields) }
+func comparableRepresentation(get, head observation) bool {
+	return comparableFields(get.fields, head.fields)
+}
+
 func comparableFields(get, head http.Header) bool {
 	if coding := head.Get("Content-Encoding"); coding != "" && !strings.EqualFold(coding, "identity") {
 		return false

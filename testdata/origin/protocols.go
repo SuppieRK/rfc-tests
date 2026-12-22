@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"io"
 	"log"
 	"math/big"
@@ -69,12 +70,16 @@ func websocket(w http.ResponseWriter, q *http.Request) {
 		if err != nil {
 			return
 		}
-		defer c.Close()
-		c.SetDeadline(time.Now().Add(10 * time.Second))
+		defer closeFixture(c)
+		if err := c.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			return
+		}
 		echoSocket(c)
 		if tcp, ok := c.(*net.TCPConn); ok {
-			tcp.CloseWrite()
-			io.Copy(io.Discard, tcp)
+			if err := tcp.CloseWrite(); err == nil {
+				// Wait for the peer to close or for the deadline.
+				_, _ = io.Copy(io.Discard, tcp)
+			}
 		}
 		return
 	}
@@ -90,8 +95,10 @@ func echoSocket(rw io.ReadWriter) {
 	for {
 		data, op, err := wsutil.ReadClientData(rw)
 		if err != nil {
-			if err == wsutil.ErrInvalidUTF8 {
-				ws.WriteFrame(rw, ws.NewCloseFrame(ws.NewCloseFrameBody(ws.StatusInvalidFramePayloadData, "")))
+			if errors.Is(err, wsutil.ErrInvalidUTF8) {
+				if err := ws.WriteFrame(rw, ws.NewCloseFrame(ws.NewCloseFrameBody(ws.StatusInvalidFramePayloadData, ""))); err != nil {
+					log.Printf("writing close frame: %v", err)
+				}
 			}
 			return
 		}

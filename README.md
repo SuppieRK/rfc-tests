@@ -1,5 +1,7 @@
 # rfc-tests
 
+[![SonarQube Quality Gate](https://sonarcloud.io/api/project_badges/measure?project=SuppieRK_rfc-tests&metric=alert_status)](https://sonarcloud.io/summary/overall?id=SuppieRK_rfc-tests&branch=main)
+
 Check one origin server container against selected HTTP standards. The validator treats the server as a black box. It checks readiness first, skips protocols you omit and reports violations without failing the run by default.
 
 [Run your image](#run-your-image) · [CI example](#github-actions-example) · [Custom targets](#custom-targets) · [Report formats](#report-formats) · [Exit codes](#selection-and-outcomes) · [Coverage](#coverage-and-evidence)
@@ -26,10 +28,10 @@ Both Compose files use `linux/amd64`. ARM hosts need [amd64 emulation](https://d
 
 | Image | Versioned tag |
 |---|---|
-| Validator | `ghcr.io/suppierk/rfc-tests:0.1.1` |
-| [Server base](#build-the-static-file-base-image) with `/static/file` | `ghcr.io/suppierk/rfc-tests:static-files-0.1.1` |
+| Validator | `ghcr.io/suppierk/rfc-tests:0.1.2` |
+| [Server base](#build-the-static-file-base-image) with `/static/file` | `ghcr.io/suppierk/rfc-tests:static-files-0.1.2` |
 
-[check.yaml](check.yaml) starts your server on a private network and checks HTTP/1.1. From the repository root, replace `my-server:1.0` with your image. To pin the release, run `export VALIDATOR_IMAGE=ghcr.io/suppierk/rfc-tests:0.1.1` first.
+[check.yaml](check.yaml) starts your server on a private network and checks HTTP/1.1. From the repository root, replace `my-server:1.0` with your image. To pin the release, run `export VALIDATOR_IMAGE=ghcr.io/suppierk/rfc-tests:0.1.2` first.
 
 ```sh
 export SERVER_IMAGE=my-server:1.0
@@ -55,7 +57,7 @@ If your image already serves the expected bytes, skip this step. The server base
 Copy the file into your document root. Replace `your-server:tag` and `/srv/www` as needed.
 
 ```dockerfile
-FROM ghcr.io/suppierk/rfc-tests:static-files-0.1.1 AS files
+FROM ghcr.io/suppierk/rfc-tests:static-files-0.1.2 AS files
 FROM your-server:tag
 COPY --from=files /static/file /srv/www/static/file
 ```
@@ -63,7 +65,7 @@ COPY --from=files /static/file /srv/www/static/file
 For a standalone Linux amd64 executable that runs on scratch, use the base directly.
 
 ```dockerfile
-FROM ghcr.io/suppierk/rfc-tests:static-files-0.1.1
+FROM ghcr.io/suppierk/rfc-tests:static-files-0.1.2
 COPY server /server
 USER 65532:65532
 ENTRYPOINT ["/server"]
@@ -124,7 +126,7 @@ After checkout, build your image as `my-server:ci`. Keep [check.yaml](check.yaml
 - name: Check HTTP/1.1 conformance
   env:
     SERVER_IMAGE: my-server:ci
-    VALIDATOR_IMAGE: ghcr.io/suppierk/rfc-tests:0.1.1
+    VALIDATOR_IMAGE: ghcr.io/suppierk/rfc-tests:0.1.2
     RFC_TESTS_FAIL_ON: incomplete
   run: |
     trap 'docker compose -f check.yaml down -v' EXIT
@@ -297,7 +299,9 @@ go build -o rfc-tests.exe ./cmd/rfc-tests
 <details>
 <summary>Continuous integration and releases</summary>
 
-The [Build workflow](.github/workflows/build.yml) runs Go vet, race tests, packaged checks with `--fail-on incomplete` and both TLS starters. SonarQube Cloud imports coverage via GitHub OIDC on pushes to `main` and pull requests.
+Run `bash scripts/validate.sh` with Go, Git and a C compiler. It checks formatting, modules, vet, [lint rules](.golangci.yml), race tests and 80% statement coverage per internal package.
+
+The [Build workflow](.github/workflows/build.yml) repeats these checks and tests the packaged validator and both TLS starters. SonarQube Cloud imports coverage on pushes to `main` and pull requests.
 
 The [compatibility matrix](testdata/servers/Dockerfile) checks readiness, protocol, HEAD behavior and report fields. CI fails if the observed failures differ from the [reviewed list](testdata/servers/violations.json). These results apply only to the pinned samples.
 
@@ -307,7 +311,7 @@ The [compatibility matrix](testdata/servers/Dockerfile) checks readiness, protoc
 | Node and Jetty | A wildcard If-None-Match GET returned 200 for an existing file. | [RFC 9110 section 13.1.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.2) requires 304. |
 | Apache and Node | Duplicate or invalid Host fields received 200 with absolute-form targets. Node also returned 200 for origin-form. | [RFC 9112 section 3.2](https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2) requires 400. [Section 3.2.2](https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2.2) selects the authority from the absolute URI. We interpret that routing rule as independent of Host validation. |
 
-To publish, tag the tested commit on `main` with a version such as `0.1.1`. Push the tag and run **Build** on `main` with `publish` enabled. CI verifies the file bytes, permissions and image platforms. After tests pass, it publishes the validator as `latest`, the full commit SHA and the version. The base uses `static-files`, `static-files-<SHA>` and `static-files-<version>`. Ordinary pushes and pull requests never publish images.
+To release, run **Build** on `main`, enable `publish` and enter an unused version such as `0.1.2`. CI requires passing tests, a passing Sonar quality gate and zero open issues for that commit. It publishes the tested images, creates the Git tag and generates a GitHub Release. Validator tags are `latest`, the full commit SHA and the version. The base uses `static-files`, `static-files-<SHA>` and `static-files-<version>`.
 
 </details>
 

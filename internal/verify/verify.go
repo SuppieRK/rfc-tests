@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SuppieRK/rfc-tests"
+	rfctests "github.com/SuppieRK/rfc-tests"
 	"github.com/SuppieRK/rfc-tests/contracts"
 )
 
@@ -124,22 +124,7 @@ func Run(ctx context.Context, t contracts.Target, jobs []contracts.Job, opt Opti
 			r.webSocket(ctx, opt, i, j)
 			continue
 		}
-		switch j.Fixture.Mode {
-		case "message":
-			r.checkMessage(ctx, opt, i, j)
-		case "busy":
-			r.checkBusy(ctx, opt, i, j)
-		case "alternate":
-			r.checkAlternate(ctx, opt, i, j)
-		case "uri":
-			r.checkURI(ctx, opt, i, j)
-		case "field":
-			r.checkFields(ctx, opt, i, j)
-		case "echo":
-			r.checkEcho(ctx, opt, i, j)
-		default:
-			r.checkRequests(ctx, opt, i, j)
-		}
+		r.checkHTTP1(ctx, opt, i, j)
 	}
 	for i := range r.Findings {
 		f := &r.Findings[i]
@@ -149,6 +134,7 @@ func Run(ctx context.Context, t contracts.Target, jobs []contracts.Job, opt Opti
 	r.Code = r.ExitCode()
 	return r
 }
+
 func (r *Report) gap(i int, rule, state, reason string) {
 	details := rfctests.LookupRule(rule)
 	// A client failure describes the tool, never a protocol requirement.
@@ -160,6 +146,7 @@ func (r *Report) gap(i int, rule, state, reason string) {
 		r.Complete = false
 	}
 }
+
 func (r *Report) blockHead(i int, reason string) {
 	for _, id := range []string{statusLine, noBody, headLength} {
 		r.gap(i, id, "blocked", reason)
@@ -188,11 +175,11 @@ func (r *Report) checkHead(ctx context.Context, opt Options, i int, j contracts.
 		a.check("R9110-9.1-06.01", "Demonstrate HEAD support", "HEAD 200 without content", true)
 	}
 	// RFC 9110 section 8.6, compare with the current public GET representation.
-	length := head.fields.Get("Content-Length")
+	length := head.fields.Get(contentLength)
 	switch {
-	case head.fields.Values("Content-Length") == nil:
+	case head.fields.Values(contentLength) == nil:
 		r.gap(i, headLength, "inapplicable", "HEAD omitted Content-Length")
-	case head.code != 200 || !comparable(get, head):
+	case head.code != 200 || !comparableRepresentation(get, head):
 		a.block(headLength, "No equivalent GET representation for this HEAD response")
 	default:
 		n, err := strconv.ParseUint(length, 10, 64)
@@ -206,4 +193,23 @@ func (r *Report) checkHead(ctx context.Context, opt Options, i int, j contracts.
 
 func requestLine(j contracts.Job, method, target, extra string) string {
 	return method + " " + target + " HTTP/1.1\r\nHost: " + j.Binding.Authority + "\r\nAccept-Encoding: identity\r\n" + extra + "Connection: close\r\n\r\n"
+}
+
+func (r *Report) checkHTTP1(ctx context.Context, opt Options, i int, j contracts.Job) {
+	switch j.Fixture.Mode {
+	case "message":
+		r.checkMessage(ctx, opt, i, j)
+	case "busy":
+		r.checkBusy(ctx, opt, i, j)
+	case "alternate":
+		r.checkAlternate(ctx, opt, i, j)
+	case "uri":
+		r.checkURI(ctx, opt, i, j)
+	case "field":
+		r.checkFields(ctx, opt, i, j)
+	case "echo":
+		r.checkEcho(ctx, opt, i, j)
+	default:
+		r.checkRequests(ctx, opt, i, j)
+	}
 }

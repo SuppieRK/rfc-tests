@@ -3,7 +3,7 @@ package verify
 import (
 	"strings"
 
-	"github.com/SuppieRK/rfc-tests"
+	rfctests "github.com/SuppieRK/rfc-tests"
 	"github.com/SuppieRK/rfc-tests/contracts"
 )
 
@@ -89,7 +89,7 @@ func selectedRule(j contracts.Job, id string) bool {
 	switch id {
 	case "SSE-07":
 		return j.Fixture.Sample == "capacity"
-	case "R9113-3.3-01.02":
+	case "R9113-3.3-01.02", "R9112-9.7-01.01", "R9112-9.8-02.01":
 		return j.Binding.Transport == "tls/tcp"
 	case "R8441-5-05.01", "R8441-5-05.02":
 		return j.Binding.Protocol == "HTTP/2"
@@ -99,8 +99,6 @@ func selectedRule(j contracts.Job, id string) bool {
 		return j.Fixture.HasClock != nil && *j.Fixture.HasClock
 	case "R9110-6.6.1-02.01":
 		return j.Fixture.HasClock != nil && !*j.Fixture.HasClock
-	case "R9112-9.7-01.01", "R9112-9.8-02.01":
-		return j.Binding.Transport == "tls/tcp"
 	case "R9112-9.6-05.02", "R9112-9.6-05.01", "R9112-6.3-09.01", "R9112-6.3-09.02", "R9112-8-01.01":
 		return j.Binding.Transport == "tcp"
 	case "R9112-3-03.01":
@@ -146,13 +144,51 @@ func (r *Report) framingGaps() {
 // and a failing one for the same rule still count as one violation.
 func (r *Report) summarize(jobs []contracts.Job) {
 	r.framingGaps()
-	type key struct {
-		scope int
-		rule  string
+	covered := r.countViolations()
+	for i, j := range jobs {
+		scope := r.Scopes[i]
+		r.protocolGaps(i, j.Category)
+		category := j.Category
+		if category == "http1" || category == "websocket" {
+			category = scope.Mode
+		}
+		state, reason := "not-exercised", "No observation exercised this rule in the selected scope"
+		if scope.Gate == "blocked" {
+			state, reason = "blocked", scope.Reason
+		}
+		for _, id := range plannedRules[category] {
+			if !selectedRule(j, id) || covered[scopeRule{i, id}] {
+				continue
+			}
+			r.gap(i, id, state, reason)
+		}
 	}
-	covered, failed := map[key]bool{}, map[key]bool{}
+}
+
+func (r *Report) protocolGaps(i int, category string) {
+	// Named gaps describe concrete omissions, not an exhaustive inventory.
+	switch category {
+	case "http2":
+		r.gap(i, "R9113-6.7-02.01", "unimplemented", "Experimental HTTP/2 coverage excludes server responses to client PING")
+	case "http3":
+		r.gap(i, "R9114-6.2.1-01.02", "unimplemented", "Experimental HTTP/3 coverage excludes control stream startup")
+		r.gap(i, "R9114-7.2.4-03.01", "unimplemented", "Duplicate HTTP/3 settings are not observed")
+	case "websocket":
+		r.gap(i, "R6455-5.1-01.01", "unimplemented", "Unmasked client frame handling is outside the selected cases")
+		r.gap(i, "R6455-5.2-02.02", "unimplemented", "Unnegotiated client reserved bits are outside the selected cases")
+		r.gap(i, "R6455-5.2-03.01", "unimplemented", "Unknown client opcodes are outside the selected cases")
+	}
+}
+
+type scopeRule struct {
+	scope int
+	rule  string
+}
+
+func (r *Report) countViolations() map[scopeRule]bool {
+	covered, failed := map[scopeRule]bool{}, map[scopeRule]bool{}
 	for _, f := range r.Findings {
-		k := key{f.Scope, f.Rule}
+		k := scopeRule{f.Scope, f.Rule}
 		covered[k] = true
 		if f.Outcome == "fail" && !failed[k] {
 			r.Violations[f.Standard]++
@@ -160,35 +196,7 @@ func (r *Report) summarize(jobs []contracts.Job) {
 		}
 	}
 	for _, g := range r.Gaps {
-		covered[key{g.Scope, g.Rule}] = true
+		covered[scopeRule{g.Scope, g.Rule}] = true
 	}
-	for i, j := range jobs {
-		scope := r.Scopes[i]
-		// Named gaps describe concrete omissions, not an exhaustive inventory.
-		switch j.Category {
-		case "http2":
-			r.gap(i, "R9113-6.7-02.01", "unimplemented", "Experimental HTTP/2 coverage excludes server responses to client PING")
-		case "http3":
-			r.gap(i, "R9114-6.2.1-01.02", "unimplemented", "Experimental HTTP/3 coverage excludes control stream startup")
-			r.gap(i, "R9114-7.2.4-03.01", "unimplemented", "Duplicate HTTP/3 settings are not observed")
-		case "websocket":
-			r.gap(i, "R6455-5.1-01.01", "unimplemented", "Unmasked client frame handling is outside the selected cases")
-			r.gap(i, "R6455-5.2-02.02", "unimplemented", "Unnegotiated client reserved bits are outside the selected cases")
-			r.gap(i, "R6455-5.2-03.01", "unimplemented", "Unknown client opcodes are outside the selected cases")
-		}
-		category := j.Category
-		if category == "http1" || category == "websocket" {
-			category = scope.Mode
-		}
-		for _, id := range plannedRules[category] {
-			if !selectedRule(j, id) || covered[key{i, id}] {
-				continue
-			}
-			if scope.Gate == "blocked" {
-				r.gap(i, id, "blocked", scope.Reason)
-			} else {
-				r.gap(i, id, "not-exercised", "No observation exercised this rule in the selected scope")
-			}
-		}
-	}
+	return covered
 }

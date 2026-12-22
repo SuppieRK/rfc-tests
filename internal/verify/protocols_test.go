@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -12,8 +13,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -62,24 +65,29 @@ func TestEventStream(t *testing.T) {
 					t.Error("wrong request")
 				}
 				w.Header().Set("Content-Type", tc.ctype)
-				io.WriteString(w, tc.body)
+				writeFixture(t, w, tc.body)
 			}))
 			defer s.Close()
 			r := evaluate(t, protocolTarget(t, s, "sse", "HTTP/1.1"), Options{})
 			if r.ExitCode() != tc.exit || r.Violations["RFC"] != 0 || r.Violations["WHATWG-HTML"] != tc.exit {
 				t.Fatal(r.ExitCode(), r.Scopes, r.Gaps)
 			}
-			for _, f := range r.Findings {
-				if f.Standard != "WHATWG-HTML" {
-					t.Fatal(f)
-				}
-				if f.Rule == tc.rule && ((tc.exit == 1) == (f.Outcome == "fail")) {
-					return
-				}
-			}
-			t.Fatalf("no %s result", tc.rule)
+			expectEventRule(t, r, tc.rule, tc.exit)
 		})
 	}
+}
+
+func expectEventRule(t *testing.T, r Report, rule string, exit int) {
+	t.Helper()
+	for _, f := range r.Findings {
+		if f.Standard != "WHATWG-HTML" {
+			t.Fatal(f)
+		}
+		if f.Rule == rule && ((exit == 1) == (f.Outcome == "fail")) {
+			return
+		}
+	}
+	t.Fatalf("no %s result", rule)
 }
 
 func TestStreamFixtures(t *testing.T) {
@@ -98,43 +106,11 @@ func TestStreamFixtures(t *testing.T) {
 	}
 	for _, v := range vectors.Cases {
 		t.Run(v.ID, func(t *testing.T) {
-			var chunks [][]byte
-			for _, h := range v.ReadsHex {
-				b, err := hex.DecodeString(h)
-				if err != nil {
-					t.Fatal(err)
-				}
-				chunks = append(chunks, b)
-			}
+			chunks := decodeChunks(t, v.ReadsHex)
 			raw := bytes.Join(chunks, nil)
 			check := func(parts [][]byte) {
-				s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
-					w.Header().Set("Content-Type", "text/event-stream")
-					if v.End != "clean" {
-						w.Header().Set("Content-Length", fmt.Sprint(len(raw)+1))
-					}
-					w.WriteHeader(200)
-					for _, b := range parts {
-						w.Write(b)
-						w.(http.Flusher).Flush()
-					}
-				}))
-				defer s.Close()
-				r := evaluate(t, protocolTarget(t, s, "sse", "HTTP/1.1"), Options{})
-				got := ""
-				if r.ExitCode() == 2 {
-					got = "inconclusive"
-				}
-				for _, f := range r.Findings {
-					if f.Outcome == "fail" {
-						got = f.Rule
-						break
-					}
-					if f.Rule == "SSE-06" && f.Outcome == "pass" {
-						got = "valid"
-					}
-				}
-				if got != v.Expected {
+				t.Helper()
+				if got := runStreamFixture(t, parts, len(raw), v.End); got != v.Expected {
 					t.Fatalf("got %s, want %s", got, v.Expected)
 				}
 			}
@@ -144,6 +120,57 @@ func TestStreamFixtures(t *testing.T) {
 			}
 		})
 	}
+}
+
+func decodeChunks(t *testing.T, reads []string) [][]byte {
+	t.Helper()
+	var chunks [][]byte
+	for _, h := range reads {
+		b, err := hex.DecodeString(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		chunks = append(chunks, b)
+	}
+	return chunks
+}
+
+func runStreamFixture(t *testing.T, parts [][]byte, size int, end string) string {
+	t.Helper()
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if end != "clean" {
+			w.Header().Set("Content-Length", strconv.Itoa(size+1))
+		}
+		w.WriteHeader(200)
+		for _, b := range parts {
+			if _, err := w.Write(b); err != nil {
+				t.Error(err)
+				return
+			}
+			w.(http.Flusher).Flush()
+		}
+	}))
+	defer s.Close()
+	r := evaluate(t, protocolTarget(t, s, "sse", "HTTP/1.1"), Options{})
+	return eventOutcome(r)
+}
+
+func eventOutcome(r Report) string {
+	got := ""
+	if r.ExitCode() == 2 {
+		got = "inconclusive"
+	}
+	for _, f := range r.Findings {
+		if f.Outcome == "fail" {
+			got = f.Rule
+			break
+		}
+		if f.Rule == "SSE-06" && f.Outcome == "pass" {
+			got = "valid"
+		}
+	}
+	return got
 }
 
 func trustServer(t *testing.T, s *httptest.Server, b *contracts.Binding, alpn string) Options {
@@ -156,10 +183,48 @@ func trustServer(t *testing.T, s *httptest.Server, b *contracts.Binding, alpn st
 	b.Transport = "tls/tcp"
 	return Options{CADir: dir}
 }
+
+func http2Fixture(t *testing.T, category string, secure bool, handler http.HandlerFunc) (contracts.Target, Options) {
+	t.Helper()
+	s := httptest.NewUnstartedServer(handler)
+	if secure {
+		s.EnableHTTP2 = true
+		s.StartTLS()
+	} else {
+		s.Config.Protocols = new(http.Protocols)
+		s.Config.Protocols.SetUnencryptedHTTP2(true)
+		s.Start()
+	}
+	t.Cleanup(s.Close)
+	target := protocolTarget(t, s, category, "HTTP/2")
+	var opt Options
+	if secure {
+		opt = trustServer(t, s, &target.Endpoints[0], "h2")
+	}
+	return target, opt
+}
+
+func TestHTTP2EventStream(t *testing.T) {
+	for _, secure := range []bool{false, true} {
+		target, opt := http2Fixture(t, "sse", secure, func(w http.ResponseWriter, q *http.Request) {
+			if q.ProtoMajor != 2 || (q.TLS != nil) != secure || q.Header.Get("Accept") != "text/event-stream" {
+				t.Errorf("unexpected event stream request over %s, TLS %t", q.Proto, q.TLS != nil)
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			writeFixture(t, w, "data: ok\n\n")
+		})
+		r := evaluate(t, target, opt)
+		if r.ExitCode() != 0 {
+			t.Fatal(secure, r.Scopes, r.Gaps)
+		}
+		expectRule(t, r, "SSE-06", "event-stream", "pass")
+	}
+}
+
 func TestHTTP2(t *testing.T) {
 	for _, secure := range []bool{false, true} {
 		var calls atomic.Int32
-		s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		target, opt := http2Fixture(t, "http2", secure, func(w http.ResponseWriter, q *http.Request) {
 			calls.Add(1)
 			if q.UserAgent() != "rfc-tests" {
 				t.Error("inconsistent selection", q.Method, q.UserAgent())
@@ -171,23 +236,9 @@ func TestHTTP2(t *testing.T) {
 				w.Header().Set("Content-Length", "9")
 				return
 			}
-			io.WriteString(w, identity)
-		}))
-		if secure {
-			s.EnableHTTP2 = true
-			s.StartTLS()
-		} else {
-			s.Config.Protocols = new(http.Protocols)
-			s.Config.Protocols.SetUnencryptedHTTP2(true)
-			s.Start()
-		}
-		target := protocolTarget(t, s, "http2", "HTTP/2")
-		var opt Options
-		if secure {
-			opt = trustServer(t, s, &target.Endpoints[0], "h2")
-		}
+			writeFixture(t, w, identity)
+		})
 		r := evaluate(t, target, opt)
-		s.Close()
 		if r.ExitCode() != 1 || calls.Load() != 3 {
 			t.Fatal(secure, r.Scopes, r.Gaps)
 		}
@@ -209,27 +260,29 @@ func TestNoH2Fallback(t *testing.T) {
 	}
 }
 
+func TestHTTP1ReplyToH2C(t *testing.T) {
+	var replied atomic.Bool
+	s := wireServer(t, func(f *http2.Framer, c net.Conn) error {
+		if _, err := f.ReadFrame(); err != nil {
+			return err
+		}
+		replied.Store(true)
+		_, err := io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n"+identity)
+		return err
+	})
+	defer s.Close()
+	r := evaluate(t, protocolTarget(t, s, "http2", "HTTP/2"), Options{})
+	if !replied.Load() || r.Scopes[0].Gate != "blocked" || len(r.Findings) != 0 || r.ExitCode() != 2 {
+		t.Fatal(r.Scopes, r.Findings)
+	}
+}
+
 func TestHTTP2WaitForIdentity(t *testing.T) {
 	for _, ready := range []bool{true, false} {
 		var calls atomic.Int32
-		s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
-			if calls.Add(1) == 1 {
-				w.WriteHeader(503)
-			} else if !ready {
-				w.WriteHeader(404)
-			} else {
-				w.Header().Set("Content-Length", "10")
-				if q.Method == "GET" {
-					io.WriteString(w, identity)
-				}
-			}
-		}))
-		defer s.Close()
-		s.Config.Protocols = new(http.Protocols)
-		s.Config.Protocols.SetUnencryptedHTTP2(true)
-		s.Start()
-		target := protocolTarget(t, s, "http2", "HTTP/2")
-		r := evaluate(t, target, Options{Wait: 200 * time.Millisecond})
+		target, opt := http2Fixture(t, "http2", false, identityAfterRetry(t, &calls, ready))
+		opt.Wait = 200 * time.Millisecond
+		r := evaluate(t, target, opt)
 		if r.Complete != ready || calls.Load() < 2 || len(r.Findings) == 0 {
 			t.Fatalf("ready %t, calls %d, scopes %+v", ready, calls.Load(), r.Scopes)
 		}
@@ -244,23 +297,57 @@ func TestHTTP2WaitForIdentity(t *testing.T) {
 	}
 }
 
-func TestHTTP3AndSSE(t *testing.T) {
+func identityAfterRetry(t *testing.T, calls *atomic.Int32, ready bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, q *http.Request) {
+		if calls.Add(1) == 1 {
+			w.WriteHeader(503)
+		} else if !ready {
+			w.WriteHeader(404)
+		} else {
+			w.Header().Set("Content-Length", "10")
+			if q.Method == "GET" {
+				writeFixture(t, w, identity)
+			}
+		}
+	}
+}
+
+func http3Fixture(t *testing.T, category string, handler http.HandlerFunc) (contracts.Target, Options) {
+	t.Helper()
 	cert := httptest.NewTLSServer(http.HandlerFunc(serveIdentity))
-	defer cert.Close()
+	t.Cleanup(cert.Close)
 	socket, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer socket.Close()
+	t.Cleanup(func() { closeFixture(t, socket) })
+	server := http3.Server{TLSConfig: cert.TLS.Clone(), Handler: handler}
+	server.TLSConfig.NextProtos = []string{"h3"}
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(socket) }()
+	t.Cleanup(func() {
+		closeFixture(t, &server)
+		if err := <-done; err != nil && !errors.Is(err, http.ErrServerClosed) {
+			t.Error(err)
+		}
+	})
+	target := protocolTarget(t, cert, category, "HTTP/3")
+	b := &target.Endpoints[0]
+	opt := trustServer(t, cert, b, "h3")
+	b.Transport, b.Destination = "quic/udp", socket.LocalAddr().String()
+	return target, opt
+}
+
+func TestHTTP3AndSSE(t *testing.T) {
 	var streams, attempts atomic.Int32
-	server := http3.Server{TLSConfig: cert.TLS.Clone(), Handler: http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+	target, opt := http3Fixture(t, "http3", func(w http.ResponseWriter, q *http.Request) {
 		if q.ProtoMajor != 3 || q.Host != "app.example.test" {
 			t.Error(q.Proto, q.Host)
 		}
 		if q.URL.Path == "/events" {
 			streams.Add(1)
 			w.Header().Set("Content-Type", "text/event-stream")
-			io.WriteString(w, "data: ok\n\n")
+			writeFixture(t, w, "data: ok\n\n")
 			return
 		}
 		if attempts.Add(1) == 1 {
@@ -269,17 +356,10 @@ func TestHTTP3AndSSE(t *testing.T) {
 		}
 		w.Header().Set("Content-Length", "10")
 		if q.Method == "GET" {
-			io.WriteString(w, identity)
+			writeFixture(t, w, identity)
 		}
-	})}
-	server.TLSConfig.NextProtos = []string{"h3"}
-	go server.Serve(socket)
-	defer server.Close()
-	target := protocolTarget(t, cert, "http3", "HTTP/3")
+	})
 	b := &target.Endpoints[0]
-	opt := trustServer(t, cert, b, "h3")
-	b.Destination = socket.LocalAddr().String()
-	b.Transport = "quic/udp"
 	target.Suites["sse"] = []contracts.Fixture{{Endpoint: b.ID, Path: "/events", Sample: "finite"}}
 	opt.Wait = 2 * time.Second
 	r := evaluate(t, target, opt)
@@ -297,8 +377,9 @@ func echoMessages(rw io.ReadWriter) {
 	for {
 		data, op, err := wsutil.ReadClientData(rw)
 		if err != nil {
-			if err == wsutil.ErrInvalidUTF8 {
-				ws.WriteFrame(rw, ws.NewCloseFrame(ws.NewCloseFrameBody(ws.StatusInvalidFramePayloadData, "")))
+			if errors.Is(err, wsutil.ErrInvalidUTF8) {
+				// A peer that has already gone away cannot receive the close frame.
+				_ = ws.WriteFrame(rw, ws.NewCloseFrame(ws.NewCloseFrameBody(ws.StatusInvalidFramePayloadData, "")))
 			}
 			return
 		}
@@ -335,11 +416,17 @@ func TestWebSocket(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer c.Close()
+		defer closeFixture(t, c)
 		echoMessages(c)
 		if tcp, ok := c.(*net.TCPConn); ok {
-			tcp.CloseWrite()
-			io.Copy(io.Discard, tcp)
+			// The client can finish the close handshake before this half-close.
+			if err := tcp.CloseWrite(); err != nil {
+				if !errors.Is(err, syscall.ENOTCONN) {
+					t.Error(err)
+				}
+				return
+			}
+			waitForClientClose(t, tcp)
 		}
 	}))
 	defer s.Close()
@@ -379,22 +466,7 @@ func extendedEcho(w http.ResponseWriter, q *http.Request) {
 
 func TestWebSocketHTTP3(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	cert := httptest.NewTLSServer(http.HandlerFunc(serveIdentity))
-	defer cert.Close()
-	socket, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer socket.Close()
-	server := http3.Server{TLSConfig: cert.TLS.Clone(), Handler: http.HandlerFunc(extendedEcho)}
-	server.TLSConfig.NextProtos = []string{"h3"}
-	go server.Serve(socket)
-	defer server.Close()
-	target := protocolTarget(t, cert, "websocket", "HTTP/3")
-	b := &target.Endpoints[0]
-	opt := trustServer(t, cert, b, "h3")
-	b.Destination = socket.LocalAddr().String()
-	b.Transport = "quic/udp"
+	target, opt := http3Fixture(t, "websocket", extendedEcho)
 	target.Suites["websocket"][0].Mode = "extended-connect"
 	r := evaluate(t, target, opt)
 	expectLocalWebSocket(t, r)
@@ -433,7 +505,7 @@ func TestEventEvidence(t *testing.T) {
 			if tc.marker != "" {
 				w.Header().Set("X-Example-Capacity", tc.marker)
 			}
-			io.WriteString(w, "data: a")
+			writeFixture(t, w, "data: a")
 			if tc.sample == "prefix" {
 				w.(http.Flusher).Flush()
 				<-q.Context().Done()
@@ -447,15 +519,7 @@ func TestEventEvidence(t *testing.T) {
 			expectRule(t, r, tc.rule, "event-stream", "warning")
 			continue
 		}
-		found := false
-		for _, g := range r.Gaps {
-			if g.Rule == tc.rule && g.State == tc.state {
-				found = true
-			}
-		}
-		if !found {
-			t.Error(tc, r.Gaps)
-		}
+		expectCoverageGap(t, r, tc.rule, tc.state)
 	}
 }
 func TestWebSocketMaskedReply(t *testing.T) {
@@ -465,10 +529,12 @@ func TestWebSocketMaskedReply(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer c.Close()
+		defer closeFixture(t, c)
 		data, op, err := wsutil.ReadClientData(c)
 		if err == nil {
-			wsutil.WriteClientMessage(c, op, data)
+			if err := wsutil.WriteClientMessage(c, op, data); err != nil {
+				t.Error(err)
+			}
 		}
 	}))
 	defer s.Close()
@@ -485,7 +551,7 @@ func TestMissingEventStreamBlocksReadiness(t *testing.T) {
 				w.Header().Set("Content-Type", "text/event-stream")
 			}
 			w.WriteHeader(status)
-			io.WriteString(w, "ordinary")
+			writeFixture(t, w, "ordinary")
 		}))
 		target := protocolTarget(t, s, "sse", "HTTP/1.1")
 		for _, sample := range []string{"finite", "prefix"} {
@@ -502,7 +568,7 @@ func TestMissingEventStreamBlocksReadiness(t *testing.T) {
 func TestWebSocketBadAccept(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
-		raw(w, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: wrong\r\n\r\n")
+		raw(t, w, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: wrong\r\n\r\n")
 	}))
 	defer s.Close()
 	r := evaluate(t, protocolTarget(t, s, "websocket", "HTTP/1.1"), Options{})
@@ -516,67 +582,17 @@ func TestWebSocketBadAccept(t *testing.T) {
 // discard a forbidden field or rewrite its name before it reaches Run.
 func TestHTTP2WireRules(t *testing.T) {
 	for _, tc := range []struct{ name, id string }{
-		{"connection", "R9113-8.2.2-01.01"}, {"uppercase", "R9113-8.2-01.01"}, {"order", "R9113-8.3-01.04"}, {"preface", "R9113-3.4-02.01"}, {"size", "R9113-4.1-02.01"}, {"first-size", "R9113-4.1-02.01"}, {"continuation", "R9113-4.1-02.01"}, {"wrong-file", "R9113-8.2.2-01.01"},
+		{"connection", "R9113-8.2.2-01.01"},
+		{"uppercase", "R9113-8.2-01.01"},
+		{"order", "R9113-8.3-01.04"},
+		{"preface", "R9113-3.4-02.01"},
+		{"size", "R9113-4.1-02.01"},
+		{"first-size", "R9113-4.1-02.01"},
+		{"continuation", "R9113-4.1-02.01"},
+		{"wrong-file", "R9113-8.2.2-01.01"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var attempts atomic.Int32
-			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
-				c, b, err := w.(http.Hijacker).Hijack()
-				if err != nil {
-					return
-				}
-				defer c.Close()
-				if _, err = b.Discard(6); err != nil {
-					return
-				}
-				f := http2.NewFramer(c, b.Reader)
-				if _, err = f.ReadFrame(); err != nil {
-					return
-				}
-				if _, err = f.ReadFrame(); err != nil {
-					return
-				}
-				if tc.name == "first-size" {
-					f.WriteRawFrame(http2.FrameSettings, 0, 0, make([]byte, 16386))
-					return
-				}
-				if tc.name == "preface" || tc.name == "connection" && attempts.Add(1) == 1 {
-					f.WritePing(false, [8]byte{})
-					return
-				}
-				f.WriteSettings()
-				f.WriteSettingsAck()
-				if tc.name == "continuation" {
-					f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1})
-					f.WriteContinuation(1, true, make([]byte, 16385))
-					f.ReadFrame()
-					return
-				}
-				if tc.name == "size" {
-					f.WriteData(1, true, make([]byte, 16385))
-					f.ReadFrame()
-					return
-				}
-				var buf bytes.Buffer
-				enc := hpack.NewEncoder(&buf)
-				if tc.name == "order" {
-					enc.WriteField(hpack.HeaderField{Name: "x-before", Value: "1"})
-				}
-				enc.WriteField(hpack.HeaderField{Name: ":status", Value: "200"})
-				if tc.name == "connection" || tc.name == "wrong-file" {
-					enc.WriteField(hpack.HeaderField{Name: "connection", Value: "close"})
-				}
-				if tc.name == "uppercase" {
-					enc.WriteField(hpack.HeaderField{Name: "X-Test", Value: "ok"})
-				}
-				f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndHeaders: true, BlockFragment: buf.Bytes()})
-				if tc.name == "wrong-file" {
-					f.WriteData(1, true, []byte("other"))
-				} else {
-					f.WriteData(1, true, []byte(identity))
-				}
-				f.ReadFrame()
-			}))
+			s := wireRuleServer(t, tc.name)
 			defer s.Close()
 			var opt Options
 			if tc.name == "connection" {
@@ -594,6 +610,98 @@ func TestHTTP2WireRules(t *testing.T) {
 	}
 }
 
+func wireRuleServer(t *testing.T, name string) *httptest.Server {
+	t.Helper()
+	var attempts atomic.Int32
+	return wireServer(t, func(f *http2.Framer, _ net.Conn) error {
+		if _, err := f.ReadFrame(); err != nil {
+			return err
+		}
+		if name == "first-size" {
+			return f.WriteRawFrame(http2.FrameSettings, 0, 0, make([]byte, 16386))
+		}
+		if name == "preface" || name == "connection" && attempts.Add(1) == 1 {
+			return f.WritePing(false, [8]byte{})
+		}
+		if err := writeWireResponse(f, name); err != nil {
+			return err
+		}
+		// Wait for the client's SETTINGS ACK or disconnect.
+		_, _ = f.ReadFrame()
+		return nil
+	})
+}
+
+func wireServer(t *testing.T, reply func(*http2.Framer, net.Conn) error) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		c, b, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer closeFixture(t, c)
+		// net/http has consumed the request line and empty header section.
+		if _, err = b.Discard(6); err != nil {
+			return
+		}
+		f := http2.NewFramer(c, b.Reader)
+		if _, err = f.ReadFrame(); err != nil {
+			return
+		}
+		if err := reply(f, c); err != nil {
+			t.Error(err)
+		}
+	}))
+}
+
+func writeWireResponse(f *http2.Framer, name string) error {
+	if err := f.WriteSettings(); err != nil {
+		return err
+	}
+	if err := f.WriteSettingsAck(); err != nil {
+		return err
+	}
+	switch name {
+	case "continuation":
+		if err := f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1}); err != nil {
+			return err
+		}
+		return f.WriteContinuation(1, true, make([]byte, 16385))
+	case "size":
+		return f.WriteData(1, true, make([]byte, 16385))
+	}
+	var buf bytes.Buffer
+	enc := hpack.NewEncoder(&buf)
+	for _, field := range wireResponseFields(name) {
+		if err := enc.WriteField(field); err != nil {
+			return err
+		}
+	}
+	if err := f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndHeaders: true, BlockFragment: buf.Bytes()}); err != nil {
+		return err
+	}
+	if name == "wrong-file" {
+		return f.WriteData(1, true, []byte("other"))
+	}
+	return f.WriteData(1, true, []byte(identity))
+}
+
+func wireResponseFields(name string) []hpack.HeaderField {
+	var fields []hpack.HeaderField
+	if name == "order" {
+		fields = append(fields, hpack.HeaderField{Name: "x-before", Value: "1"})
+	}
+	fields = append(fields, hpack.HeaderField{Name: ":status", Value: "200"})
+	switch name {
+	case "connection", "wrong-file":
+		fields = append(fields, hpack.HeaderField{Name: "connection", Value: "close"})
+	case "uppercase":
+		fields = append(fields, hpack.HeaderField{Name: "X-Test", Value: "ok"})
+	}
+	return fields
+}
+
 func TestHTTP3HeadData(t *testing.T) {
 	cert := httptest.NewTLSServer(http.HandlerFunc(serveIdentity))
 	defer cert.Close()
@@ -603,30 +711,14 @@ func TestHTTP3HeadData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
+	defer closeFixture(t, listener)
 	go func() {
 		for {
 			conn, err := listener.Accept(t.Context())
 			if err != nil {
 				return
 			}
-			go func() {
-				stream, err := conn.AcceptStream(t.Context())
-				if err != nil {
-					return
-				}
-				defer stream.Close()
-				if _, err = io.Copy(io.Discard, stream); err != nil {
-					return
-				}
-				var buf bytes.Buffer
-				enc := qpack.NewEncoder(&buf)
-				enc.WriteField(qpack.HeaderField{Name: ":status", Value: "200"})
-				enc.WriteField(qpack.HeaderField{Name: "keep-alive", Value: "timeout=1"})
-				enc.Close()
-				stream.Write(append(quicvarint.Append([]byte{1}, uint64(buf.Len())), buf.Bytes()...))
-				stream.Write(append([]byte{0, 10}, identity...))
-			}()
+			go serveHTTP3HeadData(t, conn)
 		}
 	}()
 	target := protocolTarget(t, cert, "http3", "HTTP/3")
@@ -638,37 +730,60 @@ func TestHTTP3HeadData(t *testing.T) {
 	expectRule(t, r, "R9114-4.2-02.01", "head", "fail")
 }
 
+func serveHTTP3HeadData(t *testing.T, conn *quic.Conn) {
+	stream, err := conn.AcceptStream(t.Context())
+	if err != nil {
+		return
+	}
+	defer closeFixture(t, stream)
+	if _, err = io.Copy(io.Discard, stream); err != nil {
+		return
+	}
+	if err := writeHTTP3HeadData(stream); err != nil {
+		t.Error(err)
+	}
+}
+
+func writeHTTP3HeadData(stream io.Writer) error {
+	var buf bytes.Buffer
+	enc := qpack.NewEncoder(&buf)
+	if err := enc.WriteField(qpack.HeaderField{Name: ":status", Value: "200"}); err != nil {
+		return err
+	}
+	if err := enc.WriteField(qpack.HeaderField{Name: "keep-alive", Value: "timeout=1"}); err != nil {
+		return err
+	}
+	if err := enc.Close(); err != nil {
+		return err
+	}
+	if _, err := stream.Write(append(quicvarint.Append([]byte{1}, uint64(buf.Len())), buf.Bytes()...)); err != nil {
+		return err
+	}
+	_, err := stream.Write(append([]byte{0, 10}, identity...))
+	return err
+}
+
 func TestWebSocketHTTP3PeerCancel(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	cert := httptest.NewTLSServer(http.HandlerFunc(serveIdentity))
-	defer cert.Close()
-	packet, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer packet.Close()
-	server := http3.Server{TLSConfig: cert.TLS.Clone(), Handler: http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+	target, opt := http3Fixture(t, "websocket", func(w http.ResponseWriter, q *http.Request) {
 		w.WriteHeader(200)
 		stream := w.(http3.HTTPStreamer).HTTPStream()
 		w.(http.Flusher).Flush()
-		defer stream.Close()
+		// A canceled write side cannot send a final FIN.
+		defer func() { _ = stream.Close() }()
 		data, op, err := wsutil.ReadClientData(stream)
-		if err == wsutil.ErrInvalidUTF8 {
+		if errors.Is(err, wsutil.ErrInvalidUTF8) {
 			stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 			return
 		}
 		if err == nil {
-			wsutil.WriteServerMessage(stream, op, data)
-			wsutil.ReadClientData(stream)
+			if err := wsutil.WriteServerMessage(stream, op, data); err != nil {
+				return
+			}
+			// Wait for the peer's close frame or disconnect.
+			_, _, _ = wsutil.ReadClientData(stream)
 		}
-	})}
-	server.TLSConfig.NextProtos = []string{"h3"}
-	go server.Serve(packet)
-	defer server.Close()
-	target := protocolTarget(t, cert, "websocket", "HTTP/3")
-	b := &target.Endpoints[0]
-	opt := trustServer(t, cert, b, "h3")
-	b.Transport, b.Destination = "quic/udp", packet.LocalAddr().String()
+	})
 	target.Suites["websocket"][0].Mode = "extended-connect"
 	r := evaluate(t, target, opt)
 	expectRule(t, r, "R9220-3-04.02", "6.3.1", "pass")
@@ -682,9 +797,16 @@ func TestForbiddenCloseCode(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer c.Close()
-		if _, err := ws.ReadFrame(c); err == nil {
-			ws.WriteFrame(c, ws.NewCloseFrame([]byte{3, 237}))
+		defer closeFixture(t, c)
+		header, err := ws.ReadHeader(c)
+		if err != nil {
+			return
+		}
+		if _, err := io.CopyN(io.Discard, c, header.Length); err != nil {
+			return
+		}
+		if err := ws.WriteFrame(c, ws.NewCloseFrame([]byte{3, 237})); err != nil {
+			t.Error(err)
 		}
 	}))
 	defer s.Close()
@@ -705,7 +827,7 @@ func expectCoverageGap(t *testing.T, r Report, id, state string) {
 func TestWebSocketMissingUpgrade(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
-		raw(w, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n\r\n")
+		raw(t, w, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n\r\n")
 	}))
 	defer s.Close()
 	r := evaluate(t, protocolTarget(t, s, "websocket", "HTTP/1.1"), Options{})
@@ -718,56 +840,62 @@ func TestWebSocketHTTP2StreamEnd(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	for _, streamID := range []uint32{0, 1, 3} {
 		t.Run(fmt.Sprintf("reset-%d", streamID), func(t *testing.T) {
-			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				c, b, err := w.(http.Hijacker).Hijack()
-				if err != nil {
-					return
-				}
-				defer c.Close()
-				if _, err = b.Discard(6); err != nil {
-					return
-				}
-				f := http2.NewFramer(c, b.Reader)
-				if _, err = f.ReadFrame(); err != nil {
-					return
-				}
-				f.WriteSettings(http2.Setting{ID: http2.SettingEnableConnectProtocol, Val: 1})
-				f.WriteSettingsAck()
-				for {
-					frame, err := f.ReadFrame()
-					if err != nil {
-						return
-					}
-					if _, ok := frame.(*http2.HeadersFrame); ok {
-						break
-					}
-				}
-				// HPACK static table index 8 is :status 200.
-				f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndHeaders: true, EndStream: streamID == 0, BlockFragment: []byte{0x88}})
-				if streamID == 0 {
-					return
-				}
-				if _, err = f.ReadFrame(); err == nil {
-					f.WriteRSTStream(streamID, http2.ErrCodeCancel)
-					io.Copy(io.Discard, c)
-				}
-			}))
+			s := wireServer(t, func(f *http2.Framer, c net.Conn) error {
+				return endConnectStream(f, c, streamID)
+			})
 			defer s.Close()
 			target := protocolTarget(t, s, "websocket", "HTTP/2")
 			target.Suites["websocket"][0].Mode = "extended-connect"
 			r := evaluate(t, target, Options{})
-			if r.Scopes[0].Gate != "ready" {
-				t.Fatal(r.Scopes[0].Reason)
-			}
-			if streamID == 1 {
-				expectRule(t, r, "R8441-5-05.02", "6.3.1", "pass")
-			} else {
-				for _, f := range r.Findings {
-					if f.Rule == "R8441-5-05.02" {
-						t.Fatal("unattributed reset", f)
-					}
-				}
-			}
+			expectStreamEnd(t, r, streamID)
 		})
 	}
+}
+
+func expectStreamEnd(t *testing.T, r Report, streamID uint32) {
+	t.Helper()
+	if r.Scopes[0].Gate != "ready" {
+		t.Fatal(r.Scopes[0].Reason)
+	}
+	if streamID == 1 {
+		expectRule(t, r, "R8441-5-05.02", "6.3.1", "pass")
+	} else {
+		for _, f := range r.Findings {
+			if f.Rule == "R8441-5-05.02" {
+				t.Fatal("unattributed reset", f)
+			}
+		}
+	}
+}
+
+func endConnectStream(f *http2.Framer, c net.Conn, streamID uint32) error {
+	if err := f.WriteSettings(http2.Setting{ID: http2.SettingEnableConnectProtocol, Val: 1}); err != nil {
+		return err
+	}
+	if err := f.WriteSettingsAck(); err != nil {
+		return err
+	}
+	for {
+		frame, err := f.ReadFrame()
+		if err != nil {
+			return err
+		}
+		if _, ok := frame.(*http2.HeadersFrame); ok {
+			break
+		}
+	}
+	// HPACK static table index 8 is :status 200.
+	err := f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndHeaders: true, EndStream: streamID == 0, BlockFragment: []byte{0x88}})
+	if err != nil || streamID == 0 {
+		return err
+	}
+	if _, err := f.ReadFrame(); err != nil {
+		return nil
+	}
+	if err := f.WriteRSTStream(streamID, http2.ErrCodeCancel); err != nil {
+		return err
+	}
+	// Avoid a TCP reset while the verifier reads the stream reset.
+	_, _ = io.Copy(io.Discard, c)
+	return nil
 }

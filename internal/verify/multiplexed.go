@@ -52,15 +52,18 @@ func (r *Report) multiplexed(ctx context.Context, o Options, i int, j contracts.
 	a = audit{r, i, "get", fmt.Sprintf("%s GET %s matched %d known bytes", get.protocol, j.Fixture.Path, len(get.data))}
 	a.check("R9110-9.1-05.01", "Support GET", "200 and matching content", true)
 	a.metadata(message{code: get.status, fields: get.fields}, j.Fixture.HasClock)
-	if j.Binding.Protocol == "HTTP/2" && j.Binding.Transport == "tls/tcp" {
+	if j.Binding.Protocol == protocolHTTP2 && j.Binding.Transport == "tls/tcp" {
 		a.check("R9113-3.3-01.02", "Negotiate h2 through TLS ALPN", "h2", true)
 	}
-	if j.Binding.Protocol == "HTTP/3" {
+	if j.Binding.Protocol == protocolHTTP3 {
 		a.check("R9114-3.2-01.01", "Use QUIC v1", "QUIC v1", true)
 		a.check("R9114-3.2-01.02", "Negotiate h3 through TLS ALPN", "h3", true)
 	}
-	a.scenario = "head"
-	a.evidence = j.Binding.Protocol + " HEAD " + j.Fixture.Path
+	r.multiplexedHead(ctx, o, i, j, get)
+}
+
+func (r *Report) multiplexedHead(ctx context.Context, o Options, i int, j contracts.Job, get exchange) {
+	a := audit{r, i, "head", j.Binding.Protocol + " HEAD " + j.Fixture.Path}
 	head, err := o.httpExchange(ctx, j, "HEAD")
 	a.responseFrames(head)
 	if err != nil {
@@ -77,7 +80,7 @@ func (r *Report) multiplexed(ctx context.Context, o Options, i int, j contracts.
 	if head.status == 200 && len(head.data) == 0 && head.readErr == nil {
 		a.check("R9110-9.1-06.01", "Support HEAD", "HEAD 200 without content", true)
 	}
-	lengths := head.fields.Values("Content-Length")
+	lengths := head.fields.Values(contentLength)
 	if len(lengths) == 0 {
 		r.gap(i, headLength, "inapplicable", "HEAD omitted Content-Length")
 		return

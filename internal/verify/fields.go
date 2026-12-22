@@ -1,6 +1,7 @@
 package verify
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -26,11 +27,11 @@ func (x *exchange) addSection(fields []wireField) error {
 	}
 	status := h.Values(":status")
 	if len(status) != 1 || len(status[0]) != 3 {
-		return fmt.Errorf("missing or ambiguous :status")
+		return errors.New("missing or ambiguous :status")
 	}
 	code, err := strconv.Atoi(status[0])
 	if err != nil || code < 100 || code > 599 {
-		return fmt.Errorf("invalid :status")
+		return errors.New("invalid :status")
 	}
 	if code >= 200 {
 		x.status = code
@@ -41,9 +42,9 @@ func (x *exchange) addSection(fields []wireField) error {
 
 // RFC 9113 sections 8.2 and 8.3, RFC 9114 sections 4.2 and 4.3.
 func (a audit) responseFrames(x exchange) {
-	prefix, order := "R9113-8", "R9113-8.3-01.04"
-	if x.protocol == "HTTP/3" {
-		prefix, order = "R9114-4", "R9114-4.3-02.01"
+	prefix, order, connectionID := "R9113-8", "R9113-8.3-01.04", "R9113-8.2.2-01.01"
+	if x.protocol == protocolHTTP3 {
+		prefix, order, connectionID = "R9114-4", "R9114-4.3-02.01", "R9114-4.2-02.01"
 	} else {
 		if x.firstFrame != "" {
 			a.check("R9113-3.4-02.01", "SETTINGS as the server preface", x.firstFrame, x.firstFrame == "SETTINGS")
@@ -56,53 +57,49 @@ func (a audit) responseFrames(x exchange) {
 		}
 	}
 	for n, section := range x.sections {
-		var connection, upper, late, other, requestOnly []string
-		var status []string
-		regular := false
-		for _, f := range section.fields {
-			name := strings.ToLower(f.name)
-			if name != f.name {
-				upper = append(upper, f.name)
-			}
-			if strings.HasPrefix(name, ":") {
-				if regular {
-					late = append(late, name)
-				}
-				if name == ":status" {
-					status = append(status, f.value)
-				} else {
-					switch name {
-					case ":method", ":scheme", ":authority", ":path", ":protocol":
-						requestOnly = append(requestOnly, name)
-					default:
-						other = append(other, name)
-					}
-				}
-			} else {
-				regular = true
-			}
-			switch name {
-			case "connection", "proxy-connection", "keep-alive", "transfer-encoding", "upgrade", "te":
-				connection = append(connection, name)
-			}
-		}
 		sub := a
 		sub.evidence += fmt.Sprintf(", field section %d", n+1)
-		sub.check(prefix+".2-01.01", "Lowercase field names", fmt.Sprintf("Uppercase names %q", upper), len(upper) == 0)
-		id := "R9113-8.2.2-01.01"
-		if x.protocol == "HTTP/3" {
-			id = "R9114-4.2-02.01"
-		}
-		sub.check(id, "Omit connection-specific response fields", fmt.Sprintf("Present %q", connection), len(connection) == 0)
-		if section.trailer {
-			sub.check(prefix+".3-01.03", "Omit pseudo-fields in trailers", fmt.Sprintf("%d pseudo-fields", len(status)+len(other)+len(requestOnly)), len(status)+len(other)+len(requestOnly) == 0)
-			continue
-		}
-		sub.check(order, "Send pseudo-fields before regular fields", fmt.Sprintf("Late fields %q", late), len(late) == 0)
-		sub.check(prefix+".3-01.01", "Only defined pseudo-fields", fmt.Sprintf("Unknown pseudo-fields %q", other), len(other) == 0)
-		sub.check(prefix+".3-01.02", "Omit request pseudo-fields from responses", fmt.Sprintf("Request pseudo-fields %q", requestOnly), len(requestOnly) == 0)
-		sub.check(prefix+".3.2-01.01", "Exactly one three-digit :status", fmt.Sprintf("%q", status), len(status) == 1 && len(status[0]) == 3 && digits(status[0]) && status[0] >= "100" && status[0] <= "599")
+		sub.responseSection(section, prefix, order, connectionID)
 	}
+}
+
+func (a audit) responseSection(section fieldSection, prefix, order, connectionID string) {
+	var connection, upper, late, other, requestOnly []string
+	var status []string
+	regular := false
+	for _, f := range section.fields {
+		name := strings.ToLower(f.name)
+		if name != f.name {
+			upper = append(upper, f.name)
+		}
+		if !strings.HasPrefix(name, ":") {
+			regular = true
+		} else if regular {
+			late = append(late, name)
+		}
+		switch name {
+		case ":status":
+			status = append(status, f.value)
+		case ":method", ":scheme", ":authority", ":path", ":protocol":
+			requestOnly = append(requestOnly, name)
+		case "connection", "proxy-connection", "keep-alive", "transfer-encoding", "upgrade", "te":
+			connection = append(connection, name)
+		default:
+			if strings.HasPrefix(name, ":") {
+				other = append(other, name)
+			}
+		}
+	}
+	a.check(prefix+".2-01.01", "Lowercase field names", fmt.Sprintf("Uppercase names %q", upper), len(upper) == 0)
+	a.check(connectionID, "Omit connection-specific response fields", fmt.Sprintf("Present %q", connection), len(connection) == 0)
+	if section.trailer {
+		a.check(prefix+".3-01.03", "Omit pseudo-fields in trailers", fmt.Sprintf("%d pseudo-fields", len(status)+len(other)+len(requestOnly)), len(status)+len(other)+len(requestOnly) == 0)
+		return
+	}
+	a.check(order, "Send pseudo-fields before regular fields", fmt.Sprintf("Late fields %q", late), len(late) == 0)
+	a.check(prefix+".3-01.01", "Only defined pseudo-fields", fmt.Sprintf("Unknown pseudo-fields %q", other), len(other) == 0)
+	a.check(prefix+".3-01.02", "Omit request pseudo-fields from responses", fmt.Sprintf("Request pseudo-fields %q", requestOnly), len(requestOnly) == 0)
+	a.check(prefix+".3.2-01.01", "Exactly one three-digit :status", fmt.Sprintf("%q", status), len(status) == 1 && len(status[0]) == 3 && digits(status[0]) && status[0] >= "100" && status[0] <= "599")
 }
 
 func requestFields(req *http.Request) []wireField {

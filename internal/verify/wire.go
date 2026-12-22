@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -52,12 +51,13 @@ func token(s string) bool {
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("!#$%&'*+-.^_`|~", rune(c))) {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && !strings.ContainsRune("!#$%&'*+-.^_`|~", rune(c)) {
 			return false
 		}
 	}
 	return true
 }
+
 func digits(s string) bool { return s != "" && strings.Trim(s, "0123456789") == "" }
 func lines(raw []byte) (message, []byte, error) {
 	m := message{crlf: true, goodFields: true, fields: http.Header{}}
@@ -65,53 +65,25 @@ func lines(raw []byte) (message, []byte, error) {
 	for n := 0; ; n++ {
 		b, rest, ok := bytes.Cut(raw, []byte{'\n'})
 		if !ok || start-len(rest) > 64<<10 {
-			return m, nil, fmt.Errorf("response header incomplete or over 64 KiB")
+			return m, nil, errors.New("response header incomplete or over 64 KiB")
 		}
 		raw = rest
-		if !bytes.HasSuffix(b, []byte{'\r'}) {
-			m.crlf = false
-		} else {
-			b = b[:len(b)-1]
-		}
-		if bytes.IndexByte(b, '\r') >= 0 {
-			m.bareCR = true
-		}
+		m.crlf = m.crlf && bytes.HasSuffix(b, []byte{'\r'})
+		b = bytes.TrimSuffix(b, []byte{'\r'})
+		m.bareCR = m.bareCR || bytes.IndexByte(b, '\r') >= 0
 		if n == 0 {
-			m.statusCRLF = m.crlf
-			m.line = string(b)
-			parts := strings.Fields(m.line)
-			if len(parts) < 2 || len(parts[1]) != 3 || !digits(parts[1]) {
-				return m, nil, fmt.Errorf("unrecognized status line")
+			if err := m.readStatus(b); err != nil {
+				return m, nil, err
 			}
-			m.version = parts[0]
-			m.code, _ = strconv.Atoi(parts[1])
 			continue
 		}
 		if len(b) == 0 {
 			return m, raw, nil
 		}
-		if b[0] == ' ' || b[0] == '\t' {
-			if n == 1 {
-				m.firstSpace = true
-			} else {
-				m.folded = true
-			}
-			m.goodFields = false
-		}
-		name, value, ok := strings.Cut(string(b), ":")
-		if !ok || !token(name) {
-			m.goodFields = false
-			continue
-		}
-		for i := 0; i < len(value); i++ {
-
-			if value[i] < 32 && value[i] != '\t' || value[i] == 127 {
-				m.goodFields = false
-			}
-		}
-		m.fields.Add(name, strings.Trim(value, " \t"))
+		m.addField(b, n == 1)
 	}
 }
+
 func parseWire(data []byte) (x observation) {
 	x.raw = data
 	for {
@@ -122,7 +94,7 @@ func parseWire(data []byte) (x observation) {
 		}
 		if m.code >= 100 && m.code < 200 && m.code != 101 {
 			if len(x.interim) >= 32 {
-				x.err = fmt.Errorf("interim response limit reached")
+				x.err = errors.New("interim response limit reached")
 				return
 			}
 			x.interim = append(x.interim, m)
@@ -141,8 +113,8 @@ func (o Options) observe(ctx context.Context, j contracts.Job, request string, h
 	if err != nil {
 		return observation{err: err}
 	}
-	defer c.Close()
-	stop := context.AfterFunc(ctx, func() { c.Close() })
+	defer func() { _ = c.Close() }()
+	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
 	defer stop()
 	end, _ := ctx.Deadline()
 	if err = c.SetDeadline(end); err != nil {
@@ -154,7 +126,7 @@ func (o Options) observe(ctx context.Context, j contracts.Job, request string, h
 	if halfClose {
 		tcp, ok := c.(*net.TCPConn)
 		if !ok {
-			return observation{err: fmt.Errorf("TCP half-close unavailable")}
+			return observation{err: errors.New("TCP half-close unavailable")}
 		}
 		if err = tcp.CloseWrite(); err != nil {
 			return observation{err: err}
@@ -196,7 +168,7 @@ func connectionReset(err error) bool {
 func list(h http.Header, name string) []string {
 	var result []string
 	for _, line := range h.Values(name) {
-		for _, v := range strings.Split(line, ",") {
+		for v := range strings.SplitSeq(line, ",") {
 			result = append(result, strings.ToLower(strings.TrimSpace(v)))
 		}
 	}
@@ -212,9 +184,11 @@ type audit struct {
 func (a audit) check(id, want, seen string, ok bool) {
 	a.decide(id, want, seen, ok, "fail")
 }
+
 func (a audit) recommend(id, want, seen string, ok bool) {
 	a.decide(id, want, seen, ok, "warning")
 }
+
 func (a audit) decide(id, want, seen string, ok bool, severity string) {
 	outcome := "pass"
 	reason := "Observed the expected behavior."
@@ -226,6 +200,7 @@ func (a audit) decide(id, want, seen string, ok bool, severity string) {
 		Scope: a.i, Standard: "RFC", Rule: id,
 		Scenario: a.scenario, Expected: want, Observed: seen, Evidence: []string{a.evidence}, Producer: "rfc-tests/" + inventoryRevision, Case: a.scenario, Outcome: outcome, Reason: reason})
 }
+
 func (a audit) block(id, why string) { a.r.gap(a.i, id, "blocked", a.scenario+" - "+why) }
 
 // RFC 9112 sections 6.3 and 9.6. A reset proves transport termination,
@@ -239,8 +214,8 @@ func (x observation) delimited(method string) bool {
 		// a separate violation, evaluated by the bodyless checks.
 		return true
 	}
-	lengths := x.fields.Values("Content-Length")
-	if te := list(x.fields, "Transfer-Encoding"); len(te) > 0 {
+	lengths := x.fields.Values(contentLength)
+	if te := list(x.fields, transferEncoding); len(te) > 0 {
 		if len(lengths) > 0 {
 			return false
 		}
@@ -274,4 +249,39 @@ func (a audit) closure(id string, x observation, method string) {
 		return
 	}
 	a.check(id, "Connection closes after the response", string(x.end), true)
+}
+
+// RFC 9112 sections 5.1 and 5.2.
+func (m *message) addField(b []byte, first bool) {
+	if b[0] == ' ' || b[0] == '\t' {
+		if first {
+			m.firstSpace = true
+		} else {
+			m.folded = true
+		}
+		m.goodFields = false
+	}
+	name, value, ok := strings.Cut(string(b), ":")
+	if !ok || !token(name) {
+		m.goodFields = false
+		return
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] < 32 && value[i] != '\t' || value[i] == 127 {
+			m.goodFields = false
+		}
+	}
+	m.fields.Add(name, strings.Trim(value, " \t"))
+}
+
+func (m *message) readStatus(b []byte) error {
+	m.statusCRLF = m.crlf
+	m.line = string(b)
+	parts := strings.Fields(m.line)
+	if len(parts) < 2 || len(parts[1]) != 3 || !digits(parts[1]) {
+		return errors.New("unrecognized status line")
+	}
+	m.version = parts[0]
+	m.code, _ = strconv.Atoi(parts[1])
+	return nil
 }

@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -31,10 +32,10 @@ func expectRule(t *testing.T, report Report, rule, scenario, outcome string) {
 func TestResponseHeadGrammar(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "HEAD" {
-			raw(w, "HTTP/1.1 200 OK\r\nX-Note: a\r\n b\r\nConnection: close\r\n\r\n")
+			raw(t, w, "HTTP/1.1 200 OK\r\nX-Note: a\r\n b\r\nConnection: close\r\n\r\n")
 			return
 		}
-		io.WriteString(w, identity)
+		writeFixture(t, w, identity)
 	}))
 	defer server.Close()
 	report := evaluate(t, fixture(t, server, "/"), Options{})
@@ -47,7 +48,16 @@ func publicOrigin(t *testing.T, fn http.HandlerFunc) Report {
 	defer server.Close()
 	return evaluate(t, fixture(t, server, "/file"), Options{})
 }
-func serveIdentity(w http.ResponseWriter, r *http.Request) { io.WriteString(w, identity) }
+func serveIdentity(w http.ResponseWriter, r *http.Request) {
+	// The verifier may close the connection as soon as it has enough evidence.
+	_, _ = io.WriteString(w, identity)
+}
+
+func echoBody(w http.ResponseWriter, q *http.Request) {
+	// Deliberately echo the bytes received even for truncated uploads.
+	_, _ = io.Copy(w, q.Body)
+}
+
 func TestMissingHost(t *testing.T) {
 	r := publicOrigin(t, serveIdentity)
 	expectRule(t, r, "R9112-3.2-04.01", "missing-host", "pass")
@@ -73,10 +83,33 @@ func TestInvalidLength(t *testing.T) {
 	expectRule(t, r, "R9112-6.3-07.04", "invalid-length", "pass")
 }
 
+// RFC 9112 sections 6.3 and 7.1. A complete chunked response ends
+// with an empty line after any trailer fields.
+func TestChunkedTrailers(t *testing.T) {
+	const response = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\na\r\n0123456789\r\n0\r\n"
+	for _, tc := range []struct{ trailers, want string }{
+		{"\r\n", "pass"},
+		{"X-Note: done\r\n\r\n", "pass"},
+		{"X-Note: done\r\n", "fail"},
+		{"Bad Name: done\r\n\r\n", "fail"},
+	} {
+		r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+			if q.Method == "OPTIONS" {
+				raw(t, w, response+tc.trailers)
+				return
+			}
+			serveIdentity(w, q)
+		})
+		expectRule(t, r, "R9112-7.1-01.01", "options", "pass")
+		expectRule(t, r, "R9112-7.1-02.01", "options", tc.want)
+		expectRule(t, r, "R9112-6.3-04.01", "options", tc.want)
+	}
+}
+
 func TestChunkedOutput(t *testing.T) {
 	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
 		if q.Method == "GET" && q.Host != "" {
-			raw(w, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\na\r\n0123456789\r\n0\r\n\r\n")
+			raw(t, w, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\na\r\n0123456789\r\n0\r\n\r\n")
 			return
 		}
 		serveIdentity(w, q)
@@ -111,7 +144,7 @@ func TestHTTP10ResponseRestrictions(t *testing.T) {
 func TestNotModified(t *testing.T) {
 	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
 		if q.Header.Get("If-None-Match") == "*" {
-			raw(w, "HTTP/1.1 304 Not Modified\r\nConnection: close\r\nContent-Length: 9\r\n\r\n")
+			raw(t, w, "HTTP/1.1 304 Not Modified\r\nConnection: close\r\nContent-Length: 9\r\n\r\n")
 			return
 		}
 		w.Header().Set("ETag", `"v1"`)
@@ -125,7 +158,7 @@ func TestNotModified(t *testing.T) {
 func TestNoContent(t *testing.T) {
 	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
 		if q.Method == "OPTIONS" {
-			raw(w, "HTTP/1.1 204 No Content\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+			raw(t, w, "HTTP/1.1 204 No Content\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
 			return
 		}
 		serveIdentity(w, q)
@@ -147,7 +180,7 @@ func TestEcho(t *testing.T) {
 			return
 		}
 		if q.URL.Path == "/echo" {
-			io.Copy(w, q.Body)
+			echoBody(w, q)
 			return
 		}
 		serveIdentity(w, q)
@@ -185,12 +218,7 @@ func TestLengthRequiredIsNotProofOfBadDecoding(t *testing.T) {
 				w.WriteHeader(411)
 				return
 			}
-			data, err := io.ReadAll(q.Body)
-			if err != nil {
-				w.WriteHeader(400)
-				return
-			}
-			w.Write(data)
+			echoCompleteBody(t, w, q)
 			return
 		}
 		serveIdentity(w, q)
@@ -207,7 +235,7 @@ func TestLengthRequiredIsNotProofOfBadDecoding(t *testing.T) {
 func TestHeaderEndingDoesNotInvalidateStatus(t *testing.T) {
 	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
 		if q.Method == "HEAD" {
-			raw(w, "HTTP/1.1 200 OK\r\nX-Note: normal\nConnection: close\r\n\r\n")
+			raw(t, w, "HTTP/1.1 200 OK\r\nX-Note: normal\nConnection: close\r\n\r\n")
 			return
 		}
 		serveIdentity(w, q)
@@ -219,7 +247,7 @@ func TestHeaderEndingDoesNotInvalidateStatus(t *testing.T) {
 func TestStatusRange(t *testing.T) {
 	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
 		if q.Method == "HEAD" {
-			raw(w, "HTTP/1.1 600 Custom\r\nConnection: close\r\n\r\n")
+			raw(t, w, "HTTP/1.1 600 Custom\r\nConnection: close\r\n\r\n")
 			return
 		}
 		serveIdentity(w, q)
@@ -250,7 +278,7 @@ func TestExtensionSyntax(t *testing.T) {
 	} {
 		r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
 			if q.Method == "OPTIONS" {
-				raw(w, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1"+tc.extension+"\r\nx\r\n0\r\n\r\n")
+				raw(t, w, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1"+tc.extension+"\r\nx\r\n0\r\n\r\n")
 				return
 			}
 			serveIdentity(w, q)
@@ -262,7 +290,7 @@ func TestExtensionSyntax(t *testing.T) {
 func TestPipelineMissingFinal(t *testing.T) {
 	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
 		if q.Method == "GET" && !q.Close {
-			raw(w, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n0123456789HTTP/1.1 103 Early Hints\r\n\r\n")
+			raw(t, w, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n0123456789HTTP/1.1 103 Early Hints\r\n\r\n")
 			return
 		}
 		serveIdentity(w, q)
@@ -282,7 +310,7 @@ func TestEchoControls(t *testing.T) {
 				w.WriteHeader(400)
 				return
 			}
-			io.Copy(w, q.Body)
+			echoBody(w, q)
 			return
 		}
 		if q.Header.Get("If-None-Match") != "" {
@@ -295,6 +323,19 @@ func TestEchoControls(t *testing.T) {
 	x := fixture(t, server, "/")
 	x.Suites["http1"][0].EchoPath = "/echo"
 	r := evaluate(t, x, Options{})
+	expectEchoGaps(t, r)
+	for _, f := range r.Findings {
+		if f.Scenario == "unfinished-chunks" {
+			t.Fatal("missing terminator requires a working chunked control")
+		}
+		if f.Scenario == "chunked-request" || f.Scenario == "chunked-mixed-case" {
+			t.Fatal("extension and case results require a working control")
+		}
+	}
+}
+
+func expectEchoGaps(t *testing.T, r Report) {
+	t.Helper()
 	// The unavailable chunked control and absent ETag leave these branches untested.
 	for id, mode := range map[string]string{
 		"R9112-8-01.01": "echo", "R9112-6.1-08.01": "echo", "R9112-7.2-01.01": "echo",
@@ -314,20 +355,13 @@ func TestEchoControls(t *testing.T) {
 			t.Errorf("%s has %d %s gaps in %s", id, count, state, mode)
 		}
 	}
-	for _, f := range r.Findings {
-		if f.Scenario == "unfinished-chunks" {
-			t.Fatal("missing terminator requires a working chunked control")
-		}
-		if f.Scenario == "chunked-request" || f.Scenario == "chunked-mixed-case" {
-			t.Fatal("extension and case results require a working control")
-		}
-	}
+
 }
 
 func TestFieldNormalization(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
 		if q.URL.Path == "/field" {
-			io.WriteString(w, q.Header.Get("X-Example"))
+			writeFixture(t, w, q.Header.Get("X-Example"))
 			return
 		}
 		serveIdentity(w, q)
@@ -351,39 +385,14 @@ func TestFieldNormalization(t *testing.T) {
 // status. The closure and the status code have separate RFC duties.
 func TestMalformedFieldOutcomes(t *testing.T) {
 	server := httptest.NewUnstartedServer(http.HandlerFunc(serveIdentity))
-	defer server.Listener.Close()
+	defer closeFixture(t, server.Listener)
 	go func() {
 		for {
 			c, err := server.Listener.Accept()
 			if err != nil {
 				return
 			}
-			go func() {
-				defer c.Close()
-				b := bufio.NewReader(c)
-				var request string
-				for {
-					line, err := b.ReadString('\n')
-					if err != nil {
-						return
-					}
-					request += line
-					if line == "\r\n" {
-						break
-					}
-				}
-				if strings.Contains(request, "\r\nX-Example\r\n") {
-					io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
-					c.SetReadDeadline(time.Now().Add(5 * time.Second))
-					io.Copy(io.Discard, c)
-					return
-				}
-				if strings.Contains(request, "Content-Length: invalid") {
-					io.WriteString(c, "HTTP/1.1 422 Unknown\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
-					return
-				}
-				io.WriteString(c, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 10\r\n\r\n0123456789")
-			}()
+			go serveMalformedField(t, c)
 		}
 	}()
 	report := evaluate(t, fixture(t, server, "/"), Options{Timeout: 300 * time.Millisecond})
@@ -393,10 +402,46 @@ func TestMalformedFieldOutcomes(t *testing.T) {
 	expectRule(t, report, "R9112-6.3-07.03", "invalid-length", "fail")
 }
 
+func waitForClientClose(t *testing.T, c net.Conn) {
+	if err := c.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Error(err)
+		return
+	}
+	// Hold the connection open until the client disconnects or our deadline expires.
+	_, _ = io.Copy(io.Discard, c)
+}
+
+func serveMalformedField(t *testing.T, c net.Conn) {
+	defer closeFixture(t, c)
+	b := bufio.NewReader(c)
+	var request strings.Builder
+	for {
+		line, err := b.ReadString('\n')
+		if err != nil {
+			return
+		}
+		request.WriteString(line)
+		if line == "\r\n" {
+			break
+		}
+	}
+
+	if strings.Contains(request.String(), "\r\nX-Example\r\n") {
+		writeFixture(t, c, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+		waitForClientClose(t, c)
+		return
+	}
+	if strings.Contains(request.String(), "Content-Length: invalid") {
+		writeFixture(t, c, "HTTP/1.1 422 Unknown\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+		return
+	}
+	writeFixture(t, c, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 10\r\n\r\n0123456789")
+}
+
 func TestChangedControl(t *testing.T) {
 	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
 		if q.Header.Get("If-None-Match") != "" {
-			raw(w, "HTTP/1.1 304 Not Modified\r\nETag: \"changed\"\r\nContent-Length: 3\r\nConnection: close\r\n\r\n")
+			raw(t, w, "HTTP/1.1 304 Not Modified\r\nETag: \"changed\"\r\nContent-Length: 3\r\nConnection: close\r\n\r\n")
 			return
 		}
 		w.Header().Set("ETag", `"stable"`)
@@ -454,7 +499,7 @@ func TestRange(t *testing.T) {
 		if q.Header.Get("Range") == "bytes=0-0" {
 			w.Header().Set("Content-Range", "bytes 0-0/10")
 			w.WriteHeader(206)
-			io.WriteString(w, "9")
+			writeFixture(t, w, "9")
 			return
 		}
 		serveIdentity(w, q)
@@ -469,7 +514,7 @@ func TestRangeMetadata(t *testing.T) {
 		if q.Header.Get("Range") != "" {
 			w.Header().Set("Content-Range", "bytes 0-0/10")
 			w.WriteHeader(206)
-			io.WriteString(w, "0")
+			writeFixture(t, w, "0")
 			return
 		}
 		w.Header().Set("Cache-Control", "private")
@@ -497,7 +542,7 @@ func TestRangeConditions(t *testing.T) {
 func TestTEPreference(t *testing.T) {
 	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
 		if q.Header.Get("TE") != "" {
-			raw(w, "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\nConnection: close\r\n\r\n0\r\n\r\n")
+			raw(t, w, "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\nConnection: close\r\n\r\n0\r\n\r\n")
 			return
 		}
 		serveIdentity(w, q)
@@ -515,9 +560,9 @@ func TestRuleAttribution(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
 		switch q.URL.Path {
 		case "/echo":
-			io.Copy(w, q.Body)
+			echoBody(w, q)
 		case "/field":
-			io.WriteString(w, q.Header.Get("X-Example"))
+			writeFixture(t, w, q.Header.Get("X-Example"))
 		default:
 			serveIdentity(w, q)
 		}
@@ -551,7 +596,7 @@ func TestRuleAttribution(t *testing.T) {
 func TestDelimitation(t *testing.T) {
 	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
 		if q.Method == "OPTIONS" {
-			raw(w, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1\r\nx\r\n0\r\n\r\n")
+			raw(t, w, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1\r\nx\r\n0\r\n\r\n")
 			return
 		}
 		serveIdentity(w, q)
@@ -574,7 +619,7 @@ func TestRequestGrammar(t *testing.T) {
 func TestResetContent(t *testing.T) {
 	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
 		if q.Method == "OPTIONS" {
-			raw(w, "HTTP/1.1 205 Reset Content\r\nConnection: close\r\nContent-Length: 1\r\n\r\nx")
+			raw(t, w, "HTTP/1.1 205 Reset Content\r\nConnection: close\r\nContent-Length: 1\r\n\r\nx")
 			return
 		}
 		serveIdentity(w, q)
@@ -660,14 +705,20 @@ func TestFramingGapsWithoutEcho(t *testing.T) {
 	}
 }
 
+func echoCompleteBody(t *testing.T, w http.ResponseWriter, q *http.Request) {
+	data, err := io.ReadAll(q.Body)
+	if err != nil {
+		w.WriteHeader(400)
+		return
+	}
+	if _, err := w.Write(data); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestUnimplementedFramingCoverage(t *testing.T) {
 	r := echoOrigin(t, func(w http.ResponseWriter, q *http.Request) {
-		data, err := io.ReadAll(q.Body)
-		if err != nil {
-			w.WriteHeader(400)
-			return
-		}
-		w.Write(data)
+		echoCompleteBody(t, w, q)
 	})
 	// Only the two partial rules also have findings outside echo.
 	want := map[string]string{
@@ -702,7 +753,9 @@ func TestTruncatedEcho(t *testing.T) {
 				w.WriteHeader(400)
 				return
 			}
-			w.Write(data)
+			if _, err := w.Write(data); err != nil {
+				t.Error(err)
+			}
 		})
 		outcome := "pass"
 		if !reject {
@@ -716,13 +769,13 @@ func TestTruncatedEcho(t *testing.T) {
 }
 
 func TestTransferCodingErrors(t *testing.T) {
-	r := echoOrigin(t, func(w http.ResponseWriter, q *http.Request) { io.Copy(w, q.Body) })
+	r := echoOrigin(t, echoBody)
 	expectRule(t, r, "R9112-6.1-08.01", "unknown-coding", "pass")
 	expectRule(t, r, "R9112-7.1-04.01", "chunked-parameter", "pass")
 }
 
 func TestLengthAlternatives(t *testing.T) {
-	r := echoOrigin(t, func(w http.ResponseWriter, q *http.Request) { io.Copy(w, q.Body) })
+	r := echoOrigin(t, echoBody)
 	for _, g := range r.Gaps {
 		if g.Rule == "R9112-6.3-07.02" && g.State == "inapplicable" {
 			return
@@ -732,7 +785,7 @@ func TestLengthAlternatives(t *testing.T) {
 }
 
 func TestCompression(t *testing.T) {
-	r := echoOrigin(t, func(w http.ResponseWriter, q *http.Request) { io.Copy(w, q.Body) })
+	r := echoOrigin(t, echoBody)
 	for _, name := range []string{"compress", "x-compress", "gzip", "x-gzip", "deflate"} {
 		found := false
 		for _, g := range r.Gaps {
@@ -760,7 +813,7 @@ func TestSelfLink(t *testing.T) {
 			if wrong && q.URL.IsAbs() {
 				host = "two.test"
 			}
-			io.WriteString(w, "http://"+host+q.URL.RequestURI())
+			writeFixture(t, w, "http://"+host+q.URL.RequestURI())
 		}))
 		defer s.Close()
 		target, err := contracts.Parse([]byte(`{"revision":"origin-1","container":"origin","targetRevision":"demo",
@@ -818,7 +871,7 @@ func mediaFixture(t *testing.T, media, encoding, body string) Report {
 			w.Header().Set("Content-Transfer-Encoding", encoding)
 		}
 		w.Header().Set("MIME-Version", "1.0")
-		io.WriteString(w, body)
+		writeFixture(t, w, body)
 	}))
 	defer s.Close()
 	target := fixture(t, s, "/")
@@ -863,7 +916,7 @@ func TestMIMELineRules(t *testing.T) {
 }
 
 func TestEchoOptions(t *testing.T) {
-	r := echoOrigin(t, func(w http.ResponseWriter, q *http.Request) { io.Copy(w, q.Body) })
+	r := echoOrigin(t, echoBody)
 	expectRule(t, r, "R9112-6-01.01", "options-body", "pass")
 }
 
@@ -880,7 +933,7 @@ func TestNonPersistent(t *testing.T) {
 				if signal {
 					field = "Connection: close\r\n"
 				}
-				raw(w, "HTTP/1.1 200 OK\r\n"+field+"Content-Length: 10\r\n\r\n"+identity)
+				raw(t, w, "HTTP/1.1 200 OK\r\n"+field+"Content-Length: 10\r\n\r\n"+identity)
 				return
 			}
 			serveIdentity(w, q)
@@ -902,7 +955,7 @@ func TestNonPersistent(t *testing.T) {
 func TestReplyAfterSignaledClose(t *testing.T) {
 	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
 		if !q.Close && q.RequestURI == "/file" && q.Method == "GET" && q.Proto == "HTTP/1.1" {
-			raw(w, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 10\r\n\r\n"+identity+"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 10\r\n\r\n")
+			raw(t, w, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 10\r\n\r\n"+identity+"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 10\r\n\r\n")
 			return
 		}
 		serveIdentity(w, q)
@@ -921,12 +974,16 @@ func TestEnclosedField(t *testing.T) {
 				serveIdentity(w, q)
 				return
 			}
-			b, _ := io.ReadAll(q.Body)
-			if strings.Contains(string(b), "X-Example: normal") {
-				io.WriteString(w, "normal")
+			b, err := io.ReadAll(q.Body)
+			if err != nil {
+				t.Error(err)
 				return
 			}
-			io.WriteString(w, value)
+			if strings.Contains(string(b), "X-Example: normal") {
+				writeFixture(t, w, "normal")
+				return
+			}
+			writeFixture(t, w, value)
 		}))
 		defer s.Close()
 		target := fixture(t, s, "/")
@@ -943,7 +1000,7 @@ func TestEnclosedField(t *testing.T) {
 func TestObservedTimeout(t *testing.T) {
 	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
 		if q.Method == "OPTIONS" {
-			raw(w, "HTTP/1.1 408 Request Timeout\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+			raw(t, w, "HTTP/1.1 408 Request Timeout\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 			return
 		}
 		serveIdentity(w, q)
@@ -971,7 +1028,7 @@ func TestAlternateReadiness(t *testing.T) {
 			return
 		}
 		if q.URL.Path == "/self" {
-			io.WriteString(w, "http://"+q.Host+q.URL.RequestURI())
+			writeFixture(t, w, "http://"+q.Host+q.URL.RequestURI())
 			return
 		}
 		serveIdentity(w, q)
@@ -1052,7 +1109,7 @@ func TestOptionalDispatch(t *testing.T) {
 		}
 		found := false
 		for _, g := range r.Gaps {
-			if g.Rule == "R9112-3.2.4-01.01" && g.State == "unobservable" && strings.Contains(g.Reason, fmt.Sprint(status)) {
+			if g.Rule == "R9112-3.2.4-01.01" && g.State == "unobservable" && strings.Contains(g.Reason, strconv.Itoa(status)) {
 				found = true
 			}
 		}
@@ -1066,10 +1123,12 @@ func TestSilentUploadClose(t *testing.T) {
 	r := echoOrigin(t, func(w http.ResponseWriter, q *http.Request) {
 		data, err := io.ReadAll(q.Body)
 		if err != nil {
-			raw(w, "")
+			raw(t, w, "")
 			return
 		}
-		w.Write(data)
+		if _, err := w.Write(data); err != nil {
+			t.Error(err)
+		}
 	})
 	expectRule(t, r, "R9112-6.3-09.01", "short-upload", "pass")
 	expectRule(t, r, "R9112-6.3-09.02", "short-upload", "pass")
@@ -1094,58 +1153,63 @@ func TestConnectionEnd(t *testing.T) {
 		{"unfinished response", "Transfer-Encoding: chunked\r\n\r\n1\r\nx\r\n", "EOF", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
-				if q.Method != "OPTIONS" {
-					if q.Header.Get("If-None-Match") == "*" {
-						w.WriteHeader(304)
-						return
-					}
-					serveIdentity(w, q)
-					return
-				}
-				c, _, err := w.(http.Hijacker).Hijack()
-				if err != nil {
-					t.Error(err)
-					return
-				}
-				defer c.Close()
-				io.WriteString(c, "HTTP/1.1 200 OK\r\nConnection: close\r\n"+tc.reply)
-				switch tc.end {
-				case "TCP reset":
-					if err := c.(*net.TCPConn).SetLinger(0); err != nil {
-						t.Error(err)
-					}
-				case "timeout":
-					c.SetReadDeadline(time.Now().Add(5 * time.Second))
-					io.Copy(io.Discard, c)
-				}
-			}))
+			server := httptest.NewServer(connectionEndHandler(t, tc.reply, tc.end))
 			defer server.Close()
 			r := evaluate(t, fixture(t, server, "/file"), Options{Timeout: 300 * time.Millisecond})
 			if r.ExitCode() != tc.exit {
 				t.Fatalf("exit %d, want %d", r.ExitCode(), tc.exit)
 			}
 			for _, rule := range []string{"R9112-9.6-02.01", "R9112-9.6-04.01"} {
-				found := false
-				if tc.exit != 0 {
-					for _, g := range r.Gaps {
-						if g.Rule == rule && g.State == "blocked" && strings.Contains(g.Reason, "options") && strings.Contains(g.Reason, tc.end) {
-							found = true
-						}
-					}
-				} else {
-					for _, f := range r.Findings {
-						if f.Rule == rule && f.Scenario == "options" && f.Outcome == "pass" && strings.Contains(f.Observed, tc.end) {
-							found = true
-						}
-					}
-				}
-				if !found {
-					t.Fatalf("%s not reported for %s", tc.end, rule)
-				}
+				expectConnectionEnd(t, r, rule, tc.end, tc.exit != 0)
 			}
 		})
 	}
+}
+
+func connectionEndHandler(t *testing.T, reply, end string) http.HandlerFunc {
+	return func(w http.ResponseWriter, q *http.Request) {
+		if q.Method != "OPTIONS" {
+			if q.Header.Get("If-None-Match") == "*" {
+				w.WriteHeader(304)
+				return
+			}
+			serveIdentity(w, q)
+			return
+		}
+		c, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer closeFixture(t, c)
+		writeFixture(t, c, "HTTP/1.1 200 OK\r\nConnection: close\r\n"+reply)
+		switch end {
+		case "TCP reset":
+			if err := c.(*net.TCPConn).SetLinger(0); err != nil {
+				t.Error(err)
+			}
+		case "timeout":
+			waitForClientClose(t, c)
+		}
+	}
+}
+
+func expectConnectionEnd(t *testing.T, r Report, rule, end string, blocked bool) {
+	t.Helper()
+	if blocked {
+		for _, g := range r.Gaps {
+			if g.Rule == rule && g.State == "blocked" && strings.Contains(g.Reason, "options") && strings.Contains(g.Reason, end) {
+				return
+			}
+		}
+	} else {
+		for _, f := range r.Findings {
+			if f.Rule == rule && f.Scenario == "options" && f.Outcome == "pass" && strings.Contains(f.Observed, end) {
+				return
+			}
+		}
+	}
+	t.Fatalf("%s not reported for %s", end, rule)
 }
 
 func TestOriginClock(t *testing.T) {
@@ -1181,10 +1245,12 @@ func TestIncompleteUploadReply(t *testing.T) {
 	r := echoOrigin(t, func(w http.ResponseWriter, q *http.Request) {
 		data, err := io.ReadAll(q.Body)
 		if err != nil {
-			raw(w, "HTTP/1.1 400 Bad Request\r\nContent-Length: 8\r\n\r\nab")
+			raw(t, w, "HTTP/1.1 400 Bad Request\r\nContent-Length: 8\r\n\r\nab")
 			return
 		}
-		w.Write(data)
+		if _, err := w.Write(data); err != nil {
+			t.Error(err)
+		}
 	})
 	for _, f := range r.Findings {
 		if f.Scenario == "short-upload" || f.Scenario == "unfinished-chunks" {
@@ -1220,5 +1286,52 @@ func TestIndeterminateDispatch(t *testing.T) {
 	}
 	if r.ExitCode() != 0 {
 		t.Errorf("exit %d", r.ExitCode())
+	}
+}
+
+// RFC 9112 sections 10.1 and 10.2. Incomplete enclosed messages do not
+// establish the number of messages in a representation.
+func TestEnclosedBoundaries(t *testing.T) {
+	for _, tc := range []struct{ media, body, id string }{
+		{"message/http", "HTTP/1.1 200 OK\r\n", "R9112-10.1-01.01"},
+		{"application/http", "GET / HTTP/1.1\r\n", "R9112-10.2-01.01"},
+	} {
+		r := mediaFixture(t, tc.media, "binary", tc.body)
+		expectCoverageGap(t, r, tc.id, "blocked")
+	}
+}
+
+// RFC 9112 Appendix B.1 distinguishes duplicate declarations from a
+// single MIME version that the validator cannot interpret.
+func TestMIMEVersionEvidence(t *testing.T) {
+	for _, versions := range [][]string{{"1.0", "1.0"}, {"2.0"}} {
+		r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+			w.Header().Set("Content-Type", "text/plain")
+			for _, version := range versions {
+				w.Header().Add("MIME-Version", version)
+			}
+			serveIdentity(w, q)
+		})
+		if len(versions) > 1 {
+			expectRule(t, r, "R9112-B.1-01.02", "get", "fail")
+		} else {
+			expectCoverageGap(t, r, "R9112-B.1-01.02", "blocked")
+		}
+	}
+}
+
+// RFC 9110 section 7.6.1. Connection options are scoped to one hop.
+func TestConnectionOptions(t *testing.T) {
+	for _, tc := range []struct{ options, nomination, metadata string }{
+		{"keep-alive, close", "pass", "pass"},
+		{"etag, close", "fail", "fail"},
+	} {
+		r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+			w.Header().Set("Keep-Alive", "timeout=5")
+			w.Header().Set("Connection", tc.options)
+			serveIdentity(w, q)
+		})
+		expectRule(t, r, "R9110-7.6.1-01.01", "get", tc.nomination)
+		expectRule(t, r, "R9110-7.6.1-02.01", "get", tc.metadata)
 	}
 }

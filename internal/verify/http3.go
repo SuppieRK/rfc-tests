@@ -4,7 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"fmt"
+	"errors"
 	"io"
 
 	"github.com/quic-go/qpack"
@@ -32,12 +32,13 @@ func (o Options) frames3(ctx context.Context, j contracts.Job, method string) (e
 	if err != nil {
 		return exchange{}, err
 	}
-	defer conn.CloseWithError(0x100, "")
-	stop := context.AfterFunc(ctx, func() { conn.CloseWithError(0x100, "") })
+	closeConn := func() { _ = conn.CloseWithError(0x100, "") }
+	defer closeConn()
+	stop := context.AfterFunc(ctx, closeConn)
 	defer stop()
 	state := conn.ConnectionState()
 	if state.TLS.NegotiatedProtocol != "h3" || state.Version != quic.Version1 {
-		return exchange{}, fmt.Errorf("expected h3 over QUIC v1")
+		return exchange{}, errors.New("expected h3 over QUIC v1")
 	}
 	tr := http3.Transport{}
 	tr.NewClientConn(conn)
@@ -49,30 +50,34 @@ func (o Options) frames3(ctx context.Context, j contracts.Job, method string) (e
 	if err = stream.SetDeadline(deadline); err != nil {
 		return exchange{}, err
 	}
+	if err := writeRequest3(stream, requestFields(req)); err != nil {
+		return exchange{}, err
+	}
+	return readResponse3(bufio.NewReader(stream), contentLimit(j, method))
+}
+
+func writeRequest3(stream io.WriteCloser, fields []wireField) error {
 	var body bytes.Buffer
 	enc := qpack.NewEncoder(&body)
-	for _, h := range requestFields(req) {
-		if err = enc.WriteField(qpack.HeaderField{Name: h.name, Value: h.value}); err != nil {
-			return exchange{}, err
+	for _, h := range fields {
+		if err := enc.WriteField(qpack.HeaderField{Name: h.name, Value: h.value}); err != nil {
+			return err
 		}
 	}
-	if err = enc.Close(); err != nil {
-		return exchange{}, err
+	if err := enc.Close(); err != nil {
+		return err
 	}
 	header := quicvarint.Append([]byte{1}, uint64(body.Len()))
-	if _, err = stream.Write(append(header, body.Bytes()...)); err != nil {
-		return exchange{}, err
+	if _, err := stream.Write(append(header, body.Bytes()...)); err != nil {
+		return err
 	}
-	if err = stream.Close(); err != nil {
-		return exchange{}, err
-	}
+	return stream.Close()
+}
 
-	x := exchange{protocol: "HTTP/3"}
-	limit := contentLimit(j, method)
-
-	r := bufio.NewReader(stream)
-	for n := 0; n < 128; n++ {
-		if _, err = r.Peek(1); err == io.EOF && x.status != 0 {
+func readResponse3(r *bufio.Reader, limit int) (exchange, error) {
+	x := exchange{protocol: protocolHTTP3}
+	for range 128 {
+		if _, err := r.Peek(1); errors.Is(err, io.EOF) && x.status != 0 {
 			return x, nil
 		}
 		kind, err := quicvarint.Read(r)
@@ -83,56 +88,63 @@ func (o Options) frames3(ctx context.Context, j contracts.Job, method string) (e
 		if err != nil {
 			return x, err
 		}
-		switch kind {
-		case 0: // DATA. One actual content octet is enough to contradict HEAD.
-			if x.status == 0 {
-				return x, fmt.Errorf("DATA before final response")
-			}
-			b := make([]byte, min(size, uint64(limit+1-len(x.data))))
-			count, err := io.ReadFull(r, b)
-			x.data = append(x.data, b[:count]...)
-			if len(x.data) > limit {
-				return x, nil
-			}
-			if err != nil {
-				return x, err
-			}
-		case 1: // HEADERS. No dynamic QPACK table was advertised.
-			if size > 64<<10 {
-				return x, fmt.Errorf("header block limit reached")
-			}
-			block := make([]byte, size)
-			if _, err = io.ReadFull(r, block); err != nil {
-				return x, err
-			}
-			decode := qpack.NewDecoder().Decode(block)
-			var fields []wireField
-			decoded := 0
-			for {
-				h, err := decode()
-				if err == io.EOF {
-					break
-				}
-				if err != nil {
-					return x, err
-				}
-				decoded += len(h.Name) + len(h.Value) + 32
-				if decoded > 64<<10 {
-					return x, fmt.Errorf("decoded header limit reached")
-				}
-				fields = append(fields, wireField{h.Name, h.Value})
-			}
-			if err = x.addSection(fields); err != nil {
-				return x, err
-			}
-		default:
-			if size > 64<<10 {
-				return x, fmt.Errorf("frame observation limit reached")
-			}
-			if _, err = io.CopyN(io.Discard, r, int64(size)); err != nil {
-				return x, err
-			}
+		err = x.frame3(r, kind, size, limit)
+		if len(x.data) > limit {
+			return x, nil
+		}
+		if err != nil {
+			return x, err
 		}
 	}
-	return x, fmt.Errorf("frame observation limit reached")
+	return x, errors.New("frame observation limit reached")
+}
+
+func (x *exchange) frame3(r io.Reader, kind, size uint64, limit int) error {
+	switch kind {
+	case 0: // DATA. One actual content octet is enough to contradict HEAD.
+		if x.status == 0 {
+			return errors.New("DATA before final response")
+		}
+		b := make([]byte, min(size, uint64(limit+1-len(x.data))))
+		count, err := io.ReadFull(r, b)
+		x.data = append(x.data, b[:count]...)
+		return err
+	case 1:
+		return x.headers3(r, size)
+	default:
+		if size > 64<<10 {
+			return errors.New("frame observation limit reached")
+		}
+		_, err := io.CopyN(io.Discard, r, int64(size))
+		return err
+	}
+}
+
+// HEADERS. No dynamic QPACK table was advertised.
+func (x *exchange) headers3(r io.Reader, size uint64) error {
+	if size > 64<<10 {
+		return errors.New("header block limit reached")
+	}
+	block := make([]byte, size)
+	if _, err := io.ReadFull(r, block); err != nil {
+		return err
+	}
+	decode := qpack.NewDecoder().Decode(block)
+	var fields []wireField
+	decoded := 0
+	for {
+		h, err := decode()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		decoded += len(h.Name) + len(h.Value) + 32
+		if decoded > 64<<10 {
+			return errors.New("decoded header limit reached")
+		}
+		fields = append(fields, wireField{h.Name, h.Value})
+	}
+	return x.addSection(fields)
 }

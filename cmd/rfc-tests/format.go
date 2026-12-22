@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -67,7 +68,7 @@ func render(r verify.Report, format string, verbose bool) ([]byte, error) {
 	case "text", "markdown":
 		return readable(r, format == "markdown", verbose), nil
 	default:
-		return nil, fmt.Errorf("invalid report format")
+		return nil, errors.New("invalid report format")
 	}
 }
 
@@ -91,7 +92,7 @@ func csvReport(r verify.Report) ([]byte, error) {
 		if s.Observed != nil {
 			v = *s.Observed
 		}
-		record := append(prefix[:len(prefix):len(prefix)], a.kind, strconv.Itoa(a.scope), s.Category, s.Endpoint, s.Path, s.Mode, s.Protocol, v, s.Gate, a.standard, a.id, a.scenario, a.outcome, a.expected, a.observed, a.reason, a.source, a.producer, a.caseID, a.evidence, strconv.FormatBool(r.InventoryComplete), r.FailOn, a.level, a.condition, a.requirement, strings.Join(a.related, " "))
+		record := append(slices.Clip(prefix), a.kind, strconv.Itoa(a.scope), s.Category, s.Endpoint, s.Path, s.Mode, s.Protocol, v, s.Gate, a.standard, a.id, a.scenario, a.outcome, a.expected, a.observed, a.reason, a.source, a.producer, a.caseID, a.evidence, strconv.FormatBool(r.InventoryComplete), r.FailOn, a.level, a.condition, a.requirement, strings.Join(a.related, " "))
 		for i, s := range record {
 			if s != "" && strings.ContainsAny(s[:1], "=+-@\t\r\n") {
 				record[i] = "'" + s
