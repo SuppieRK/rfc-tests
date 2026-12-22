@@ -1,6 +1,7 @@
 package verify
 
 import (
+	"cmp"
 	"strings"
 
 	rfctests "github.com/SuppieRK/rfc-tests"
@@ -22,7 +23,7 @@ var sharedHTTP = strings.Fields(`
     R9110-15.4.5-09.01 R9110-13.1.3-02.04 R9110-13.2.2-06.02 R9110-13.1.5-03.01
     R9110-15.3.7.2-01.01 R9110-15.3.7.2-01.02 R9110-15.3.7.2-01.03 R9110-15.3.7.2-01.04
     R9110-15.3.7.2-04.01 R9110-8.6-08.01 R9110-8.6-09.01 R9110-15-01.01
-    R9110-15.3.5-01.02 R9110-15.3.6-01.02
+    R9110-15.3.5-01.02 R9110-15.3.6-01.02 R9110-5.3-01.01
 `)
 var sharedWS = strings.Fields(`R6455-5.2-02.01 R6455-5.5-01.01 R6455-5.5-01.02 R6455-5.5.1-01.02 R6455-5.5.1-01.03
  R6455-7.4.1-03.02 R6455-7.4.1-03.03 R6455-7.4.1-03.04 R6455-5.5.2-02.01 R6455-5.5.3-01.01
@@ -32,11 +33,15 @@ var sharedWS = strings.Fields(`R6455-5.2-02.01 R6455-5.5-01.01 R6455-5.5-01.02 R
 var plannedRules = map[string][]string{
 	"http2": append(strings.Fields(`R9113-6.7-02.01 R9113-3.3-01.02 R9113-3.4-02.01 R9113-3.4-02.02 R9113-4.1-02.01
  R9113-8.2-01.01 R9113-8.2.2-01.01 R9113-8.3-01.01 R9113-8.3-01.02 R9113-8.3-01.03 R9113-8.3-01.04 R9113-8.3.2-01.01
- R9113-8.1.1-01.01 R9113-8.1.1-02.01 R9113-8.2.1-02.01 R9113-8.2.2-02.01 R9113-8.3-02.01 R9113-8.3.1-02.01`), sharedHTTP...),
+ R9113-8.1.1-01.01 R9113-8.1.1-01.02 R9113-8.1.1-02.01 R9113-8.2.1-02.01 R9113-8.2.1-03.01 R9113-8.2.2-02.01
+ R9113-8.3-02.01 R9113-8.3.1-02.01`), sharedHTTP...),
 	"http3": append(strings.Fields(`R9114-6.2.1-01.02 R9114-7.2.4-03.01 R9114-3.2-01.01 R9114-3.2-01.02 R9114-4.2-01.01 R9114-4.2-02.01
- R9114-4.3-01.01 R9114-4.3-01.02 R9114-4.3-01.03 R9114-4.3-02.01 R9114-4.3.2-01.01`), sharedHTTP...),
-	"sse":              strings.Fields("SSE-01 SSE-02 SSE-03 SSE-04 SSE-05 SSE-06 SSE-07"),
-	"upgrade":          append([]string{"R6455-4.2.2-08.01", "R6455-4.2.2-08.02", "R6455-4.2.2-08.03", "R6455-4.2.2-09.04", "R6455-5.5.1-05.01"}, sharedWS...),
+ R9114-4.3-01.01 R9114-4.3-01.02 R9114-4.3-01.03 R9114-4.3-02.01 R9114-4.3.2-01.01
+ R9114-4.1.2-01.01 R9114-4.1.2-02.01 R9114-4.1.2-03.01 R9114-4.2-03.01 R9114-4.2-04.01 R9114-4.3-03.01 R9114-4.3.1-01.01
+ R9114-10.3-01.01`), sharedHTTP...),
+	"sse": strings.Fields("SSE-01 SSE-02 SSE-03 SSE-04 SSE-05 SSE-06 SSE-07"),
+	"upgrade": append([]string{"R6455-4.2.2-08.01", "R6455-4.2.2-08.02", "R6455-4.2.2-08.03", "R6455-4.2.2-09.04", "R6455-5.5.1-05.01",
+		openingRule, openingVersionRule, supportedVersionRule}, sharedWS...),
 	"extended-connect": append([]string{"R8441-5-04.01", "R8441-5-02.01", "R8441-5-02.03", "R8441-5-05.01", "R9220-3-04.01", "R9220-3-04.02", "R8441-5-05.02"}, sharedWS...),
 	"http": append(strings.Fields(`
     R9110-15.2-01.01 R9110-15.2-01.02 R9110-6.1-01.02 R9110-7.6.1-01.01
@@ -121,50 +126,38 @@ func selectedRule(j contracts.Job, id string) bool {
 	return true
 }
 
-// EchoRouteRequired is the reason for framing rules that the default file
-// checks cannot cover. The readable reports name these rules.
-const EchoRouteRequired = "Requires an echo route"
-
-// RFC 9112 sections 6.3 and 7.1. Some framing decisions show only in echoed
-// content. Name them on the first file of an endpoint without an echo route.
-func (r *Report) echoGaps() {
-	reported := map[string]bool{}
-	for _, s := range r.Scopes {
-		if s.Category == "http1" && s.Mode == "echo" {
-			reported[s.Endpoint] = true
-		}
+// Name the plan for a scope. HTTP/1.1 and WebSocket modes have their own.
+func planName(j contracts.Job) string {
+	switch j.Category {
+	case "http1":
+		return cmp.Or(j.Fixture.Mode, "http")
+	case "websocket":
+		return j.Fixture.Mode
 	}
-	for i, s := range r.Scopes {
-		if s.Category == "http1" && s.Mode == "http" && !reported[s.Endpoint] {
-			reported[s.Endpoint] = true
-			for _, id := range []string{codingPrecedenceRule, chunkOverflowRule} {
-				r.gap(i, id, "not-exercised", EchoRouteRequired)
-			}
-		}
-	}
+	return j.Category
 }
 
 // Track coverage separately from failure counts. A passing observation
 // and a failing one for the same rule still count as one violation.
 func (r *Report) summarize(jobs []contracts.Job) {
-	r.echoGaps()
 	covered := r.countViolations()
+	r.routeGaps(jobs, covered)
 	for i, j := range jobs {
 		scope := r.Scopes[i]
 		r.protocolGaps(i, j.Category)
-		category := j.Category
-		if category == "http1" || category == "websocket" {
-			category = scope.Mode
-		}
 		state, reason := "not-exercised", "No observation exercised this rule in the selected scope"
 		if scope.Gate == "blocked" {
 			state, reason = "blocked", scope.Reason
 		}
-		for _, id := range plannedRules[category] {
-			if !selectedRule(j, id) || covered[scopeRule{i, id}] {
+		for _, id := range plannedRules[planName(j)] {
+			if covered[scopeRule{i, id}] {
 				continue
 			}
-			r.gap(i, id, state, reason)
+			if selectedRule(j, id) {
+				r.gap(i, id, state, reason)
+			} else if left, why := unselected(j, id); left != "" {
+				r.gap(i, id, left, why)
+			}
 		}
 	}
 }
@@ -176,7 +169,7 @@ func (r *Report) protocolGaps(i int, category string) {
 	case "http2":
 		ids = []string{"R9113-5.1-02.01", "R9113-6.9-01.01", "R9113-4.2-02.01", "R7541-4.2-01.01"}
 	case "http3":
-		ids = []string{"R9114-6.2.1-03.01", "R9114-7.1-02.01", "R9114-4.1.2-03.01", "R9114-5.2-06.02", "R9204-2.1.2-02.01", "R9000-4.5-03.01"}
+		ids = []string{"R9114-6.2.1-03.01", "R9114-7.1-02.01", "R9114-5.2-06.02", "R9204-2.1.2-02.01", "R9000-4.5-03.01"}
 	}
 	for _, id := range ids {
 		rule := rfctests.LookupRule(id)

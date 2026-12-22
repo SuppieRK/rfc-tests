@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"unicode/utf8"
 
 	"github.com/gobwas/ws"
@@ -141,11 +142,12 @@ func (c socket) text(tc textCase) (sent int, err error) {
 	return len(tc.payload), err
 }
 
-// A remote QUIC STOP_SENDING ends writes only. The read side still
-// has to establish a Close, stream reset or FIN.
+// A remote QUIC STOP_SENDING ends writes only. A peer that closed its TCP
+// connection causes EPIPE or a reset. The read side still has to establish a
+// Close, stream reset or FIN.
 func peerStoppedReading(err error) bool {
 	e, ok := errors.AsType[*quic.StreamError](err)
-	return ok && e.Remote || connectionReset(err) || errors.Is(err, io.ErrClosedPipe)
+	return ok && e.Remote || connectionReset(err) || errors.Is(err, syscall.EPIPE) || errors.Is(err, io.ErrClosedPipe)
 }
 
 // Reassemble a bounded message, allowing control frames between fragments.
@@ -363,6 +365,9 @@ func (r *Report) webSocket(ctx context.Context, o Options, i int, j contracts.Jo
 	control := audit{r, i, "unfragmented", j.Binding.Protocol + " " + j.Fixture.Path + " single-frame text control"}
 	matched := control.unfragmentedEcho(ctx, o, j)
 	r.checkInvalidFrames(ctx, o, i, j)
+	if j.Binding.Protocol == http11 {
+		r.checkOpenings(ctx, o, i, j)
+	}
 	client, err := startCases(ctx, o.Timeout)
 	if err != nil {
 		r.gap(i, "Autobahn", "blocked", "Autobahn client unavailable, local observations only: "+err.Error())

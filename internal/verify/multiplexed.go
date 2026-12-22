@@ -28,6 +28,13 @@ func (x exchange) identity(j contracts.Job) bool {
 	return x.status == 200 && x.readErr == nil && (coding == "" || strings.EqualFold(coding, "identity")) && strings.EqualFold(hex.EncodeToString(x.data), j.Fixture.IdentityHex)
 }
 
+func (o Options) streamExchange(ctx context.Context, j contracts.Job, r streamRequest) (exchange, error) {
+	if j.Category == "http2" {
+		return o.exchange2(ctx, j, r)
+	}
+	return o.exchange3(ctx, j, r)
+}
+
 func (o Options) httpExchange(ctx context.Context, j contracts.Job, method string, extra ...wireField) (exchange, error) {
 	if j.Category == "http2" {
 		return o.frames2(ctx, j, method, nil, extra...)
@@ -58,6 +65,7 @@ func (r *Report) multiplexed(ctx context.Context, o Options, i int, j contracts.
 	a = audit{r, i, "get", fmt.Sprintf("%s GET %s matched %d known bytes", get.protocol, j.Fixture.Path, len(get.data))}
 	a.check("R9110-9.1-05.01", "Support GET", "200 and matching content", true)
 	a.metadata(message{code: get.status, fields: get.fields}, j.Fixture.HasClock)
+	a.contentLength(get)
 	if j.Binding.Protocol == protocolHTTP2 && j.Binding.Transport == "tls/tcp" {
 		a.check("R9113-3.3-01.02", "Negotiate h2 through TLS ALPN", "h2", true)
 	}
@@ -67,9 +75,22 @@ func (r *Report) multiplexed(ctx context.Context, o Options, i int, j contracts.
 	}
 	r.multiplexedHead(ctx, o, i, j, get)
 	r.checkFile(ctx, o, i, j, observation{version: get.protocol, code: get.status, fields: get.fields})
-	if j.Category == "http2" {
-		r.checkMalformed(ctx, o, i, j)
+	r.checkMalformed(ctx, o, i, j)
+}
+
+// RFC 9113 section 8.1.1 and RFC 9114 section 4.1.2. The stream ends the
+// content. A different Content-Length makes the response malformed.
+func (a audit) contentLength(x exchange) {
+	lengths := x.fields.Values(contentLength)
+	if len(lengths) != 1 || !digits(lengths[0]) {
+		return // The grammar check covers these values.
 	}
+	id := "R9113-8.1.1-01.02"
+	if x.protocol == protocolHTTP3 {
+		id = "R9114-4.1.2-01.01"
+	}
+	n, err := strconv.ParseUint(lengths[0], 10, 64)
+	a.check(id, fmt.Sprintf("Content-Length %d", len(x.data)), fmt.Sprintf("Content-Length %s for %d octets in DATA frames", lengths[0], len(x.data)), err == nil && n == uint64(len(x.data)))
 }
 
 func (r *Report) multiplexedHead(ctx context.Context, o Options, i int, j contracts.Job, get exchange) {

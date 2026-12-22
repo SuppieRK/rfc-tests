@@ -81,7 +81,7 @@ The [Build workflow](.github/workflows/build.yml) repeats these checks and tests
 
 The [compatibility matrix](testdata/servers/Dockerfile) checks readiness, protocol, HEAD behavior and report fields. CI fails if the observed failures differ from the [reviewed list](testdata/servers/violations.json). These results apply only to the pinned samples.
 
-CI runs the four HTTP/1.1 samples below. Two additional jobs use the [nginx TLS configuration](testdata/servers/nginx.conf) with a temporary certificate. HTTP/2 must return a matching PING ACK and refuse the malformed requests. nginx accepts `Connection`, `Transfer-Encoding` and `TE: gzip` over HTTP/2 before 1.31.0, so keep the pinned image at or above that version. HTTP/3 must start its control stream with SETTINGS and send each setting ID at most once. Both jobs require date, If-Range and multipart checks to pass and expect zero violations.
+CI runs the four HTTP/1.1 samples below. Two additional jobs use the [nginx TLS configuration](testdata/servers/nginx.conf) with a temporary certificate. HTTP/2 must return a matching PING ACK and refuse the malformed requests. nginx accepts `Connection`, `Transfer-Encoding` and `TE: gzip` over HTTP/2 before 1.31.0, so keep the pinned image at or above that version. HTTP/3 must start its control stream with SETTINGS, send each setting ID at most once and refuse the malformed requests. Over HTTP/3, nginx ignores the length of content that it does not read, which gives a warning. Both jobs require date, If-Range and multipart checks to pass and expect zero violations.
 
 | Sample | Observed behavior | Requirement |
 |---|---|---|

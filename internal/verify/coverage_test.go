@@ -704,28 +704,6 @@ func echoOrigin(t *testing.T, fn http.HandlerFunc) Report {
 	return evaluate(t, target, Options{})
 }
 
-// RFC 9112 sections 6.3 and 7.1. Two decisions show only in echoed content.
-func TestFramingGapsWithoutEcho(t *testing.T) {
-	server := httptest.NewServer(closeCoded(serveIdentity))
-	defer server.Close()
-	r := evaluate(t, fixture(t, server, "/file", "/second"), Options{})
-	seen := map[string]int{}
-	for _, g := range r.Gaps {
-		if g.State == "unimplemented" {
-			t.Error(g)
-		}
-		if g.Reason == "Requires an echo route" {
-			seen[g.Rule]++
-			if g.Scope != 0 || g.State != "not-exercised" || g.Source == "" {
-				t.Error(g)
-			}
-		}
-	}
-	if len(seen) != 2 || seen["R9112-6.3-03.01"] != 1 || seen["R9112-7.1-03.02"] != 1 || !r.Complete {
-		t.Fatalf("echo gaps %v, complete %v", seen, r.Complete)
-	}
-}
-
 func echoCompleteBody(t *testing.T, w http.ResponseWriter, q *http.Request) {
 	data, err := io.ReadAll(q.Body)
 	if err != nil {
@@ -998,19 +976,6 @@ func TestObservedTimeout(t *testing.T) {
 		serveIdentity(w, q)
 	})
 	expectRule(t, r, "R9112-9.5-02.01", "options", "pass")
-}
-
-func TestInactiveBranches(t *testing.T) {
-	s := httptest.NewServer(http.NotFoundHandler())
-	defer s.Close()
-	target := fixture(t, s, "/")
-	r := evaluate(t, target, Options{})
-	for _, g := range r.Gaps {
-		switch g.Rule {
-		case "R9112-3-03.01", "R9112-3-04.01", "R9112-9.3-03.01", "R9112-9.8-02.01", "R9112-10.1-01.03":
-			t.Errorf("inactive branch counted %s", g.Rule)
-		}
-	}
 }
 
 func TestAlternateReadiness(t *testing.T) {

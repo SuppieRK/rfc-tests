@@ -6,8 +6,12 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
 	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/hpack"
 )
 
 // RFC 9113 sections 8.1.1 to 8.3. The standard server refuses each request,
@@ -17,9 +21,9 @@ func TestMalformedRequestsRefused(t *testing.T) {
 		target, opt := http2Fixture(t, "http2", secure, staticRepresentation)
 		r := evaluate(t, target, opt)
 		for _, tc := range malformedRequests {
-			expectRule(t, r, tc.id, tc.name, "pass")
+			expectRule(t, r, tc.id2, tc.name, "pass")
 		}
-		expectRule(t, r, malformedRule, "missing-path", "pass")
+		expectRule(t, r, "R9113-8.1.1-02.01", "missing-path", "pass")
 		if !r.Complete || r.Violations["RFC"] != 0 {
 			t.Fatalf("secure %v, complete %v, violations %v", secure, r.Complete, r.Violations)
 		}
@@ -32,7 +36,7 @@ func TestMalformedRequestsServed(t *testing.T) {
 	defer s.Close()
 	r := evaluate(t, protocolTarget(t, s, "http2", "HTTP/2"), Options{})
 	for _, tc := range malformedRequests {
-		expectRule(t, r, tc.id, tc.name, "fail")
+		expectRule(t, r, tc.id2, tc.name, tc.served())
 	}
 }
 
@@ -56,8 +60,16 @@ func TestMalformedRequestErrorType(t *testing.T) {
 	})
 	defer s.Close()
 	r := evaluate(t, protocolTarget(t, s, "http2", "HTTP/2"), Options{})
-	expectRule(t, r, connectionFieldRule, "connection-field", "pass")
-	expectRule(t, r, malformedRule, "connection-field", "fail")
+	expectRule(t, r, "R9113-8.2.2-02.01", "connection-field", "pass")
+	expectRule(t, r, "R9113-8.1.1-02.01", "connection-field", "fail")
+}
+
+// The RFCs require an error only for a wrong length that the server detects.
+func (m malformedRequest) served() string {
+	if m.undetected {
+		return "warning"
+	}
+	return "fail"
 }
 
 func TestMalformedReplyEvidence(t *testing.T) {
@@ -74,10 +86,83 @@ func TestMalformedReplyEvidence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := Report{Scopes: []Scope{{}}, Violations: map[string]int{}}
-			audit{&r, 0, tc.name, ""}.malformedReply(connectionFieldRule, tc.x, tc.err)
+			audit{&r, 0, tc.name, ""}.malformedReply(malformedRequests[0], "http2", tc.x, tc.err)
 			if len(r.Findings) != 0 || len(r.Gaps) != 1 || r.Gaps[0].State != tc.state {
 				t.Fatalf("findings %v, gaps %v", r.Findings, r.Gaps)
 			}
 		})
 	}
+}
+
+// RFC 9114 sections 4.1.2 to 4.3.1 and 10.3. The server library resets each
+// request that it cannot decode. It ignores the length of unread content.
+func TestMalformedRequestsRefusedHTTP3(t *testing.T) {
+	target, opt := http3Fixture(t, "http3", staticRepresentation)
+	r := evaluate(t, target, opt)
+	for _, tc := range malformedRequests {
+		if !tc.undetected {
+			expectRule(t, r, tc.id3, tc.name, "pass")
+		}
+	}
+	expectRule(t, r, "R9114-4.1.2-01.01", "get", "pass")
+	expectRule(t, r, "R9114-4.1.2-03.01", "missing-path", "pass")
+	if !r.Complete || r.Violations["RFC"] != 0 {
+		t.Fatalf("complete %v, violations %v, gaps %v", r.Complete, r.Violations, r.Gaps)
+	}
+}
+
+// Answer each request with the file and declare a different length.
+func TestMalformedRequestsServedHTTP3(t *testing.T) {
+	target, opt := rawHTTP3Fixture(t, "http3", func(t *testing.T, c *quic.Conn) {
+		s, err := c.AcceptStream(t.Context())
+		if err != nil {
+			return
+		}
+		defer closeFixture(t, s)
+		if _, err = io.Copy(io.Discard, s); err == nil {
+			writeLengthResponse3(t, s, "11")
+		}
+	})
+	opt.Timeout = 500 * time.Millisecond
+	r := evaluate(t, target, opt)
+	for _, tc := range malformedRequests {
+		expectRule(t, r, tc.id3, tc.name, tc.served())
+	}
+	expectRule(t, r, "R9114-4.1.2-01.01", "get", "fail")
+}
+
+func writeLengthResponse3(t *testing.T, s io.Writer, length string) {
+	t.Helper()
+	fields := []hpack.HeaderField{{Name: ":status", Value: "200"}, {Name: "content-length", Value: length}}
+	if err := writeFields3(s, fields); err != nil {
+		t.Error(err)
+		return
+	}
+	writeFixture(t, s, "\x00\x0a"+identity)
+}
+
+// Refuse requests with an added field using an error of the wrong type.
+func TestMalformedRequestErrorTypeHTTP3(t *testing.T) {
+	var control atomic.Int64
+	target, opt := rawHTTP3Fixture(t, "http3", func(t *testing.T, c *quic.Conn) {
+		s, err := c.AcceptStream(t.Context())
+		if err != nil {
+			return
+		}
+		size, err := io.Copy(io.Discard, s)
+		if err != nil {
+			return
+		}
+		// The first request is the control. An added field changes the length.
+		if control.CompareAndSwap(0, size) || size == control.Load() {
+			writeLengthResponse3(t, s, "10")
+			closeFixture(t, s)
+			return
+		}
+		s.CancelWrite(quic.StreamErrorCode(http3.ErrCodeInternalError))
+	})
+	opt.Timeout = 500 * time.Millisecond
+	r := evaluate(t, target, opt)
+	expectRule(t, r, "R9114-4.2-04.01", "connection-field", "pass")
+	expectRule(t, r, "R9114-4.1.2-03.01", "connection-field", "fail")
 }

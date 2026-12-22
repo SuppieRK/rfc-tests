@@ -68,7 +68,9 @@ func (o Options) connect(ctx context.Context, b contracts.Binding) (net.Conn, er
 		_ = tcp.Close()
 		return nil, err
 	}
-	if c.ConnectionState().NegotiatedProtocol != config.NextProtos[0] {
+	// RFC 9112 section 9.7. HTTP/1.1 over TLS does not depend on ALPN. A server
+	// without that extension leaves the protocol empty.
+	if got := c.ConnectionState().NegotiatedProtocol; got != config.NextProtos[0] && (got != "" || b.Protocol != http11) {
 		_ = c.Close()
 		return nil, fmt.Errorf("expected ALPN %s", config.NextProtos[0])
 	}
