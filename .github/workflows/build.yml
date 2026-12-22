@@ -11,6 +11,9 @@ on:
         description: Publish the tested validator and static file base to GitHub Container Registry
         type: boolean
         default: false
+      version:
+        description: Unused release version (required when publishing, for example 0.1.2)
+        type: string
 
 permissions:
   contents: read
@@ -18,7 +21,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     env:
       GODEBUG: http2xconnect=1
       COMPOSE_PROJECT_NAME: rfc-tests
@@ -29,8 +32,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: go vet ./...
-      - run: go test -race -count=1 -coverpkg=./... -coverprofile=coverage.out ./...
+      - name: Validate Go sources, race tests and coverage
+        run: bash scripts/validate.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: go-coverage
@@ -165,13 +168,34 @@ jobs:
     needs: [test, compatibility]
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       packages: write
+    concurrency: publish
+    env:
+      VERSION: ${{ inputs.version }}
+      IMAGE: ghcr.io/suppierk/rfc-tests
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Require an unused version and a clean Sonar analysis of this commit
+        shell: bash
+        run: |
+          number='(0|[1-9][0-9]*)'
+          if [[ ! "$VERSION" =~ ^$number[.]$number[.]$number$ ]] || git show-ref --verify --quiet "refs/tags/$VERSION"; then
+            echo "Enter an unused version in major.minor.patch format" >&2
+            exit 1
+          fi
+          test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
+          api=https://sonarcloud.io/api
+          project=SuppieRK_rfc-tests
+          curl -fsS --retry 3 "$api/project_analyses/search?project=$project&branch=main&ps=1" |
+            jq -e --arg sha "$GITHUB_SHA" '.analyses[0].revision == $sha'
+          curl -fsS --retry 3 "$api/qualitygates/project_status?projectKey=$project&branch=main" |
+            jq -e '.projectStatus.status == "OK"'
+          curl -fsS --retry 3 "$api/issues/search?componentKeys=$project&branch=main&resolved=false&ps=1" |
+            jq -e '.total == 0'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: tested-images
@@ -180,24 +204,28 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Publish the tested revision
-        env:
-          IMAGE: ghcr.io/suppierk/rfc-tests
+      - name: Publish both tested images with their descriptions
+        shell: bash
         run: |
           docker image load -i images.tar
-          tags=("$GITHUB_SHA")
-          while read -r tag; do
-            if [[ "$tag" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
-              tags+=("$tag")
-            fi
-          done < <(git tag --points-at "$GITHUB_SHA")
-          for tag in "${tags[@]}" latest; do
-            files_tag="static-files-$tag"
-            if [[ "$tag" == latest ]]; then files_tag=static-files; fi
-            docker tag rfc-tests-static "$IMAGE:$files_tag"
-            docker push "$IMAGE:$files_tag"
-            docker tag rfc-tests-validator "$IMAGE:$tag"
-            docker push "$IMAGE:$tag"
-          done
-          docker buildx imagetools inspect "$IMAGE:static-files-$GITHUB_SHA"
-          docker buildx imagetools inspect "$IMAGE:$GITHUB_SHA"
+          publish_image() {
+            local image=$1 prefix=$2 description
+            description=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.description" }}' "$image")
+            test -n "$description"
+            docker tag "$image" "$IMAGE:$prefix$GITHUB_SHA"
+            docker push "$IMAGE:$prefix$GITHUB_SHA"
+            docker buildx imagetools create --annotation "index:org.opencontainers.image.description=$description" \
+              -t "$IMAGE:$prefix$VERSION" -t "$IMAGE:$prefix$GITHUB_SHA" "$IMAGE:$prefix$GITHUB_SHA"
+            docker buildx imagetools inspect --raw "$IMAGE:$prefix$VERSION" |
+              jq -e --arg description "$description" '.annotations["org.opencontainers.image.description"] == $description'
+          }
+          publish_image rfc-tests-static static-files-
+          publish_image rfc-tests-validator ""
+          docker buildx imagetools create -t "$IMAGE:static-files" "$IMAGE:static-files-$VERSION"
+          docker buildx imagetools create -t "$IMAGE:latest" "$IMAGE:$VERSION"
+      - name: Create the version tag and GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$VERSION" --target "$GITHUB_SHA" --title "$VERSION" --generate-notes \
+            --notes "Validator $IMAGE:$VERSION and server files $IMAGE:static-files-$VERSION"

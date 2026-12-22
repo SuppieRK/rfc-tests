@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -37,8 +38,7 @@ func startCases(ctx context.Context, timeout time.Duration) (*caseClient, error)
 	}
 	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
-		os.RemoveAll(dir)
-		return nil, err
+		return nil, errors.Join(err, os.RemoveAll(dir))
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4*timeout)
 	spec := fmt.Sprintf(`{"outdir":"reports","servers":[{"agent":"origin","url":"ws://%s/"}],"cases":["6.2.3","6.3.1","6.3.2"],"exclude-cases":[],"exclude-agent-cases":{}}`, ln.Addr())
@@ -49,23 +49,24 @@ func startCases(ctx context.Context, timeout time.Duration) (*caseClient, error)
 	}
 	if err != nil {
 		cancel()
-		ln.Close()
-		os.RemoveAll(dir)
-		return nil, err
+		return nil, errors.Join(err, ln.Close(), os.RemoveAll(dir))
 	}
 	return &caseClient{ln, cmd, cancel, dir}, nil
 }
 
 func (client *caseClient) open(timeout time.Duration) (net.Conn, error) {
-	client.listener.SetDeadline(time.Now().Add(timeout))
+	if err := client.listener.SetDeadline(time.Now().Add(timeout)); err != nil {
+		return nil, err
+	}
 	conn, err := client.listener.AcceptTCP()
 	if err != nil {
 		return nil, err
 	}
-	conn.SetDeadline(time.Now().Add(timeout))
-	if _, err = ws.Upgrade(conn); err != nil {
-		conn.Close()
-		return nil, err
+	if err = conn.SetDeadline(time.Now().Add(timeout)); err == nil {
+		_, err = ws.Upgrade(conn)
+	}
+	if err != nil {
+		return nil, errors.Join(err, conn.Close())
 	}
 	return conn, nil
 }
@@ -85,29 +86,23 @@ func caseFrame(peer io.Reader, dst io.Writer, op ws.OpCode, final bool, expected
 	}
 	ws.Cipher(data, h.Mask, 0)
 	if !bytes.Equal(data, expected) {
-		return fmt.Errorf("unexpected Autobahn case bytes")
+		return errors.New("unexpected Autobahn case bytes")
 	}
 	ws.Cipher(data, h.Mask, 0)
 	return ws.WriteFrame(dst, ws.Frame{Header: h, Payload: data})
 }
 
 func (client *caseClient) finish(r *Report, i int) {
-	defer os.RemoveAll(client.dir)
+	defer func() { _ = os.RemoveAll(client.dir) }()
 	defer client.cancel()
-	client.listener.Close()
+	_ = client.listener.Close()
 	if err := client.cmd.Wait(); err != nil {
 		r.gap(i, "Autobahn", "blocked", "Autobahn client did not complete: "+err.Error())
 		return
 	}
 	for _, tc := range autobahnCases {
-		name := "origin_case_" + strings.ReplaceAll(tc.id, ".", "_") + ".json"
-		data, err := os.ReadFile(filepath.Join(client.dir, "reports", name))
-		var result struct {
-			ID, Agent, Behavior, BehaviorClose string
-			IsServer, WasClean, FailedByMe     bool
-			RemoteCloseCode                    *int
-		}
-		if err != nil || json.Unmarshal(data, &result) != nil || result.ID != tc.id || result.Agent != "origin" || result.IsServer || result.Behavior == "" || result.BehaviorClose == "" {
+		result, ok := client.caseReport(tc.id)
+		if !ok {
 			r.gap(i, "Autobahn "+tc.id, "blocked", "Autobahn case report missing or invalid")
 			continue
 		}
@@ -123,4 +118,20 @@ func (client *caseClient) finish(r *Report, i int) {
 			r.gap(i, "Autobahn "+tc.id, "blocked", "Autobahn case requires review: "+string(summary))
 		}
 	}
+}
+
+type caseReport struct {
+	ID, Agent, Behavior, BehaviorClose string
+	IsServer, WasClean, FailedByMe     bool
+	RemoteCloseCode                    *int
+}
+
+func (client *caseClient) caseReport(id string) (caseReport, bool) {
+	name := "origin_case_" + strings.ReplaceAll(id, ".", "_") + ".json"
+	data, err := os.ReadFile(filepath.Join(client.dir, "reports", name))
+	var result caseReport
+	if err != nil || json.Unmarshal(data, &result) != nil {
+		return caseReport{}, false
+	}
+	return result, result.ID == id && result.Agent == "origin" && !result.IsServer && result.Behavior != "" && result.BehaviorClose != ""
 }

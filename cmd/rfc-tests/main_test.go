@@ -18,6 +18,29 @@ import (
 	"github.com/SuppieRK/rfc-tests/internal/verify"
 )
 
+func writeBody(t *testing.T, w http.ResponseWriter, body string) {
+	t.Helper()
+	if _, err := fmt.Fprint(w, body); err != nil {
+		t.Errorf("write fixture response: %v", err)
+	}
+}
+
+func targetForServer(t *testing.T, server *httptest.Server, name string) string {
+	t.Helper()
+	data, err := os.ReadFile("../../testdata/" + name + ".json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, address := range []string{"origin:8080", "origin:8443"} {
+		data = bytes.ReplaceAll(data, []byte(address), []byte(server.Listener.Addr().String()))
+	}
+	input := filepath.Join(t.TempDir(), "target.json")
+	if err := os.WriteFile(input, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return input
+}
+
 func TestVerifyCommand(t *testing.T) {
 	t.Setenv("RFC_TESTS_FORMAT", "")
 	t.Setenv("RFC_TESTS_FAIL_ON", "")
@@ -31,30 +54,12 @@ func TestVerifyCommand(t *testing.T) {
 			w.Header().Set("Content-Length", "9")
 			return
 		}
-		fmt.Fprint(w, "0123456789")
+		writeBody(t, w, "0123456789")
 	}))
 	defer s.Close()
-	dir := t.TempDir()
-	input := filepath.Join(dir, "target.json")
-	result := filepath.Join(dir, "report.json")
-	sample, err := os.ReadFile("../../testdata/http1-only.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sample = bytes.ReplaceAll(sample, []byte("origin:8080"), []byte(s.Listener.Addr().String()))
-	if err = os.WriteFile(input, sample, 0600); err != nil {
-		t.Fatal(err)
-	}
-	blocked := filepath.Join(dir, "ws.json")
-	all, err := os.ReadFile("../../testdata/target.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	all = bytes.ReplaceAll(all, []byte("origin:8080"), []byte(s.Listener.Addr().String()))
-	all = bytes.ReplaceAll(all, []byte("origin:8443"), []byte(s.Listener.Addr().String()))
-	if err = os.WriteFile(blocked, all, 0600); err != nil {
-		t.Fatal(err)
-	}
+	input := targetForServer(t, s, "http1-only")
+	blocked := targetForServer(t, s, "target")
+	result := filepath.Join(t.TempDir(), "report.json")
 	for _, tc := range []struct {
 		name, file string
 		flags      []string
@@ -82,51 +87,73 @@ func TestVerifyCommand(t *testing.T) {
 				t.Fatalf("got %d %s %s", got, out.String(), diagnostics.String())
 			}
 			if tc.code == 3 {
-				if diagnostics.Len() == 0 || out.Len() != 0 {
-					t.Fatal("missing error or polluted stdout")
-				}
+				checkCommandError(t, out.String(), diagnostics.String())
 				return
 			}
 			raw := out.Bytes()
-			if tc.name == "violation" {
-				if out.Len() != 0 {
-					t.Fatal("unexpected stdout")
-				}
-				raw, err = os.ReadFile(result)
-				if err != nil {
-					t.Fatal(err)
-				}
+			if slices.Contains(tc.flags, "--report") {
+				raw = readReportFile(t, result, out.Len())
 			}
-			var r verify.Report
-			if err := json.Unmarshal(raw, &r); err != nil {
-				t.Fatal(err)
-			}
-			if r.Synthetic || r.ExitCode() != tc.code {
-				t.Fatal(r)
-			}
-			var resultFields struct {
-				FailOn   string
-				ExitCode *int
-			}
-			if err = json.Unmarshal(raw, &resultFields); err != nil || resultFields.ExitCode == nil || *resultFields.ExitCode != tc.code || resultFields.FailOn == "" {
-				t.Error("wrong policy in JSON")
-			}
-			if tc.name == "default violation" && r.Violations["RFC"] != 1 {
-				t.Error("default hid violation")
-			}
-			if tc.name == "default blocked" && r.Complete {
-				t.Error("default hid blocked work")
-			}
-			if (tc.name == "empty filter" || tc.name == "omitted") && (r.Selection != "empty" || len(r.Scopes) != 0) {
-				t.Fatal(r)
-			}
-			if tc.code == 1 && (r.Violations["RFC"] != 1 || len(r.Findings) < 3) {
-				t.Fatal(r)
-			}
-			if tc.code == 2 && (len(r.Findings) > 0 || len(r.Scopes) != 3 || r.Scopes[0].Gate != "blocked") {
-				t.Fatal(r)
-			}
+			r := decodeReport(t, raw, tc.code)
+			checkVerifyReport(t, tc.name, r)
 		})
+	}
+}
+
+func checkCommandError(t *testing.T, out, diagnostics string) {
+	t.Helper()
+	if diagnostics == "" || out != "" {
+		t.Fatal("missing error or polluted stdout")
+	}
+}
+
+func readReportFile(t *testing.T, path string, stdoutLen int) []byte {
+	t.Helper()
+	if stdoutLen != 0 {
+		t.Fatal("unexpected stdout")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func decodeReport(t *testing.T, raw []byte, code int) verify.Report {
+	t.Helper()
+	var r verify.Report
+	if err := json.Unmarshal(raw, &r); err != nil {
+		t.Fatal(err)
+	}
+	if r.Synthetic || r.ExitCode() != code {
+		t.Fatal(r)
+	}
+	var resultFields struct {
+		FailOn   string
+		ExitCode *int
+	}
+	if err := json.Unmarshal(raw, &resultFields); err != nil || resultFields.ExitCode == nil || *resultFields.ExitCode != code || resultFields.FailOn == "" {
+		t.Error("wrong policy in JSON")
+	}
+	if code == 1 && (r.Violations["RFC"] != 1 || len(r.Findings) < 3) {
+		t.Fatal(r)
+	}
+	if code == 2 && (len(r.Findings) > 0 || len(r.Scopes) != 3 || r.Scopes[0].Gate != "blocked") {
+		t.Fatal(r)
+	}
+	return r
+}
+
+func checkVerifyReport(t *testing.T, name string, r verify.Report) {
+	t.Helper()
+	if name == "default violation" && r.Violations["RFC"] != 1 {
+		t.Error("default hid violation")
+	}
+	if name == "default blocked" && r.Complete {
+		t.Error("default hid blocked work")
+	}
+	if (name == "empty filter" || name == "omitted") && (r.Selection != "empty" || len(r.Scopes) != 0) {
+		t.Fatal(r)
 	}
 }
 
@@ -137,79 +164,104 @@ func TestOutputFormats(t *testing.T) {
 			w.Header().Set("Content-Length", "9")
 			return
 		}
-		fmt.Fprint(w, "0123456789")
+		writeBody(t, w, "0123456789")
 	}))
 	defer server.Close()
-	data, err := os.ReadFile("../../testdata/http1-only.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	input := filepath.Join(t.TempDir(), "target.json")
-	data = bytes.ReplaceAll(data, []byte("origin:8080"), []byte(server.Listener.Addr().String()))
-	if err = os.WriteFile(input, data, 0600); err != nil {
-		t.Fatal(err)
-	}
+	input := targetForServer(t, server, "http1-only")
 	// An explicit CLI choice wins over the Docker environment.
 	t.Setenv("RFC_TESTS_FORMAT", "text")
 	t.Setenv("RFC_TESTS_FAIL_ON", "violation")
 	for _, format := range []string{"json", "csv", "markdown", "text"} {
 		t.Run(format, func(t *testing.T) {
-			var out, diagnostics bytes.Buffer
-			exit := run(context.Background(), []string{"verify", "--target", input, "--format", format}, &out, &diagnostics)
-			if exit != 1 || diagnostics.Len() != 0 {
-				t.Fatalf("exit %d %s", exit, diagnostics.String())
-			}
-			if format == "markdown" || format == "text" {
-				body := out.String()
-				if strings.Count(body, "R9110-5.6.7-01.01") != 1 || !strings.Contains(body, "get · Expected IMF-fixdate") || !strings.Contains(body, "head · Expected IMF-fixdate") {
-					t.Error("expected one Date violation retaining both GET and HEAD observations")
-				}
-				start, v, w := strings.Index(body, "Not checked"), strings.Index(body, "R9110-8.6-03.02"), strings.Index(body, "R9112-2.2-05.01")
-				if !strings.Contains(body, "HEAD response") || start < 0 || v <= start || w <= v || strings.Contains(body, "R9112-3.2-04.01") || !strings.Contains(body, "MUST NOT") || !strings.Contains(body, "Do not send Content-Length unless equal") {
-					t.Error("expected summary, violations and warnings without passes")
-				}
-				out.Reset()
-				if code := run(t.Context(), []string{"verify", "--target", input, "--format", format, "--verbose"}, &out, &diagnostics); code != 1 || !strings.Contains(out.String(), "R9112-3.2-04.01") {
-					t.Error("missing verbose results")
-				}
-				if !strings.Contains(out.String(), "http1/http") || !strings.Contains(out.String(), "observed HTTP/1.1") {
-					t.Error("missing scope mode or observed protocol")
-				}
-			}
-			if (format == "csv" || format == "json") && strings.Count(out.String(), "R9110-5.6.7-01.01") < 2 {
-				t.Error("expected individual Date observations")
-			}
-			for _, needle := range []string{"R9110-8.6-03.02", "R9112-3.2-04.01", "R9112-2.2-05.01", "warning", "fail", "ready", "inventoryComplete"} {
-				if !strings.Contains(strings.ReplaceAll(strings.ToLower(out.String()), " ", ""), strings.ToLower(needle)) {
-					t.Errorf("missing %s", needle)
-				}
-			}
+			body := runFormat(t, input, format)
 			switch format {
-			case "csv":
-				rec, err := csv.NewReader(bytes.NewReader(out.Bytes())).ReadAll()
-				if !strings.Contains(out.String(), "MUST NOT") || !strings.Contains(out.String(), "Do not send Content-Length unless equal") {
-					t.Error("missing CSV rule metadata")
-				}
-				if err != nil || len(rec) < 3 || rec[0][19] != "rule" {
-					t.Fatalf("invalid CSV %v", err)
-				}
-			case "json":
-				if !strings.Contains(out.String(), `"level": "MUST NOT"`) || !strings.Contains(out.String(), `"requirement": "Do not send Content-Length unless equal`) {
-					t.Error("missing level or requirement")
-				}
-				if !json.Valid(out.Bytes()) {
-					t.Fatal("invalid JSON")
-				}
-			case "markdown":
-				if !strings.HasPrefix(out.String(), "# HTTP") {
-					t.Fatal("missing heading")
-				}
-			case "text":
-				if !strings.HasPrefix(out.String(), "HTTP") {
-					t.Fatal("missing title")
+			case "markdown", "text":
+				checkBriefReport(t, body)
+				body = runFormat(t, input, format, "--verbose")
+				checkVerboseReport(t, body)
+			case "csv", "json":
+				if strings.Count(body, "R9110-5.6.7-01.01") < 2 {
+					t.Error("expected individual Date observations")
 				}
 			}
+			checkReportFields(t, body)
+			checkFormat(t, format, body)
 		})
+	}
+}
+
+func runFormat(t *testing.T, input, format string, flags ...string) string {
+	t.Helper()
+	var out, diagnostics bytes.Buffer
+	args := append([]string{"verify", "--target", input, "--format", format}, flags...)
+	if exit := run(t.Context(), args, &out, &diagnostics); exit != 1 || diagnostics.Len() != 0 {
+		t.Fatalf("exit %d %s", exit, diagnostics.String())
+	}
+	return out.String()
+}
+
+func checkBriefReport(t *testing.T, body string) {
+	t.Helper()
+	if strings.Count(body, "R9110-5.6.7-01.01") != 1 || !strings.Contains(body, "get · Expected IMF-fixdate") || !strings.Contains(body, "head · Expected IMF-fixdate") {
+		t.Error("expected one Date violation retaining both GET and HEAD observations")
+	}
+	start, v, w := strings.Index(body, "Not checked"), strings.Index(body, "R9110-8.6-03.02"), strings.Index(body, "R9112-2.2-05.01")
+	if !strings.Contains(body, "HEAD response") || start < 0 || v <= start || w <= v || strings.Contains(body, "R9112-3.2-04.01") || !strings.Contains(body, "MUST NOT") || !strings.Contains(body, "Do not send Content-Length unless equal") {
+		t.Error("expected summary, violations and warnings without passes")
+	}
+}
+
+func checkVerboseReport(t *testing.T, body string) {
+	t.Helper()
+	if !strings.Contains(body, "R9112-3.2-04.01") {
+		t.Error("missing verbose results")
+	}
+	if !strings.Contains(body, "http1/http") || !strings.Contains(body, "observed HTTP/1.1") {
+		t.Error("missing scope mode or observed protocol")
+	}
+}
+
+func checkReportFields(t *testing.T, body string) {
+	t.Helper()
+	normalized := strings.ReplaceAll(strings.ToLower(body), " ", "")
+	for _, needle := range []string{"R9110-8.6-03.02", "R9112-3.2-04.01", "R9112-2.2-05.01", "warning", "fail", "ready", "inventoryComplete"} {
+		if !strings.Contains(normalized, strings.ToLower(needle)) {
+			t.Errorf("missing %s", needle)
+		}
+	}
+}
+
+func checkFormat(t *testing.T, format, body string) {
+	t.Helper()
+	switch format {
+	case "csv":
+		checkCSV(t, body)
+	case "json":
+		if !strings.Contains(body, `"level": "MUST NOT"`) || !strings.Contains(body, `"requirement": "Do not send Content-Length unless equal`) {
+			t.Error("missing level or requirement")
+		}
+		if !json.Valid([]byte(body)) {
+			t.Fatal("invalid JSON")
+		}
+	case "markdown":
+		if !strings.HasPrefix(body, "# HTTP") {
+			t.Fatal("missing heading")
+		}
+	case "text":
+		if !strings.HasPrefix(body, "HTTP") {
+			t.Fatal("missing title")
+		}
+	}
+}
+
+func checkCSV(t *testing.T, body string) {
+	t.Helper()
+	rec, err := csv.NewReader(strings.NewReader(body)).ReadAll()
+	if !strings.Contains(body, "MUST NOT") || !strings.Contains(body, "Do not send Content-Length unless equal") {
+		t.Error("missing CSV rule metadata")
+	}
+	if err != nil || len(rec) < 3 || len(rec[0]) <= 19 || rec[0][19] != "rule" {
+		t.Fatalf("invalid CSV %v", err)
 	}
 }
 
@@ -249,16 +301,8 @@ func TestOutputBeforeExchange(t *testing.T) {
 		w.WriteHeader(404)
 	}))
 	defer server.Close()
-	data, err := os.ReadFile("../../testdata/http1-only.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	input := filepath.Join(dir, "target.json")
-	data = bytes.ReplaceAll(data, []byte("origin:8080"), []byte(server.Listener.Addr().String()))
-	if err = os.WriteFile(input, data, 0600); err != nil {
-		t.Fatal(err)
-	}
+	input := targetForServer(t, server, "http1-only")
+	dir := filepath.Dir(input)
 	for _, path := range []string{dir, filepath.Join(dir, "missing", "result")} {
 		var out, diagnostics bytes.Buffer
 		if code := run(t.Context(), []string{"verify", "--target", input, "--report", path}, &out, &diagnostics); code != 3 {
@@ -311,6 +355,12 @@ func TestPackagedValidator(t *testing.T) {
 	if r.FailOn != "incomplete" || !r.Complete || r.ExitCode() != 0 || len(r.Scopes) != 15 {
 		t.Fatalf("incomplete packaged run: %+v", r.Gaps)
 	}
+	checkPackagedSources(t, r)
+	checkAutobahnCases(t, r)
+}
+
+func checkPackagedSources(t *testing.T, r verify.Report) {
+	t.Helper()
 	rules, err := os.ReadFile("../../RULES.md")
 	if err != nil {
 		t.Fatal(err)
@@ -329,21 +379,20 @@ func TestPackagedValidator(t *testing.T) {
 	for _, g := range r.Gaps {
 		checkSource(g.Rule, g.Source)
 	}
-	seen := map[string]bool{}
 	for _, f := range r.Findings {
 		checkSource(f.Rule, f.Source)
+	}
+}
+
+func checkAutobahnCases(t *testing.T, r verify.Report) {
+	t.Helper()
+	seen := map[string]bool{}
+	for _, f := range r.Findings {
 		s := r.Scopes[f.Scope]
 		if s.Category != "websocket" || f.Scenario != f.Case {
 			continue
 		}
-		for _, e := range f.Evidence {
-			if !strings.HasPrefix(e, "Autobahn client ") {
-				continue
-			}
-			var result struct{ ID, Behavior, BehaviorClose string }
-			if err = json.Unmarshal([]byte(strings.TrimPrefix(e, "Autobahn client ")), &result); err != nil || result.ID != f.Case || result.Behavior != "OK" || result.BehaviorClose != "OK" {
-				t.Fatal(s.Protocol, e)
-			}
+		if hasAutobahnResult(t, s.Protocol, f.Case, f.Evidence) {
 			seen[s.Protocol+"/"+f.Case] = true
 		}
 	}
@@ -355,13 +404,30 @@ func TestPackagedValidator(t *testing.T) {
 		}
 	}
 }
+
+func hasAutobahnResult(t *testing.T, protocol, id string, evidence []string) bool {
+	t.Helper()
+	found := false
+	for _, e := range evidence {
+		if !strings.HasPrefix(e, "Autobahn client ") {
+			continue
+		}
+		var result struct{ ID, Behavior, BehaviorClose string }
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(e, "Autobahn client ")), &result); err != nil || result.ID != id || result.Behavior != "OK" || result.BehaviorClose != "OK" {
+			t.Fatal(protocol, e)
+		}
+		found = true
+	}
+	return found
+}
+
 func TestPublishedRules(t *testing.T) {
 	data, err := os.ReadFile("../../RULES.md")
 	if err != nil {
 		t.Fatal(err)
 	}
 	seen := map[string]bool{}
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		if !strings.HasPrefix(line, "| R") && !strings.HasPrefix(line, "| SSE-") {
 			continue
 		}
@@ -377,20 +443,25 @@ func TestPublishedRules(t *testing.T) {
 			t.Error("duplicate or incomplete rule", id)
 		}
 		if strings.HasPrefix(id, "R") {
-			parts := strings.Split(id, "-")
-			anchor := "section-"
-			if strings.HasPrefix(parts[1], "B.") {
-				anchor = "appendix-"
-			}
-			want := "](https://www.rfc-editor.org/rfc/rfc" + parts[0][1:] + ".html#" + anchor + parts[1] + ")"
-			if !strings.HasSuffix(strings.Split(fields[1], ", ")[0], want) {
-				t.Errorf("%s must cite its own section, got %s", id, fields[1])
-			}
+			checkRuleSection(t, id, fields[1])
 		}
 		seen[id] = true
 	}
 	if !bytes.Contains(data, []byte("R9112-6.3-07.04")) {
 		t.Fatal("missing invalid length closure rule")
+	}
+}
+
+func checkRuleSection(t *testing.T, id, sources string) {
+	t.Helper()
+	parts := strings.Split(id, "-")
+	anchor := "section-"
+	if strings.HasPrefix(parts[1], "B.") {
+		anchor = "appendix-"
+	}
+	want := "](https://www.rfc-editor.org/rfc/rfc" + parts[0][1:] + ".html#" + anchor + parts[1] + ")"
+	if !strings.HasSuffix(strings.Split(sources, ", ")[0], want) {
+		t.Errorf("%s must cite its own section, got %s", id, sources)
 	}
 }
 
@@ -430,17 +501,7 @@ func TestStarters(t *testing.T) {
 	t.Setenv("RFC_TESTS_FAIL_ON", "")
 	for _, name := range []string{"http1", "http2", "http3", "websocket", "sse"} {
 		var out, diag bytes.Buffer
-		data, err := os.ReadFile("../../testdata/" + name + "-only.json")
-		if err != nil {
-			t.Fatal(err)
-		}
-		file := filepath.Join(t.TempDir(), "target.json")
-		for _, address := range []string{"origin:8080", "origin:8443"} {
-			data = bytes.ReplaceAll(data, []byte(address), []byte(server.Listener.Addr().String()))
-		}
-		if err = os.WriteFile(file, data, 0600); err != nil {
-			t.Fatal(err)
-		}
+		file := targetForServer(t, server, name+"-only")
 		args := []string{"verify", "--target", file, "--timeout", "1ms"}
 		if run(t.Context(), args, &out, &diag) != 0 {
 			t.Errorf("%s: %s", name, diag.String())
@@ -463,18 +524,10 @@ func TestWaitForOrigin(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "data: ready\n\n")
+		writeBody(t, w, "data: ready\n\n")
 	}))
 	defer s.Close()
-	data, err := os.ReadFile("../../testdata/sse-only.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	input := filepath.Join(t.TempDir(), "target.json")
-	data = bytes.ReplaceAll(data, []byte("origin:8080"), []byte(s.Listener.Addr().String()))
-	if err = os.WriteFile(input, data, 0600); err != nil {
-		t.Fatal(err)
-	}
+	input := targetForServer(t, s, "sse-only")
 	var out, diag bytes.Buffer
 	if code := run(t.Context(), []string{"verify", "--target", input, "--wait", "2s"}, &out, &diag); code != 0 || !strings.Contains(out.String(), `"gate": "ready"`) {
 		t.Fatal(code, diag.String())
@@ -511,18 +564,10 @@ func TestRuleSourcesInAllReports(t *testing.T) {
 
 func TestRelatedRuleSources(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, "0123456789")
+		writeBody(t, w, "0123456789")
 	}))
 	defer server.Close()
-	data, err := os.ReadFile("../../testdata/http1-only.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	input := filepath.Join(t.TempDir(), "target.json")
-	data = bytes.ReplaceAll(data, []byte("origin:8080"), []byte(server.Listener.Addr().String()))
-	if err := os.WriteFile(input, data, 0600); err != nil {
-		t.Fatal(err)
-	}
+	input := targetForServer(t, server, "http1-only")
 	// A full response makes the single-part 206 rule inapplicable.
 	checkGapSources(t, input, "R9110-15.3.7.1-01.01", "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.3.7.1", "https://www.rfc-editor.org/rfc/rfc9110.html#section-14.2")
 }
@@ -535,43 +580,66 @@ func checkGapSources(t *testing.T, input, id, source, related string) {
 			if run(t.Context(), []string{"verify", "--target", input, "--format", format, "--fail-on", "none", "--verbose"}, &out, &diag) != 0 {
 				t.Fatal(diag.String())
 			}
+			var found bool
 			switch format {
 			case "json":
-				var report verify.Report
-				if err := json.Unmarshal(out.Bytes(), &report); err != nil {
-					t.Fatal(err)
-				}
-				for _, g := range report.Gaps {
-					if g.Rule == id && g.Source == source && (related == "" || slices.Contains(g.RelatedSources, related)) {
-						return
-					}
-				}
+				found = hasJSONSource(t, out.Bytes(), id, source, related)
 			case "csv":
-				rows, err := csv.NewReader(&out).ReadAll()
-				if err != nil {
-					t.Fatal(err)
-				}
-				ruleCol, sourceCol, relatedCol := slices.Index(rows[0], "rule"), slices.Index(rows[0], "source"), slices.Index(rows[0], "relatedSources")
-				if ruleCol < 0 || sourceCol < 0 || relatedCol < 0 {
-					t.Fatal("missing rule or source column")
-				}
-				for _, row := range rows[1:] {
-					if row[ruleCol] == id && row[sourceCol] == source && row[relatedCol] == related {
-						return
-					}
-				}
+				found = hasCSVSource(t, &out, id, source, related)
 			default:
-				label := id
-				if format == "markdown" {
-					label = "- [" + id + "](" + source + ")"
-				}
-				for _, entry := range strings.Split(out.String(), "\n\n") {
-					if strings.HasPrefix(entry, label) && strings.Contains(entry, source) && strings.Contains(entry, related) {
-						return
-					}
-				}
+				found = hasReadableSource(out.String(), format, id, source, related)
 			}
-			t.Errorf("wrong or missing sources for %s", id)
+			if !found {
+				t.Errorf("wrong or missing sources for %s", id)
+			}
 		})
 	}
+}
+
+func hasJSONSource(t *testing.T, data []byte, id, source, related string) bool {
+	t.Helper()
+	var report verify.Report
+	if err := json.Unmarshal(data, &report); err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range report.Gaps {
+		if g.Rule == id && g.Source == source && (related == "" || slices.Contains(g.RelatedSources, related)) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasCSVSource(t *testing.T, out *bytes.Buffer, id, source, related string) bool {
+	t.Helper()
+	rows, err := csv.NewReader(out).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) == 0 {
+		t.Fatal("empty CSV report")
+	}
+	ruleCol, sourceCol, relatedCol := slices.Index(rows[0], "rule"), slices.Index(rows[0], "source"), slices.Index(rows[0], "relatedSources")
+	if ruleCol < 0 || sourceCol < 0 || relatedCol < 0 {
+		t.Fatal("missing rule or source column")
+	}
+	for _, row := range rows[1:] {
+		if row[ruleCol] == id && row[sourceCol] == source && row[relatedCol] == related {
+			return true
+		}
+	}
+	return false
+}
+
+func hasReadableSource(body, format, id, source, related string) bool {
+	label := id
+	if format == "markdown" {
+		label = "- [" + id + "](" + source + ")"
+	}
+	for entry := range strings.SplitSeq(body, "\n\n") {
+		if strings.HasPrefix(entry, label) && strings.Contains(entry, source) && strings.Contains(entry, related) {
+			return true
+		}
+	}
+	return false
 }

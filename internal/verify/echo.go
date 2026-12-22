@@ -16,6 +16,18 @@ import (
 	"github.com/SuppieRK/rfc-tests/contracts"
 )
 
+const (
+	fixedRequest       = "fixed-request"
+	plainChunked       = "chunked-plain"
+	equalLengthRule    = "R9112-6.3-07.02"
+	methodFramingRule  = "R9112-6-01.01"
+	codingAliasRule    = "R9112-7.2-01.02"
+	transferCodingRule = "R9112-7.2-01.01"
+	leadingFieldRule   = "R9112-2.2-07.01"
+	continueStatusRule = "R9110-10.1.1-04.01"
+	continueFinalRule  = "R9110-10.1.1-06.01"
+)
+
 // RFC 9112 sections 6.3, 7 and 7.1.1. Hold the decoded message constant.
 // Independently vary framing, coding case, and the extension.
 func (r *Report) checkEcho(ctx context.Context, o Options, i int, j contracts.Job) {
@@ -28,103 +40,26 @@ func (r *Report) checkEcho(ctx context.Context, o Options, i int, j contracts.Jo
 	equal := o.observe(ctx, j, requestLine(j, "POST", j.Fixture.Path, "Content-Length: 4, 4\r\n")+"test", false)
 	switch {
 	case equal.echoes("test"):
-		listCase.check("R9112-6.3-07.02", "One four-byte content length", "Exact echo", true)
+		listCase.check(equalLengthRule, "One four-byte content length", "Exact echo", true)
 	case equal.code == 400:
-		r.gap(i, "R9112-6.3-07.02", "inapplicable", "Identical length list rejected as permitted by RFC 9110 section 8.6")
+		r.gap(i, equalLengthRule, "inapplicable", "Identical length list rejected as permitted by RFC 9110 section 8.6")
 	default:
-		listCase.block("R9112-6.3-07.02", "Single length not established")
+		listCase.block(equalLengthRule, "Single length not established")
 	}
 	// RFC 9112 section 6. The ordinary POST already carried these
 	// four bytes. Only score an OPTIONS route which also echoes content.
 	opt := audit{r, i, "options-body", "Four bytes with the same declared length on POST and OPTIONS"}
 	reply := o.observe(ctx, j, requestLine(j, "OPTIONS", j.Fixture.Path, "Content-Type: text/plain\r\nContent-Length: 4\r\n")+"test", false)
 	if reply.echoes("test") {
-		opt.check("R9112-6-01.01", "Same length framing across methods", "Exact OPTIONS and POST echo", true)
+		opt.check(methodFramingRule, "Same length framing across methods", "Exact OPTIONS and POST echo", true)
 	} else if reply.err != nil {
-		opt.block("R9112-6-01.01", reply.err.Error())
+		opt.block(methodFramingRule, reply.err.Error())
 	} else {
-		r.gap(i, "R9112-6-01.01", "inapplicable", "No second method with the same echo semantics")
+		r.gap(i, methodFramingRule, "inapplicable", "No second method with the same echo semantics")
 	}
 	r.checkContinue(ctx, o, i, j)
-	const text = "0123456789ab"
-	const chunks = "a\r\n0123456789\r\n2\r\nab\r\n0\r\n\r\n"
-	// RFC 9112 section 6.3 item 7 and Appendix B.5. The latter uses
-	// base64-shaped content so a MIME decoder would change the bytes.
-	for _, c := range []struct{ name, id, fields, want string }{
-		{"zero-request", "R9112-6.3-10.01", "", ""},
-		{"mime-coding", "R9112-B.5-01.01", "Content-Length: 4\r\nContent-Transfer-Encoding: base64\r\n", "YWJj"},
-	} {
-		a := audit{r, i, c.name, "POST with " + fmt.Sprint(len(c.want)) + " content octets"}
-		x := o.observe(ctx, j, requestLine(j, "POST", j.Fixture.Path, c.fields)+c.want, false)
-		if x.err != nil || x.code != 200 {
-			a.block(c.id, "Echo unavailable for this request")
-			continue
-		}
-		body, err := x.content(4096)
-		if err != nil {
-			a.block(c.id, err.Error())
-			continue
-		}
-		if c.name == "mime-coding" && string(body) != "abc" && string(body) != c.want {
-			a.block(c.id, "Unexplained echo transformation")
-			continue
-		}
-		a.check(c.id, "Return the unchanged HTTP content", fmt.Sprintf("%d octets echoed", len(body)), string(body) == c.want)
-	}
-	cases := []struct{ name, id, field, body string }{
-		{"fixed-request", "R9112-6.3-08.01", "Content-Length: 12", text},
-		{"chunked-plain", "R9112-7.1-03.01", "Transfer-Encoding: chunked", chunks},
-		{"chunked-mixed-case", "R9112-7-01.01", "Transfer-Encoding: ChUnKeD", chunks},
-		{"chunked-request", "R9112-7.1.1-02.01", "Transfer-Encoding: chunked", "a;example=ok" + chunks[1:]},
-	}
-	control := true
-	for _, c := range cases {
-		a := audit{r, i, c.name, "POST " + j.Fixture.Path + " with " + c.field}
-		if !control {
-			a.block(c.id, "Required echo control did not succeed")
-			continue
-		}
-		required := c.name == "fixed-request" || c.name == "chunked-plain"
-		if required {
-			control = false
-		}
-		x := o.observe(ctx, j, requestLine(j, "POST", j.Fixture.Path, c.field+"\r\n")+c.body, false)
-		if x.err != nil {
-			a.block(c.id, x.err.Error())
-			continue
-		}
-		if c.name == "chunked-plain" && x.echoes(text) {
-			if j.Binding.Transport == "tcp" {
-				r.checkTruncated(ctx, o, i, j, true)
-			}
-			r.checkCodingErrors(ctx, o, i, j, chunks)
-			r.checkCompression(ctx, o, i, j)
-		}
-		if x.echoes(text) {
-			control = true
-			a.check("R9112-9.3-04.02", "Read the entire request or close", "Full request content echoed", true)
-			a.check(c.id, "Decode and preserve the 12 content octets", "Exact echo", true)
-			continue
-		}
-		// RFC 9112 section 6.3 permits a service to require a known length.
-		if x.code == 411 {
-			a.block(c.id, "411 requires a known length and does not establish a decoding violation")
-			continue
-		}
-		if c.name != "fixed-request" && (x.code == 400 || x.code == 501) {
-			a.check(c.id, "Accept this valid encoding on the echo route", fmt.Sprint(x.code), false)
-			continue
-		}
-		a.block(c.id, "No exact echo. Cannot attribute a different response to the framing rule")
-	}
-	// The unfinished upload and transfer coding checks require a plain chunked echo.
-	if !control {
-		for _, id := range []string{"R9112-8-01.01", "R9112-6.1-08.01", "R9112-7.1-04.01", "R9112-7.2-01.01", "R9112-7.2-01.02"} {
-			if selectedRule(j, id) {
-				r.gap(i, id, "blocked", "Plain chunked echo control did not succeed")
-			}
-		}
-	}
+	r.checkUncodedEcho(ctx, o, i, j)
+	r.checkTransferEcho(ctx, o, i, j)
 }
 
 // RFC 9112 sections 6.3, 8 and 9.6. Stop a single small POST early
@@ -140,11 +75,7 @@ func (r *Report) checkTruncated(ctx context.Context, o Options, i int, j contrac
 	// RFC 9112 section 8 permits closure without an error response.
 	silent := x.end == orderlyEOF && len(x.raw) == 0
 	if !chunked {
-		if silent {
-			a.check("R9112-6.3-09.02", "Close the connection", "EOF without a response", true)
-		} else {
-			a.closure("R9112-6.3-09.02", x, "POST")
-		}
+		a.truncatedClosure(x, silent)
 	}
 	complete := x.delimited("POST")
 	rejected := silent || (complete && (x.code == 400 || x.code == 408))
@@ -156,11 +87,11 @@ func (r *Report) checkTruncated(ctx context.Context, o Options, i int, j contrac
 		}
 		return
 	}
-	seen := fmt.Sprint(x.code)
-	if silent {
+	seen := strconv.Itoa(x.code)
+	switch {
+	case silent:
 		seen = "EOF without a response"
-	}
-	if accepted {
+	case accepted:
 		seen = "200 with exact two-byte partial echo"
 	}
 	a.check(id, "Do not accept incomplete content as complete", seen, rejected)
@@ -183,7 +114,7 @@ func (r *Report) checkCodingErrors(ctx context.Context, o Options, i int, j cont
 			continue
 		}
 		if c.name == "unknown-coding" {
-			a.recommend(c.id, "501 for unrecognized transfer coding", fmt.Sprint(x.code), x.code == 501)
+			a.recommend(c.id, "501 for unrecognized transfer coding", strconv.Itoa(x.code), x.code == 501)
 		} else {
 			a.codingParameter(c.id, x)
 		}
@@ -198,12 +129,13 @@ func (r *Report) checkCompression(ctx context.Context, o Options, i int, j contr
 	// Verified independently with BusyBox gzip -dc.
 	compressed, _ := hex.DecodeString("1f9d903062c89841a3868d1b3872841103")
 	var gz, zlibData bytes.Buffer
-	gzipWriter := gzip.NewWriter(&gz)
-	io.WriteString(gzipWriter, text)
-	gzipWriter.Close()
-	zlibWriter := zlib.NewWriter(&zlibData)
-	io.WriteString(zlibWriter, text)
-	zlibWriter.Close()
+	for _, writer := range []io.WriteCloser{gzip.NewWriter(&gz), zlib.NewWriter(&zlibData)} {
+		_, err := io.WriteString(writer, text)
+		if closeErr := writer.Close(); err != nil || closeErr != nil {
+			r.gap(i, transferCodingRule, "blocked", "Could not prepare compressed echo content")
+			return
+		}
+	}
 	for _, tc := range []struct {
 		name string
 		data []byte
@@ -219,24 +151,24 @@ func (r *Report) checkCompression(ctx context.Context, o Options, i int, j contr
 		a := audit{r, i, "transfer-" + coding, "Single " + coding + " transfer followed by chunked"}
 		x := send(coding)
 		if x.code == 501 {
-			r.gap(i, "R9112-7.2-01.01", "inapplicable", coding+" transfer coding not implemented (501)")
+			r.gap(i, transferCodingRule, "inapplicable", coding+" transfer coding not implemented (501)")
 			continue
 		}
 		if !x.echoes(text) {
 			if x.echoes(string(tc.data)) {
-				a.check("R9112-7.2-01.01", "Remove the transfer coding", "Coded bytes returned unchanged", false)
+				a.check(transferCodingRule, "Remove the transfer coding", "Coded bytes returned unchanged", false)
 			} else {
-				a.block("R9112-7.2-01.01", "Transfer decoding could not be established")
+				a.block(transferCodingRule, "Transfer decoding could not be established")
 			}
 			continue
 		}
-		a.check("R9112-7.2-01.01", "Remove the transfer coding", "Exact decoded content", true)
+		a.check(transferCodingRule, "Remove the transfer coding", "Exact decoded content", true)
 		y := send(coding + ";example=1")
 		if y.err != nil {
-			a.block("R9112-7.2-01.02", y.err.Error())
+			a.block(codingAliasRule, y.err.Error())
 			continue
 		}
-		a.codingParameter("R9112-7.2-01.02", y)
+		a.codingParameter(codingAliasRule, y)
 	}
 }
 
@@ -248,19 +180,7 @@ func (x observation) echoesIdentity(j contracts.Job) bool {
 // RFC 9112 sections 1.2, 2.2, 5.1 and 5.2. The declared resource
 // returns only the value of X-Example, without reflecting other fields.
 func (r *Report) checkFields(ctx context.Context, o Options, i int, j contracts.Job) {
-	// RFC 9112 section 2.2. The valid field following the discarded line
-	// must still be processed. The public route echoes the first value.
-	lead := audit{r, i, "leading-field", "Whitespace before first field, followed by a valid value"}
-	req := "GET " + j.Fixture.Path + " HTTP/1.1\r\n X-Example: ignored\r\nHost: " + j.Binding.Authority + "\r\nX-Example: normal\r\nConnection: close\r\n\r\n"
-	x := o.observe(ctx, j, req, false)
-	switch {
-	case x.err == nil && x.code >= 400 && x.code < 500:
-		lead.check("R9112-2.2-07.01", "Reject or ignore the entire line", fmt.Sprint(x.code), true)
-	case x.echoes("normal") || x.echoes("ignored"):
-		lead.check("R9112-2.2-07.01", "Discard the leading line", "First valid value echoed: "+strconv.FormatBool(x.echoes("normal")), x.echoes("normal"))
-	default:
-		lead.block("R9112-2.2-07.01", "Could not determine whether the first line was discarded")
-	}
+	r.checkLeadingField(ctx, o, i, j)
 
 	for _, c := range []struct {
 		name, id, line, want string
@@ -304,35 +224,150 @@ func (r *Report) checkContinue(ctx context.Context, o Options, i int, j contract
 	defer cancel()
 	c, err := o.connect(ctx, j.Binding)
 	if err != nil {
-		a.block("R9110-10.1.1-04.01", err.Error())
+		a.block(continueStatusRule, err.Error())
 		return
 	}
-	defer c.Close()
-	stop := context.AfterFunc(ctx, func() { c.Close() })
+	defer func() { _ = c.Close() }()
+	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
 	defer stop()
 	deadline, _ := ctx.Deadline()
 	if err = c.SetDeadline(deadline); err != nil {
-		a.block("R9110-10.1.1-04.01", err.Error())
+		a.block(continueStatusRule, err.Error())
 		return
 	}
 	req := requestLine(j, "POST", j.Fixture.Path, "Expect: 100-Continue\r\nContent-Length: 4\r\n")
 	if _, err = io.WriteString(c, req); err != nil {
-		a.block("R9110-10.1.1-04.01", err.Error())
+		a.block(continueStatusRule, err.Error())
 		return
 	}
+	a.continueResponse(c)
+}
+
+// RFC 9112 sections 7.1 and 7.2 recommend error treatment without
+// prescribing a particular status. A transient failure is inconclusive.
+func (a audit) codingParameter(id string, x observation) {
+	switch {
+	case x.code == 400 || x.code == 415 || x.code == 422 || x.code == 501:
+		a.recommend(id, "Treat coding parameters as an error", strconv.Itoa(x.code), true)
+	case x.echoes("0123456789ab"):
+		a.recommend(id, "Treat coding parameters as an error", "Exact echo despite parameter", false)
+	default:
+		a.block(id, fmt.Sprintf("Cannot attribute status %d to the coding parameter", x.code))
+	}
+}
+
+func (r *Report) checkUncodedEcho(ctx context.Context, o Options, i int, j contracts.Job) {
+	// RFC 9112 section 6.3 item 7 and Appendix B.5. The latter uses
+	// base64-shaped content so a MIME decoder would change the bytes.
+	for _, c := range []struct{ name, id, fields, want string }{
+		{"zero-request", "R9112-6.3-10.01", "", ""},
+		{"mime-coding", "R9112-B.5-01.01", "Content-Length: 4\r\nContent-Transfer-Encoding: base64\r\n", "YWJj"},
+	} {
+		a := audit{r, i, c.name, "POST with " + strconv.Itoa(len(c.want)) + " content octets"}
+		x := o.observe(ctx, j, requestLine(j, "POST", j.Fixture.Path, c.fields)+c.want, false)
+		if x.err != nil || x.code != 200 {
+			a.block(c.id, "Echo unavailable for this request")
+			continue
+		}
+		body, err := x.content(4096)
+		if err != nil {
+			a.block(c.id, err.Error())
+			continue
+		}
+		if c.name == "mime-coding" && string(body) != "abc" && string(body) != c.want {
+			a.block(c.id, "Unexplained echo transformation")
+			continue
+		}
+		a.check(c.id, "Return the unchanged HTTP content", fmt.Sprintf("%d octets echoed", len(body)), string(body) == c.want)
+	}
+}
+
+func (r *Report) checkLeadingField(ctx context.Context, o Options, i int, j contracts.Job) {
+	// RFC 9112 section 2.2. The valid field following the discarded line
+	// must still be processed. The public route echoes the first value.
+	lead := audit{r, i, "leading-field", "Whitespace before first field, followed by a valid value"}
+	req := "GET " + j.Fixture.Path + " HTTP/1.1\r\n X-Example: ignored\r\nHost: " + j.Binding.Authority + "\r\nX-Example: normal\r\nConnection: close\r\n\r\n"
+	x := o.observe(ctx, j, req, false)
+	switch {
+	case x.err == nil && x.code >= 400 && x.code < 500:
+		lead.check(leadingFieldRule, "Reject or ignore the entire line", strconv.Itoa(x.code), true)
+	case x.echoes("normal") || x.echoes("ignored"):
+		lead.check(leadingFieldRule, "Discard the leading line", "First valid value echoed: "+strconv.FormatBool(x.echoes("normal")), x.echoes("normal"))
+	default:
+		lead.block(leadingFieldRule, "Could not determine whether the first line was discarded")
+	}
+}
+
+func (r *Report) checkTransferEcho(ctx context.Context, o Options, i int, j contracts.Job) {
+	const text = "0123456789ab"
+	const chunks = "a\r\n0123456789\r\n2\r\nab\r\n0\r\n\r\n"
+	cases := []struct{ name, id, field, body string }{
+		{fixedRequest, "R9112-6.3-08.01", "Content-Length: 12", text},
+		{plainChunked, "R9112-7.1-03.01", "Transfer-Encoding: chunked", chunks},
+		{"chunked-mixed-case", "R9112-7-01.01", "Transfer-Encoding: ChUnKeD", chunks},
+		{"chunked-request", "R9112-7.1.1-02.01", "Transfer-Encoding: chunked", "a;example=ok" + chunks[1:]},
+	}
+	control := true
+	for _, c := range cases {
+		a := audit{r, i, c.name, "POST " + j.Fixture.Path + " with " + c.field}
+		if !control {
+			a.block(c.id, "Required echo control did not succeed")
+			continue
+		}
+		control = c.name != fixedRequest && c.name != plainChunked
+		x := o.observe(ctx, j, requestLine(j, "POST", j.Fixture.Path, c.field+"\r\n")+c.body, false)
+		if x.err != nil {
+			a.block(c.id, x.err.Error())
+			continue
+		}
+		if x.echoes(text) {
+			if c.name == plainChunked {
+				r.checkSupportedChunking(ctx, o, i, j, chunks)
+			}
+			control = true
+			a.check("R9112-9.3-04.02", "Read the entire request or close", "Full request content echoed", true)
+			a.check(c.id, "Decode and preserve the 12 content octets", "Exact echo", true)
+			continue
+		}
+		// RFC 9112 section 6.3 permits a service to require a known length.
+		a.failedEcho(c.id, c.name, x)
+	}
+	if !control {
+		r.blockTransferChecks(i, j)
+	}
+}
+
+func (r *Report) blockTransferChecks(i int, j contracts.Job) {
+	// The unfinished upload and transfer coding checks require a plain chunked echo.
+	for _, id := range []string{"R9112-8-01.01", "R9112-6.1-08.01", "R9112-7.1-04.01", transferCodingRule, codingAliasRule} {
+		if selectedRule(j, id) {
+			r.gap(i, id, "blocked", "Plain chunked echo control did not succeed")
+		}
+	}
+}
+
+func (a audit) failedEcho(id, name string, x observation) {
+	if x.code == 411 {
+		a.block(id, "411 requires a known length and does not establish a decoding violation")
+		return
+	}
+	if name != fixedRequest && (x.code == 400 || x.code == 501) {
+		a.check(id, "Accept this valid encoding on the echo route", strconv.Itoa(x.code), false)
+		return
+	}
+	a.block(id, "No exact echo. Cannot attribute a different response to the framing rule")
+}
+
+func (a audit) continueResponse(c io.ReadWriter) {
 	in := bufio.NewReader(io.LimitReader(c, 64<<10))
 	sent := false
-	for n := 0; n < 33; n++ {
+	for range 33 {
 		res, err := http.ReadResponse(in, &http.Request{Method: "POST"})
 		if err != nil {
 			break
 		}
 		if res.StatusCode >= 200 {
-			if sent {
-				a.check("R9110-10.1.1-06.01", "Final status after 100", fmt.Sprint(res.StatusCode), true)
-			} else {
-				a.check("R9110-10.1.1-04.01", "100 or early final status", fmt.Sprint(res.StatusCode), true)
-			}
+			a.continueFinal(sent, res.StatusCode)
 			return
 		}
 		if res.StatusCode == 101 {
@@ -341,31 +376,43 @@ func (r *Report) checkContinue(ctx context.Context, o Options, i int, j contract
 		if res.StatusCode != 100 || sent {
 			continue
 		}
-		a.check("R9110-10.1.1-04.01", "100 or early final status", "100 before content", true)
+		a.check(continueStatusRule, "100 or early final status", "100 before content", true)
 		a.check("R9110-10.1.1-04.02", "Do not wait for content", "100 received before write", true)
 		a.check("R9110-10.1.1-01.02", "Recognize mixed-case 100-Continue", "100 received", true)
 		if _, err = io.WriteString(c, "test"); err != nil {
-			a.block("R9110-10.1.1-06.01", err.Error())
+			a.block(continueFinalRule, err.Error())
 			return
 		}
 		sent = true
 	}
 	if sent {
-		a.block("R9110-10.1.1-06.01", "No final status established after 100")
+		a.block(continueFinalRule, "No final status established after 100")
 	} else {
-		a.block("R9110-10.1.1-04.01", "No 100 or early final status established")
+		a.block(continueStatusRule, "No 100 or early final status established")
 	}
 }
 
-// RFC 9112 sections 7.1 and 7.2 recommend error treatment without
-// prescribing a particular status. A transient failure is inconclusive.
-func (a audit) codingParameter(id string, x observation) {
-	switch {
-	case x.code == 400 || x.code == 415 || x.code == 422 || x.code == 501:
-		a.recommend(id, "Treat coding parameters as an error", fmt.Sprint(x.code), true)
-	case x.echoes("0123456789ab"):
-		a.recommend(id, "Treat coding parameters as an error", "Exact echo despite parameter", false)
-	default:
-		a.block(id, fmt.Sprintf("Cannot attribute status %d to the coding parameter", x.code))
+func (a audit) continueFinal(sent bool, status int) {
+	if sent {
+		a.check(continueFinalRule, "Final status after 100", strconv.Itoa(status), true)
+	} else {
+		a.check(continueStatusRule, "100 or early final status", strconv.Itoa(status), true)
+	}
+}
+
+func (r *Report) checkSupportedChunking(ctx context.Context, o Options, i int, j contracts.Job, chunks string) {
+	if j.Binding.Transport == "tcp" {
+		r.checkTruncated(ctx, o, i, j, true)
+	}
+	r.checkCodingErrors(ctx, o, i, j, chunks)
+	r.checkCompression(ctx, o, i, j)
+}
+
+func (a audit) truncatedClosure(x observation, silent bool) {
+
+	if silent {
+		a.check("R9112-6.3-09.02", "Close the connection", "EOF without a response", true)
+	} else {
+		a.closure("R9112-6.3-09.02", x, "POST")
 	}
 }

@@ -20,13 +20,7 @@ func (opt Options) waitForReadiness(ctx context.Context, j contracts.Job, sample
 		var x exchange
 		s, retry := opt.readiness(ctx, j, &x)
 		if s.Gate == "ready" && last.Gate == "ready" {
-			// Keep earlier diagnostics after the current response, without
-			// counting startup attempts as conformance observations.
-			for _, detail := range last.Evidence {
-				if !slices.Contains(s.Evidence, detail) {
-					s.Evidence = append(s.Evidence, detail)
-				}
-			}
+			s.retainEvidence(last)
 		}
 		if s.Gate == "ready" || last.Gate != "ready" {
 			last, *sample = s, x
@@ -45,55 +39,36 @@ func (opt Options) waitForReadiness(ctx context.Context, j contracts.Job, sample
 	}
 }
 
+// Keep earlier diagnostics after the current response, without counting
+// startup attempts as conformance observations.
+func (s *Scope) retainEvidence(last Scope) {
+	for _, detail := range last.Evidence {
+		if !slices.Contains(s.Evidence, detail) {
+			s.Evidence = append(s.Evidence, detail)
+		}
+	}
+}
+
 // Readiness identifies the public fixture and reports whether to retry.
 // Protocol evidence can be ready for evaluation while the file is missing.
 func (opt Options) readiness(ctx context.Context, j contracts.Job, sample *exchange) (Scope, bool) {
 	s := Scope{Category: j.Category, Endpoint: j.Binding.ID, Path: j.Fixture.Path,
 		Mode: cmp.Or(j.Fixture.Mode, j.Fixture.Sample, "http"), Protocol: j.Binding.Protocol,
 		Gate: "blocked", Evidence: []string{}}
-	switch {
-	case j.Category == "http2" || j.Category == "http3":
+	switch j.Category {
+	case "http2", "http3":
 		x, err := opt.httpExchange(ctx, j, "GET")
 		*sample = x
-		if err != nil && (len(x.sections) > 0 || x.oversized || x.firstFrame != "" && x.firstFrame != "SETTINGS") {
-			s.Gate = "ready"
-			s.Reason = "Received protocol evidence, identity unavailable"
-			s.Observed = &x.protocol
-			s.Evidence = []string{err.Error()}
-			sample.readErr = err
-			return s, true
-		}
-		if err != nil {
-			s.Reason = err.Error()
-			break
-		}
-		s.Observed = &x.protocol
-		s.Evidence = []string{fmt.Sprintf("GET %s %d, %d bytes", x.protocol, x.status, len(x.data))}
-		if !x.identity(j) {
-			if len(x.sections) > 0 {
-				s.Gate = "ready"
-			}
-			s.Reason = "Response fields available, expected identity representation unavailable"
-			return s, true
-		}
-		s.Gate = "ready"
-		s.Reason = "Matched the public identity representation"
-	case j.Category == "sse":
-		x, err := opt.fetch(ctx, j, "GET", 256<<10)
+		return s.multiplexedReadiness(j, sample, err)
+	case "sse":
+		x, err := opt.fetchEvents(ctx, j)
 		if err != nil {
 			s.Reason = err.Error()
 			break
 		}
 		*sample = x
-		s.Gate = "ready"
-		s.Observed = &x.protocol
-		s.Evidence = []string{fmt.Sprintf("GET %s %d", x.protocol, x.status)}
-		s.Reason = "Received the selected HTTP response"
-		if j.Fixture.Sample != "capacity" && !x.eventOpening() {
-			s.Gate = "blocked"
-			s.Reason = fmt.Sprintf("Expected 200 text/event-stream, received %d with Content-Type %q", x.status, x.fields.Values("Content-Type"))
-		}
-	case j.Category == "websocket":
+		s.eventReadiness(x)
+	case "websocket":
 		if err := opt.withSocket(ctx, j, func(socket) error { return nil }); err != nil {
 			s.Reason = err.Error()
 			break
@@ -102,12 +77,58 @@ func (opt Options) readiness(ctx context.Context, j contracts.Job, sample *excha
 		s.Gate = "ready"
 		s.Reason = "WebSocket route accepted the opening request"
 		s.Evidence = []string{s.Protocol + " " + s.Mode + " opening"}
-	case j.Category != "http1":
+	case "http1":
+		opt.http1Readiness(ctx, j, &s)
+	default:
 		s.Reason = j.Category + " adapter not implemented in " + inventoryRevision
-	case j.Fixture.Mode == "busy":
+	}
+	return s, s.Gate == "blocked"
+}
+
+func (s Scope) multiplexedReadiness(j contracts.Job, x *exchange, err error) (Scope, bool) {
+	if err != nil && (len(x.sections) > 0 || x.oversized || x.firstFrame != "" && x.firstFrame != "SETTINGS") {
+		s.Gate = "ready"
+		s.Reason = "Received protocol evidence, identity unavailable"
+		s.Observed = &x.protocol
+		s.Evidence = []string{err.Error()}
+		x.readErr = err
+		return s, true
+	}
+	if err != nil {
+		s.Reason = err.Error()
+		return s, true
+	}
+	s.Observed = &x.protocol
+	s.Evidence = []string{fmt.Sprintf("GET %s %d, %d bytes", x.protocol, x.status, len(x.data))}
+	if !x.identity(j) {
+		if len(x.sections) > 0 {
+			s.Gate = "ready"
+		}
+		s.Reason = "Response fields available, expected identity representation unavailable"
+		return s, true
+	}
+	s.Gate = "ready"
+	s.Reason = "Matched the public identity representation"
+	return s, false
+}
+
+func (s *Scope) eventReadiness(x exchange) {
+	s.Gate = "ready"
+	s.Observed = &x.protocol
+	s.Evidence = []string{fmt.Sprintf("GET %s %d", x.protocol, x.status)}
+	s.Reason = "Received the selected HTTP response"
+	if s.Mode != "capacity" && !x.eventOpening() {
+		s.Gate = "blocked"
+		s.Reason = fmt.Sprintf("Expected 200 text/event-stream, received %d with Content-Type %q", x.status, x.fields.Values("Content-Type"))
+	}
+}
+
+func (opt Options) http1Readiness(ctx context.Context, j contracts.Job, s *Scope) {
+	switch j.Fixture.Mode {
+	case "busy":
 		x := opt.observe(ctx, j, requestLine(j, "GET", j.Fixture.Path, ""), false)
 		s.Reason = "Simulated busy response unavailable"
-		if x.version == "HTTP/1.1" {
+		if x.version == http11 {
 			s.Observed = &x.version
 			if x.code == 503 {
 				s.Gate = "ready"
@@ -115,28 +136,11 @@ func (opt Options) readiness(ctx context.Context, j contracts.Job, sample *excha
 				s.Evidence = []string{"GET " + j.Fixture.Path + " 503"}
 			}
 		}
-	case j.Fixture.Mode == "alternate":
-		scheme, path := uriTarget(j)
-		s.Gate = "ready"
-		s.Reason = "Distinct public authority controls available"
-		for _, host := range []string{j.Binding.Authority, j.Fixture.AlternateAuthority} {
-			alt := j
-			alt.Binding.Authority = host
-			x := opt.observe(ctx, j, requestLine(alt, "GET", path, ""), false)
-			if x.version == "HTTP/1.1" {
-				s.Observed = &x.version
-			}
-			u, ok := x.selfLink()
-			if !ok || !strings.EqualFold(u.Host, host) || u.Scheme != scheme || u.RequestURI() != path {
-				s.Gate = "blocked"
-				s.Reason = "No distinct self link for " + host
-				break
-			}
-			s.Evidence = append(s.Evidence, "GET "+u.String())
-		}
-	case j.Fixture.Mode == "uri":
+	case "alternate":
+		opt.authorityReadiness(ctx, j, s)
+	case "uri":
 		x := opt.observe(ctx, j, requestLine(j, "GET", j.Fixture.Path, ""), false)
-		if x.version == "HTTP/1.1" {
+		if x.version == http11 {
 			s.Observed = &x.version
 		}
 		s.Reason = "Expected a public absolute self link"
@@ -145,41 +149,69 @@ func (opt Options) readiness(ctx context.Context, j contracts.Job, sample *excha
 			s.Reason = "Public self link available"
 			s.Evidence = []string{"GET " + j.Fixture.Path}
 		}
-	case j.Fixture.Mode != "":
-		var x observation
-		want := "normal"
-		switch j.Fixture.Mode {
-		case "field":
-			x = opt.observe(ctx, j, requestLine(j, "GET", j.Fixture.Path, "X-Example: normal\r\n"), false)
-		case "message":
-			x = opt.enclosedField(ctx, j, "normal")
-		case "echo":
-			want = "test"
-			x = opt.observe(ctx, j, requestLine(j, "POST", j.Fixture.Path, "Content-Length: 4\r\n")+want, false)
-		}
-		if x.version == "HTTP/1.1" {
+	case "":
+		res, err := opt.baseline(ctx, j)
+		s.baselineReadiness(res, err, len(j.Fixture.IdentityHex)/2)
+	default:
+		opt.controlReadiness(ctx, j, s)
+	}
+}
+
+func (opt Options) authorityReadiness(ctx context.Context, j contracts.Job, s *Scope) {
+	scheme, path := uriTarget(j)
+	s.Gate = "ready"
+	s.Reason = "Distinct public authority controls available"
+	for _, host := range []string{j.Binding.Authority, j.Fixture.AlternateAuthority} {
+		alt := j
+		alt.Binding.Authority = host
+		x := opt.observe(ctx, j, requestLine(alt, "GET", path, ""), false)
+		if x.version == http11 {
 			s.Observed = &x.version
 		}
-		s.Reason = "Expected public " + s.Mode + " control unavailable"
-		if x.echoes(want) {
-			s.Gate = "ready"
-			s.Reason = "Public " + s.Mode + " control matched"
-			s.Evidence = []string{"Control bytes from " + s.Path}
+		u, ok := x.selfLink()
+		if !ok || !strings.EqualFold(u.Host, host) || u.Scheme != scheme || u.RequestURI() != path {
+			s.Gate = "blocked"
+			s.Reason = "No distinct self link for " + host
+			break
 		}
-	default:
-		res, err := opt.baseline(ctx, j)
-		if res.version == "HTTP/1.1" {
-			s.Observed = &res.version
-		}
-		if res.code != 0 {
-			s.Evidence = append(s.Evidence, fmt.Sprintf("GET %s %d", res.version, res.code))
-		}
-		if err != nil {
-			s.Reason = err.Error()
-		} else {
-			s.Gate = "ready"
-			s.Reason = fmt.Sprintf("GET matched the known %d-byte representation", len(j.Fixture.IdentityHex)/2)
-		}
+		s.Evidence = append(s.Evidence, "GET "+u.String())
 	}
-	return s, s.Gate == "blocked"
+}
+
+func (opt Options) controlReadiness(ctx context.Context, j contracts.Job, s *Scope) {
+	var x observation
+	want := "normal"
+	switch j.Fixture.Mode {
+	case "field":
+		x = opt.observe(ctx, j, requestLine(j, "GET", j.Fixture.Path, "X-Example: normal\r\n"), false)
+	case "message":
+		x = opt.enclosedField(ctx, j, "normal")
+	case "echo":
+		want = "test"
+		x = opt.observe(ctx, j, requestLine(j, "POST", j.Fixture.Path, "Content-Length: 4\r\n")+want, false)
+	}
+	if x.version == http11 {
+		s.Observed = &x.version
+	}
+	s.Reason = "Expected public " + s.Mode + " control unavailable"
+	if x.echoes(want) {
+		s.Gate = "ready"
+		s.Reason = "Public " + s.Mode + " control matched"
+		s.Evidence = []string{"Control bytes from " + s.Path}
+	}
+}
+
+func (s *Scope) baselineReadiness(res observation, err error, size int) {
+	if res.version == http11 {
+		s.Observed = &res.version
+	}
+	if res.code != 0 {
+		s.Evidence = append(s.Evidence, fmt.Sprintf("GET %s %d", res.version, res.code))
+	}
+	if err != nil {
+		s.Reason = err.Error()
+	} else {
+		s.Gate = "ready"
+		s.Reason = fmt.Sprintf("GET matched the known %d-byte representation", size)
+	}
 }

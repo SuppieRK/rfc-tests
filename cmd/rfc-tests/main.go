@@ -4,12 +4,14 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,33 +26,45 @@ func main() {
 	os.Exit(code)
 }
 
-func run(ctx context.Context, args []string, out, diagnostics io.Writer) int {
-	fail := func(err error) int { fmt.Fprintln(diagnostics, "rfc-tests:", err); return 3 }
+type command struct {
+	input, report, format string
+	verbose               bool
+	filter                []string
+	options               verify.Options
+}
+
+func (c *command) flags(diagnostics io.Writer) *flag.FlagSet {
 	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
 	fs.SetOutput(diagnostics)
 	fs.Usage = func() {
-		fmt.Fprintln(diagnostics, "Usage: rfc-tests verify --target FILE [options]")
+		_, _ = fmt.Fprintln(diagnostics, "Usage: rfc-tests verify --target FILE [options]")
 		fs.PrintDefaults()
 	}
-	input := fs.String("target", "", "origin-1 JSON configuration (required)")
-	report := fs.String("report", "-", "report path, or - for stdout")
-	format := fs.String("format", cmp.Or(os.Getenv("RFC_TESTS_FORMAT"), "json"), "json, csv, markdown or text (default from RFC_TESTS_FORMAT)")
-	verbose := fs.Bool("verbose", false, "include passes, readiness, evidence and all gaps in text and Markdown")
-	policy := fs.String("fail-on", cmp.Or(os.Getenv("RFC_TESTS_FAIL_ON"), "none"), "none, violation, warning or incomplete (default from RFC_TESTS_FAIL_ON)")
-	var filter []string
+	fs.StringVar(&c.input, "target", "", "origin-1 JSON configuration (required)")
+	fs.StringVar(&c.report, "report", "-", "report path, or - for stdout")
+	fs.StringVar(&c.format, "format", cmp.Or(os.Getenv("RFC_TESTS_FORMAT"), "json"), "json, csv, markdown or text (default from RFC_TESTS_FORMAT)")
+	fs.BoolVar(&c.verbose, "verbose", false, "include passes, readiness, evidence and all gaps in text and Markdown")
+	fs.StringVar(&c.options.FailOn, "fail-on", cmp.Or(os.Getenv("RFC_TESTS_FAIL_ON"), "none"), "none, violation, warning or incomplete (default from RFC_TESTS_FAIL_ON)")
+
 	fs.Func("only", "comma-separated subset of http1,http2,http3,websocket,sse", func(s string) error {
-		filter = []string{}
+		c.filter = []string{}
 		if s != "" {
-			for _, part := range strings.Split(s, ",") {
-				filter = append(filter, strings.TrimSpace(part))
+			for part := range strings.SplitSeq(s, ",") {
+				c.filter = append(c.filter, strings.TrimSpace(part))
 			}
 		}
 		return nil
 	})
-	var opt verify.Options
-	fs.DurationVar(&opt.Wait, "wait", 0, "startup window for retrying readiness and matching HTTP/2 or HTTP/3 files")
-	fs.DurationVar(&opt.Timeout, "timeout", 5*time.Second, "deadline per exchange")
-	fs.StringVar(&opt.CADir, "ca-dir", "", "directory of named PEM trust bundles")
+
+	fs.DurationVar(&c.options.Wait, "wait", 0, "startup window for retrying readiness and matching HTTP/2 or HTTP/3 files")
+	fs.DurationVar(&c.options.Timeout, "timeout", 5*time.Second, "deadline per exchange")
+	fs.StringVar(&c.options.CADir, "ca-dir", "", "directory of named PEM trust bundles")
+	return fs
+}
+
+func run(ctx context.Context, args []string, out, diagnostics io.Writer) int {
+	var c command
+	fs := c.flags(diagnostics)
 	if len(args) == 0 || args[0] != "verify" {
 		fs.Usage()
 		if len(args) > 0 && (args[0] == "--help" || args[0] == "-h") {
@@ -59,88 +73,95 @@ func run(ctx context.Context, args []string, out, diagnostics io.Writer) int {
 		return 3
 	}
 	if err := fs.Parse(args[1:]); err != nil {
-		if err == flag.ErrHelp {
+		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		return 3
 	}
-	if *input == "" || *report == "" || fs.NArg() != 0 || opt.Timeout <= 0 || opt.Wait < 0 {
+	if c.input == "" || c.report == "" || fs.NArg() != 0 || c.options.Timeout <= 0 || c.options.Wait < 0 {
 		fs.Usage()
 		return 3
 	}
-	switch *policy {
-	case "none", "violation", "warning", "incomplete":
-		opt.FailOn = *policy
-	default:
-		return fail(fmt.Errorf("unknown --fail-on %q (choose none, violation, warning or incomplete)", *policy))
-	}
-	name, err := formatName(*format)
+
+	code, err := c.execute(ctx, out)
 	if err != nil {
-		return fail(err)
+		// Diagnostics are best effort. Never mix them into report output.
+		_, _ = fmt.Fprintln(diagnostics, "rfc-tests:", err)
+		return 3
 	}
-	data, err := os.ReadFile(*input)
+	return code
+}
+
+func (c command) execute(ctx context.Context, out io.Writer) (code int, err error) {
+	if !slices.Contains([]string{"none", "violation", "warning", "incomplete"}, c.options.FailOn) {
+		return 3, fmt.Errorf("unknown --fail-on %q (choose none, violation, warning or incomplete)", c.options.FailOn)
+	}
+	name, err := formatName(c.format)
 	if err != nil {
-		return fail(err)
+		return 3, err
+	}
+	data, err := os.ReadFile(c.input)
+	if err != nil {
+		return 3, err
 	}
 	t, err := contracts.Parse(data)
 	if err != nil {
-		return fail(err)
+		return 3, err
 	}
-	jobs, err := t.Select(filter)
+	jobs, err := t.Select(c.filter)
 	if err != nil {
-		return fail(err)
+		return 3, err
 	}
-	var file *os.File
-	if *report != "-" {
-		source, err := os.Stat(*input)
+
+	// Open before contacting the origin and publish only a complete report.
+	written := false
+	if c.report != "-" {
+		var file *os.File
+		file, err = openReport(c.input, c.report)
 		if err != nil {
-			return fail(err)
+			return 3, err
 		}
-		mode := os.FileMode(0644)
-		if dest, e := os.Stat(*report); e == nil {
-			if os.SameFile(source, dest) {
-				return fail(fmt.Errorf("target and report must be different files"))
-			}
-			if !dest.Mode().IsRegular() {
-				return fail(fmt.Errorf("report must be a regular file"))
-			}
-			mode &= dest.Mode().Perm()
-		} else if !os.IsNotExist(e) {
-			return fail(e)
-		}
-		tmp := filepath.Join(filepath.Dir(*report), ".rfc-tests-"+rand.Text())
-		file, err = os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
-		if err != nil {
-			return fail(err)
-		}
-		defer func() {
-			if file != nil {
-				file.Close()
-			}
-			os.Remove(tmp)
-		}()
+		out = file
+		defer func() { err = errors.Join(err, finishReport(file, c.report, written)) }()
 	}
-	r := verify.Run(ctx, t, jobs, opt)
-	raw, err := render(r, name, *verbose)
+	r := verify.Run(ctx, t, jobs, c.options)
+	raw, err := render(r, name, c.verbose)
 	if err != nil {
-		return fail(err)
+		return 3, err
 	}
-	if *report == "-" {
-		_, err = out.Write(raw)
-	} else {
-		_, err = file.Write(raw)
-		tmp := file.Name()
-		closeErr := file.Close()
-		file = nil
-		if err == nil {
-			err = closeErr
-		}
-		if err == nil {
-			err = os.Rename(tmp, *report)
-		}
-	}
+	_, err = out.Write(raw)
+	written = err == nil
+	return r.ExitCode(), err
+}
+
+func openReport(input, report string) (*os.File, error) {
+	source, err := os.Stat(input)
 	if err != nil {
-		return fail(err)
+		return nil, err
 	}
-	return r.ExitCode()
+	mode := os.FileMode(0644)
+	if dest, e := os.Stat(report); e == nil {
+		if os.SameFile(source, dest) {
+			return nil, errors.New("target and report must be different files")
+		}
+		if !dest.Mode().IsRegular() {
+			return nil, errors.New("report must be a regular file")
+		}
+		mode &= dest.Mode().Perm()
+	} else if !os.IsNotExist(e) {
+		return nil, e
+	}
+	tmp := filepath.Join(filepath.Dir(report), ".rfc-tests-"+rand.Text())
+	return os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+}
+
+func finishReport(file *os.File, report string, written bool) error {
+	err := file.Close()
+	if written && err == nil {
+		err = os.Rename(file.Name(), report)
+		if err == nil {
+			return nil
+		}
+	}
+	return errors.Join(err, os.Remove(file.Name()))
 }

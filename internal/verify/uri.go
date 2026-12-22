@@ -2,17 +2,21 @@ package verify
 
 import (
 	"context"
-	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/SuppieRK/rfc-tests/contracts"
 )
 
+const (
+	targetPathRule = "R9112-3.3-05.01"
+)
+
 // This optional public representation is one absolute self link.
 // Readiness checks only its shape. Never follow the returned link.
 func (x observation) selfLink() (*url.URL, bool) {
-	if x.version != "HTTP/1.1" || x.code != 200 {
+	if x.version != http11 || x.code != 200 {
 		return nil, false
 	}
 	data, err := x.content(8192)
@@ -47,11 +51,11 @@ func (r *Report) checkURI(ctx context.Context, o Options, i int, j contracts.Job
 	blank.Binding.Authority = ""
 	y := o.observe(ctx, j, requestLine(blank, "GET", path, ""), false)
 	if y.code >= 400 && y.code < 500 {
-		empty.check("R9112-3.3-05.01", "Reject or select a consistent default", fmt.Sprint(y.code), true)
+		empty.check(targetPathRule, "Reject or select a consistent default", strconv.Itoa(y.code), true)
 	} else if u, ok := y.selfLink(); ok && u.Scheme == scheme && strings.EqualFold(u.Host, host) && u.RequestURI() == path {
-		empty.check("R9112-3.3-05.01", "Reject or select a consistent default", "Known binding self link", true)
+		empty.check(targetPathRule, "Reject or select a consistent default", "Known binding self link", true)
 	} else {
-		empty.block("R9112-3.3-05.01", "No independently identifiable default")
+		empty.block(targetPathRule, "No independently identifiable default")
 	}
 }
 

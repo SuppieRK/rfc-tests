@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -23,8 +24,14 @@ import (
 	"github.com/SuppieRK/rfc-tests/contracts"
 )
 
-// RFC 6455 section 4.1. Bind the response to this opening, using the
-// WebSocket protocol's prescribed digest.
+const (
+	webSocketAccept   = "Sec-WebSocket-Accept"
+	rejectInvalidUTF8 = "R6455-8.1-01.01"
+	terminateStream   = "R6455-7.1.7-01.01"
+)
+
+// RFC 6455 sections 4.2.2 and 10.8 prescribe SHA-1 over a public nonce
+// and GUID for handshake compatibility. This check authenticates no peer.
 func acceptValue(key string) string {
 	sum := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
 	return base64.StdEncoding.EncodeToString(sum[:])
@@ -40,7 +47,7 @@ type socket struct {
 }
 
 func (o Options) withSocket(ctx context.Context, j contracts.Job, use func(socket) error) error {
-	if j.Binding.Protocol == "HTTP/2" {
+	if j.Binding.Protocol == protocolHTTP2 {
 		// RFC 8441 sections 3 and 5. :protocol belongs in the HTTP/2
 		// pseudo-header block, not in net/http's ordinary header map.
 		_, err := o.frames2(ctx, j, "CONNECT", use)
@@ -71,8 +78,8 @@ func (o Options) withSocket(ctx context.Context, j contracts.Job, use func(socke
 		req.Method = "CONNECT"
 		req.Proto = "websocket"
 		reader, writer := io.Pipe()
-		defer reader.Close()
-		defer writer.Close()
+		defer func() { _ = reader.Close() }()
+		defer func() { _ = writer.Close() }()
 		req.Body = reader
 		req.ContentLength = -1
 		c.Writer = writer
@@ -81,23 +88,23 @@ func (o Options) withSocket(ctx context.Context, j contracts.Job, use func(socke
 	if err != nil {
 		return err
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	if strings.TrimSuffix(res.Proto, ".0") != j.Binding.Protocol {
 		return fmt.Errorf("unexpected carrier %s", res.Proto)
 	}
 	c.status, c.fields, c.Reader = res.StatusCode, res.Header, res.Body
 	if c.key != "" {
 		if res.StatusCode != 101 {
-			return fmt.Errorf("Upgrade returned %d", res.StatusCode)
+			return fmt.Errorf("upgrade returned %d", res.StatusCode)
 		}
 		c.Writer, _ = res.Body.(io.Writer)
 	} else if res.StatusCode/100 != 2 {
 		return fmt.Errorf("extended CONNECT returned %d", res.StatusCode)
 	}
 	stop := context.AfterFunc(ctx, func() {
-		res.Body.Close()
+		_ = res.Body.Close()
 		if w, ok := c.Writer.(*io.PipeWriter); ok {
-			w.Close()
+			_ = w.Close()
 		}
 	})
 	defer stop()
@@ -145,38 +152,14 @@ func (c socket) text(tc textCase) error {
 func (c socket) receive(a audit, ping string) (ws.OpCode, []byte, error) {
 	var data []byte
 	var first ws.OpCode
-	for n := 0; n < 128; n++ {
-		h, err := ws.ReadHeader(c.Reader)
+	for n := range 128 {
+		frame, err := c.readFrame(a, n+1, first != 0, len(data))
 		if err != nil {
 			return 0, nil, err
 		}
-		frame := a
-		frame.evidence += fmt.Sprintf(", frame %d opcode %d", n+1, h.OpCode)
-		// RFC 6455 sections 5.1, 5.2 and 5.5. Inspect the header before
-		// the WebSocket reader can turn a violation into an opaque error.
-		frame.check("R6455-5.1-02.01", "Unmasked server frames", fmt.Sprintf("Masked: %t", h.Masked), !h.Masked)
-		frame.check("R6455-5.2-02.01", "No reserved bits without extensions", fmt.Sprintf("RSV %d", h.Rsv), h.Rsv == 0)
-		if h.OpCode.IsControl() {
-			frame.check("R6455-5.5-01.01", "At most 125 control payload octets", fmt.Sprint(h.Length), h.Length <= 125)
-			frame.check("R6455-5.5-01.02", "Control frame is final", fmt.Sprint(h.Fin), h.Fin)
-		}
-		state := ws.StateClientSide
-		if first != 0 {
-			state |= ws.StateFragmented
-		}
-		if err = ws.CheckHeader(h, state); err != nil {
-			return 0, nil, err
-		}
-		if h.Length < 0 || h.Length > 65536-int64(len(data)) {
-			return 0, nil, fmt.Errorf("WebSocket observation limit reached")
-		}
-		payload := make([]byte, int(h.Length))
-		if _, err = io.ReadFull(c.Reader, payload); err != nil {
-			return 0, nil, io.ErrUnexpectedEOF
-		}
+		h, payload := frame.Header, frame.Payload
 		switch h.OpCode {
 		case ws.OpClose:
-			frame.closePayload(payload)
 			return ws.OpClose, payload, nil
 		case ws.OpPing:
 			if err = c.send(ws.OpPong, true, payload); err != nil {
@@ -196,7 +179,41 @@ func (c socket) receive(a audit, ping string) (ws.OpCode, []byte, error) {
 			return first, data, nil
 		}
 	}
-	return 0, nil, fmt.Errorf("WebSocket frame limit reached")
+	return 0, nil, errors.New("WebSocket frame limit reached")
+}
+
+func (c socket) readFrame(frame audit, number int, fragmented bool, used int) (ws.Frame, error) {
+	h, err := ws.ReadHeader(c.Reader)
+	if err != nil {
+		return ws.Frame{}, err
+	}
+	frame.evidence += fmt.Sprintf(", frame %d opcode %d", number, h.OpCode)
+	// RFC 6455 sections 5.1, 5.2 and 5.5. Inspect the header before
+	// the WebSocket reader can turn a violation into an opaque error.
+	frame.check("R6455-5.1-02.01", "Unmasked server frames", fmt.Sprintf("Masked: %t", h.Masked), !h.Masked)
+	frame.check("R6455-5.2-02.01", "No reserved bits without extensions", fmt.Sprintf("RSV %d", h.Rsv), h.Rsv == 0)
+	if h.OpCode.IsControl() {
+		frame.check("R6455-5.5-01.01", "At most 125 control payload octets", strconv.FormatInt(h.Length, 10), h.Length <= 125)
+		frame.check("R6455-5.5-01.02", "Control frame is final", strconv.FormatBool(h.Fin), h.Fin)
+	}
+	state := ws.StateClientSide
+	if fragmented {
+		state |= ws.StateFragmented
+	}
+	if err := ws.CheckHeader(h, state); err != nil {
+		return ws.Frame{}, err
+	}
+	if h.Length < 0 || h.Length > 65536-int64(used) {
+		return ws.Frame{}, errors.New("WebSocket observation limit reached")
+	}
+	payload := make([]byte, int(h.Length))
+	if _, err := io.ReadFull(c.Reader, payload); err != nil {
+		return ws.Frame{}, io.ErrUnexpectedEOF
+	}
+	if h.OpCode == ws.OpClose {
+		frame.closePayload(payload)
+	}
+	return ws.Frame{Header: h, Payload: payload}, nil
 }
 
 // RFC 6455 sections 5.5.1 and 7.4.1. No particular close code is required.
@@ -211,7 +228,7 @@ func (a audit) closePayload(data []byte) {
 	code := binary.BigEndian.Uint16(data)
 	for n, reserved := range []uint16{1005, 1006, 1015} {
 		id := []string{"R6455-7.4.1-03.02", "R6455-7.4.1-03.03", "R6455-7.4.1-03.04"}[n]
-		a.check(id, fmt.Sprintf("Do not transmit %d", reserved), fmt.Sprint(code), code != reserved)
+		a.check(id, fmt.Sprintf("Do not transmit %d", reserved), strconv.FormatUint(uint64(code), 10), code != reserved)
 	}
 	if len(data) > 2 {
 		a.check("R6455-5.5.1-01.03", "UTF-8 Close reason", fmt.Sprintf("Valid: %t", utf8.Valid(data[2:])), utf8.Valid(data[2:]))
@@ -222,13 +239,13 @@ func (a audit) closePayload(data []byte) {
 func (r *Report) ping(ctx context.Context, o Options, i int, j contracts.Job) {
 	a := audit{r, i, "ping", j.Binding.Protocol + " " + j.Fixture.Path + " Ping"}
 	err := o.withSocket(ctx, j, func(c socket) error {
-		if j.Binding.Protocol == "HTTP/2" {
+		if j.Binding.Protocol == protocolHTTP2 {
 			// RFC 8441 section 5. Reuse this stream's original field block.
 			opening := audit{r, i, "connect-fields", "HTTP/2 CONNECT " + j.Fixture.Path + " raw field block"}
 			opening.connectFields(c.fields)
 		}
 		if !a.opening(c) {
-			return fmt.Errorf("opening failed")
+			return errors.New("opening failed")
 		}
 		var nonce [8]byte
 		rand.Read(nonce[:])
@@ -241,7 +258,7 @@ func (r *Report) ping(ctx context.Context, o Options, i int, j contracts.Job) {
 			return err
 		}
 		if op != ws.OpPong {
-			return fmt.Errorf("no attributable Pong")
+			return errors.New("no attributable Pong")
 		}
 		a.check("R6455-5.5.2-02.01", "Reply to Ping with Pong", "Pong received", true)
 		a.check("R6455-5.5.3-01.01", "Echo Ping payload", "Matching 8 octets", true)
@@ -257,20 +274,20 @@ func (r *Report) ping(ctx context.Context, o Options, i int, j contracts.Job) {
 // RFC 6455 section 4.2.2 versus RFC 8441 section 5.
 func (a audit) opening(c socket) bool {
 	if c.key != "" {
-		a.check("R6455-4.2.2-08.01", "Switch protocols", fmt.Sprint(c.status), c.status == 101)
+		a.check("R6455-4.2.2-08.01", "Switch protocols", strconv.Itoa(c.status), c.status == 101)
 		a.check("R6455-4.2.2-08.02", "Upgrade to websocket", fmt.Sprint(c.fields.Values("Upgrade")), slices.Contains(list(c.fields, "Upgrade"), "websocket"))
 		a.check("R6455-4.2.2-08.03", "Connection includes Upgrade", fmt.Sprint(c.fields.Values("Connection")), slices.Contains(list(c.fields, "Connection"), "upgrade"))
-		matches := len(c.fields.Values("Sec-WebSocket-Accept")) == 1 && c.fields.Get("Sec-WebSocket-Accept") == acceptValue(c.key)
+		matches := len(c.fields.Values(webSocketAccept)) == 1 && c.fields.Get(webSocketAccept) == acceptValue(c.key)
 		a.check("R6455-4.2.2-09.04", "Correct Sec-WebSocket-Accept", fmt.Sprintf("Matches: %t", matches), matches)
 		if !matches || c.Writer == nil {
 			return false
 		}
 	} else {
-		a.check("R8441-5-04.01", "Successful extended CONNECT", fmt.Sprint(c.status), c.status/100 == 2)
-		if a.r.Scopes[a.i].Protocol == "HTTP/3" {
+		a.check("R8441-5-04.01", "Successful extended CONNECT", strconv.Itoa(c.status), c.status/100 == 2)
+		if a.r.Scopes[a.i].Protocol == protocolHTTP3 {
 			a.connectFields(c.fields)
 		}
-		a.check("R8441-5-02.03", "Omit Sec-WebSocket-Accept", "Checked response field presence", c.fields.Values("Sec-WebSocket-Accept") == nil)
+		a.check("R8441-5-02.03", "Omit Sec-WebSocket-Accept", "Checked response field presence", c.fields.Values(webSocketAccept) == nil)
 	}
 	ok := true
 	for _, rule := range []struct{ field, id string }{{"Sec-WebSocket-Protocol", "R6455-4.2.2-06.02"}, {"Sec-WebSocket-Extensions", "R6455-4.2.2-07.02"}} {
@@ -286,17 +303,17 @@ func (a audit) opening(c socket) bool {
 // cancellation of this stream. A local timeout or connection loss is inconclusive.
 func (a audit) reset(err error) string {
 	switch a.r.Scopes[a.i].Protocol {
-	case "HTTP/2":
+	case protocolHTTP2:
 		if e, ok := errors.AsType[http2.StreamError](err); ok && e.Code == http2.ErrCodeCancel {
 			a.check("R8441-5-05.02", "Peer stream cancellation", "RST_STREAM CANCEL", true)
 			return "RST_STREAM CANCEL"
 		}
-	case "HTTP/3":
+	case protocolHTTP3:
 		if e, ok := errors.AsType[*quic.StreamError](err); ok && e.Remote && e.ErrorCode == quic.StreamErrorCode(http3.ErrCodeRequestCanceled) {
 			a.check("R9220-3-04.02", "Peer stream cancellation", "H3_REQUEST_CANCELLED", true)
 			return "H3_REQUEST_CANCELLED"
 		}
-	case "HTTP/1.1":
+	case http11:
 		if connectionReset(err) {
 			return "TCP reset"
 		}
@@ -319,7 +336,6 @@ func (r *Report) webSocket(ctx context.Context, o Options, i int, j contracts.Jo
 	}
 	for _, tc := range autobahnCases {
 		a := audit{r, i, tc.id, j.Binding.Protocol + " " + j.Fixture.Mode + " " + j.Fixture.Path + " Autobahn " + tc.id}
-		start := len(r.Findings)
 		var peer io.ReadWriteCloser
 		if client != nil {
 			peer, err = client.open(o.Timeout)
@@ -329,100 +345,120 @@ func (r *Report) webSocket(ctx context.Context, o Options, i int, j contracts.Jo
 				return
 			}
 		}
-		err = o.withSocket(ctx, j, func(c socket) error {
-			if client != nil {
-				c.upstream = peer
-				c.Reader = io.TeeReader(c.Reader, peer)
-			}
-			opening := a
-			opening.scenario = j.Fixture.Mode
-			if !opening.opening(c) {
-				return fmt.Errorf("opening failed")
-			}
-			// A transport error before the decisive bytes is inconclusive.
-			if err := c.text(tc); err != nil {
-				return err
-			}
-			op, data, err := c.receive(a, "")
-			if tc.reject {
-				if reset := a.reset(err); reset != "" {
-					a.check("R6455-8.1-01.01", "Fail the connection on invalid UTF-8", "Peer reset the transport", true)
-					a.check("R6455-7.1.7-01.01", "Terminate the transport or stream", reset, true)
-					return nil
-				}
-				if err != nil && !errors.Is(err, io.EOF) {
-					return err
-				}
-				closed := op == ws.OpClose || err == io.EOF
-				a.check("R6455-8.1-01.01", "Fail the connection on invalid UTF-8", fmt.Sprintf("Close or EOF: %t", closed), closed)
-				if op == ws.OpClose {
-					c.send(ws.OpClose, true, nil)
-					a.evidence += ", after Close"
-					_, _, err = c.receive(a, "")
-				}
-				end := a.reset(err)
-				if errors.Is(err, io.EOF) {
-					end = "EOF"
-				}
-				if end != "" {
-					a.check("R6455-7.1.7-01.01", "Terminate the transport or stream", end, true)
-				} else if closed {
-					a.block("R6455-7.1.7-01.01", fmt.Sprintf("No stream termination observed (%v)", err))
-				}
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			if op != ws.OpText {
-				return fmt.Errorf("no complete text echo")
-			}
-			a.check("R6455-5.6-01.01", "Valid reconstructed text", fmt.Sprintf("UTF-8 valid: %t", utf8.Valid(data)), utf8.Valid(data))
-			if !bytes.Equal(data, []byte(tc.payload)) {
-				return fmt.Errorf("echo content changed")
-			}
-			a.check("R6455-5.4-01.02", "Receive fragmented text", "Complete matching text echo", true)
-			if err = c.send(ws.OpClose, true, ws.NewCloseFrameBody(ws.StatusNormalClosure, "")); err != nil {
-				return err
-			}
-			a.evidence += ", after Close"
-			op, _, err = c.receive(a, "")
-			if err != nil && !errors.Is(err, io.EOF) {
-				a.block("R6455-5.5.1-03.01", err.Error())
-				return nil
-			}
-			a.check("R6455-5.5.1-03.01", "Reply with Close", fmt.Sprintf("Close: %t", op == ws.OpClose), op == ws.OpClose)
-			if op == ws.OpClose {
-				id := "R6455-5.5.1-05.01"
-				switch j.Binding.Protocol {
-				case "HTTP/2":
-					id = "R8441-5-05.01"
-				case "HTTP/3":
-					id = "R9220-3-04.01"
-				}
-				var b [1]byte
-				n, err := c.Read(b[:])
-				if n == 0 && err == io.EOF {
-					a.check(id, "End transport or stream after Close", "EOF", true)
-				} else {
-					a.block(id, fmt.Sprintf("Orderly end not established (%d bytes, %v)", n, err))
-				}
-			}
-			return nil
-		})
+		a.runTextCase(ctx, o, j, tc, peer)
+	}
+}
+
+func (a audit) runTextCase(ctx context.Context, o Options, j contracts.Job, tc textCase, peer io.ReadWriteCloser) {
+	r := a.r
+	start := len(r.Findings)
+	if peer != nil {
+		defer func() { _ = peer.Close() }()
+	}
+	err := o.withSocket(ctx, j, func(c socket) error {
 		if peer != nil {
-			peer.Close()
+			c.upstream = peer
+			c.Reader = io.TeeReader(c.Reader, peer)
 		}
-		for n := start; n < len(r.Findings); n++ {
-			r.Findings[n].Evidence = append(r.Findings[n].Evidence, autobahnRevision+" case definition "+tc.id)
-			r.Findings[n].Case = tc.id
+		return a.textCase(c, tc)
+	})
+	for n := start; n < len(r.Findings); n++ {
+		r.Findings[n].Evidence = append(r.Findings[n].Evidence, autobahnRevision+" case definition "+tc.id)
+		r.Findings[n].Case = tc.id
+	}
+	if err != nil {
+		id := "R6455-5.4-01.02"
+		if tc.reject {
+			id = rejectInvalidUTF8
 		}
-		if err != nil {
-			id := "R6455-5.4-01.02"
-			if tc.reject {
-				id = "R6455-8.1-01.01"
-			}
-			a.block(id, err.Error())
+		a.block(id, err.Error())
+	}
+}
+
+func (a audit) textCase(c socket, tc textCase) error {
+	opening := a
+	opening.scenario = a.r.Scopes[a.i].Mode
+	if !opening.opening(c) {
+		return errors.New("opening failed")
+	}
+	// A transport error before the decisive bytes is inconclusive.
+	if err := c.text(tc); err != nil {
+		return err
+	}
+	if tc.reject {
+		return a.invalidTextResponse(c)
+	}
+	op, data, err := c.receive(a, "")
+	if err != nil {
+		return err
+	}
+	if op != ws.OpText {
+		return errors.New("no complete text echo")
+	}
+	a.check("R6455-5.6-01.01", "Valid reconstructed text", fmt.Sprintf("UTF-8 valid: %t", utf8.Valid(data)), utf8.Valid(data))
+	if !bytes.Equal(data, []byte(tc.payload)) {
+		return errors.New("echo content changed")
+	}
+	a.check("R6455-5.4-01.02", "Receive fragmented text", "Complete matching text echo", true)
+	return a.closeHandshake(c)
+}
+
+func (a audit) invalidTextResponse(c socket) error {
+	op, _, err := c.receive(a, "")
+	if reset := a.reset(err); reset != "" {
+		a.check(rejectInvalidUTF8, "Fail the connection on invalid UTF-8", "Peer reset the transport", true)
+		a.check(terminateStream, "Terminate the transport or stream", reset, true)
+		return nil
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	closed := op == ws.OpClose || errors.Is(err, io.EOF)
+	a.check(rejectInvalidUTF8, "Fail the connection on invalid UTF-8", fmt.Sprintf("Close or EOF: %t", closed), closed)
+	if op == ws.OpClose {
+		// The peer may already have closed. Read its stream end either way.
+		_ = c.send(ws.OpClose, true, nil)
+		a.evidence += ", after Close"
+		_, _, err = c.receive(a, "")
+	}
+	end := a.reset(err)
+	if errors.Is(err, io.EOF) {
+		end = "EOF"
+	}
+	if end != "" {
+		a.check(terminateStream, "Terminate the transport or stream", end, true)
+	} else if closed {
+		a.block(terminateStream, fmt.Sprintf("No stream termination observed (%v)", err))
+	}
+	return nil
+}
+
+func (a audit) closeHandshake(c socket) error {
+	if err := c.send(ws.OpClose, true, ws.NewCloseFrameBody(ws.StatusNormalClosure, "")); err != nil {
+		return err
+	}
+	a.evidence += ", after Close"
+	op, _, err := c.receive(a, "")
+	if err != nil && !errors.Is(err, io.EOF) {
+		a.block("R6455-5.5.1-03.01", err.Error())
+		return nil
+	}
+	a.check("R6455-5.5.1-03.01", "Reply with Close", fmt.Sprintf("Close: %t", op == ws.OpClose), op == ws.OpClose)
+	if op == ws.OpClose {
+		id := "R6455-5.5.1-05.01"
+		switch a.r.Scopes[a.i].Protocol {
+		case protocolHTTP2:
+			id = "R8441-5-05.01"
+		case protocolHTTP3:
+			id = "R9220-3-04.01"
+		}
+		var b [1]byte
+		n, err := c.Read(b[:])
+		if n == 0 && errors.Is(err, io.EOF) {
+			a.check(id, "End transport or stream after Close", "EOF", true)
+		} else {
+			a.block(id, fmt.Sprintf("Orderly end not established (%d bytes, %v)", n, err))
 		}
 	}
+	return nil
 }

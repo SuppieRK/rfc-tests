@@ -1,6 +1,7 @@
 # Reusable document root for the HTTP/1.1, HTTP/2 and HTTP/3 file checks.
 FROM scratch AS static-files
 LABEL org.opencontainers.image.source="https://github.com/SuppieRK/rfc-tests"
+LABEL org.opencontainers.image.description="Static file for HTTP conformance checks. Copy /static/file into your server image."
 # Create a traversable directory before applying the file-only mode.
 WORKDIR /static
 COPY --chmod=0444 testdata/static/file ./file
@@ -41,6 +42,7 @@ CMD ["--help"]
 # Pinned Autobahn Testsuite 25.10.1 for the three WebSocket cases.
 FROM crossbario/autobahn-testsuite@sha256:519915fb568b04c9383f70a1c405ae3ff44ab9e35835b085239c258b6fac3074 AS validator
 LABEL org.opencontainers.image.source="https://github.com/SuppieRK/rfc-tests"
+LABEL org.opencontainers.image.description="Check an origin server against HTTP/1.1, HTTP/2, HTTP/3, WebSocket and Server-Sent Events standards."
 COPY --from=http-only /targets/ /targets/
 COPY --from=http-only /licenses/ /licenses/
 COPY --from=http-only /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt

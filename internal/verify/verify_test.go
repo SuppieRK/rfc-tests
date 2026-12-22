@@ -51,14 +51,66 @@ func evaluate(t *testing.T, target contracts.Target, o Options) Report {
 	}
 	return result
 }
-func raw(w http.ResponseWriter, msg string) {
+
+func writeFixture(t *testing.T, w io.Writer, text string) {
+	t.Helper()
+	if _, err := io.WriteString(w, text); err != nil {
+		t.Errorf("writing fixture response: %v", err)
+	}
+}
+
+func closeFixture(t *testing.T, c io.Closer) {
+	t.Helper()
+	if err := c.Close(); err != nil {
+		t.Errorf("closing fixture: %v", err)
+	}
+}
+
+func raw(t *testing.T, w http.ResponseWriter, msg string) {
+	t.Helper()
 	c, _, err := w.(http.Hijacker).Hijack()
 	if err != nil {
+		t.Error(err)
 		return
 	}
-	defer c.Close()
-	io.WriteString(c, msg)
+	defer closeFixture(t, c)
+	writeFixture(t, c, msg)
 }
+
+func headHandler(t *testing.T, fields string, interim bool) http.HandlerFunc {
+	reply := "HTTP/1.1 200 OK\r\n" + fields
+	if interim {
+		reply = "HTTP/1.1 103 Early Hints\r\n\r\n" + reply
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("If-None-Match") == "*" {
+			w.WriteHeader(304)
+			return
+		}
+		if r.Method != "HEAD" {
+			w.Header().Set("ETag", "\"v1\"")
+			writeFixture(t, w, identity)
+			return
+		}
+		if r.Host != "app.example.test" || r.Header.Get("Accept-Encoding") != "identity" || !r.Close {
+			t.Error("wrong request", r)
+		}
+		raw(t, w, reply)
+	}
+}
+
+func headCounts(r Report) (failures, findings int) {
+	for _, f := range r.Findings {
+		if f.Scenario == "head" && (f.Rule == headLength || f.Rule == noBody || f.Rule == statusLine) {
+			findings++
+			if f.Outcome == "fail" {
+				failures++
+			}
+		}
+	}
+	return failures, findings
+}
+
 func TestHeadEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name, reply        string
@@ -75,37 +127,10 @@ func TestHeadEvidence(t *testing.T) {
 		{"invalid length", "Content-Length: invalid\r\n\r\n", 0, 2, "blocked"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Header.Get("If-None-Match") == "*" {
-					w.WriteHeader(304)
-					return
-				}
-
-				if r.Method == "HEAD" && (r.Host != "app.example.test" || r.Header.Get("Accept-Encoding") != "identity" || !r.Close) {
-					t.Error("wrong request", r)
-				}
-				if r.Method != "HEAD" {
-					w.Header().Set("ETag", `"v1"`)
-					io.WriteString(w, identity)
-					return
-				}
-				pre := ""
-				if tc.name == "interim response" {
-					pre = "HTTP/1.1 103 Early Hints\r\n\r\n"
-				}
-				raw(w, pre+"HTTP/1.1 200 OK\r\n"+tc.reply)
-			}))
+			s := httptest.NewServer(headHandler(t, tc.reply, tc.name == "interim response"))
 			defer s.Close()
 			r := evaluate(t, fixture(t, s, "/static/file"), Options{})
-			failures, findings := 0, 0
-			for _, f := range r.Findings {
-				if f.Scenario == "head" && (f.Rule == headLength || f.Rule == noBody || f.Rule == statusLine) {
-					findings++
-					if f.Outcome == "fail" {
-						failures++
-					}
-				}
-			}
+			failures, findings := headCounts(r)
 			if failures != tc.failures || findings != tc.findings || r.Complete != (tc.gap != "blocked") {
 				t.Fatalf("head findings %d, failures %d, gaps %v", findings, failures, r.Gaps)
 			}
@@ -118,6 +143,19 @@ func TestHeadEvidence(t *testing.T) {
 		})
 	}
 }
+
+func expectGateRequests(t *testing.T, seen []string) {
+	t.Helper()
+	if len(seen) < 5 || strings.Join(seen[:4], ",") != "GET/good,GET/bad,GET/redirect,GET/old" {
+		t.Fatal(seen)
+	}
+	for _, req := range seen[4:] {
+		if strings.HasSuffix(req, "/bad") || strings.HasSuffix(req, "/redirect") || strings.HasSuffix(req, "/old") || strings.HasSuffix(req, "/other") {
+			t.Fatal(req)
+		}
+	}
+}
+
 func TestIndependentGates(t *testing.T) {
 	var mu sync.Mutex
 	var seen []string
@@ -132,13 +170,13 @@ func TestIndependentGates(t *testing.T) {
 		mu.Unlock()
 		switch r.URL.Path {
 		case "/bad":
-			io.WriteString(w, "wrong")
+			writeFixture(t, w, "wrong")
 		case "/redirect":
-			http.Redirect(w, r, "/other", 302)
+			http.Redirect(w, r, "/other", http.StatusFound)
 		case "/old":
-			raw(w, "HTTP/1.0 200 OK\r\n\r\n"+identity)
+			raw(t, w, "HTTP/1.0 200 OK\r\n\r\n"+identity)
 		default:
-			io.WriteString(w, identity)
+			writeFixture(t, w, identity)
 		}
 	}))
 	defer s.Close()
@@ -147,19 +185,12 @@ func TestIndependentGates(t *testing.T) {
 	r := evaluate(t, target, Options{})
 	mu.Lock()
 	defer mu.Unlock()
-	if len(seen) < 5 || strings.Join(seen[:4], ",") != "GET/good,GET/bad,GET/redirect,GET/old" {
-		t.Fatal(seen)
-	}
-	for _, req := range seen[4:] {
-		if strings.HasSuffix(req, "/bad") || strings.HasSuffix(req, "/redirect") || strings.HasSuffix(req, "/old") || strings.HasSuffix(req, "/other") {
-			t.Fatal(req)
-		}
-	}
+	expectGateRequests(t, seen)
 	if r.ExitCode() != 2 || r.Complete || len(r.Scopes) != 5 || len(r.Findings) < 3 || r.Violations["RFC"] != 0 {
 		t.Fatal(r)
 	}
 	for _, f := range r.Findings {
-		if f.Scope != 0 && !(f.Scope == 4 && f.Standard == "WHATWG-HTML") {
+		if f.Scope != 0 && (f.Scope != 4 || f.Standard != "WHATWG-HTML") {
 			t.Fatal(f)
 		}
 	}
@@ -173,12 +204,16 @@ func TestInconclusiveEOF(t *testing.T) {
 		}
 
 		if r.Method == "GET" {
-			io.WriteString(w, identity)
+			writeFixture(t, w, identity)
 			return
 		}
-		c, _, _ := w.(http.Hijacker).Hijack()
-		defer c.Close()
-		io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n")
+		c, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer closeFixture(t, c)
+		writeFixture(t, c, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n")
 		<-done
 	}))
 	defer s.Close()
@@ -202,15 +237,15 @@ func TestTLS(t *testing.T) {
 			if err != nil {
 				return
 			}
-			defer c.(*tls.Conn).NetConn().Close()
-			io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n"+identity)
+			defer closeFixture(t, c.(*tls.Conn).NetConn())
+			writeFixture(t, c, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n"+identity)
 			return
 		}
 		if r.Header.Get("If-None-Match") == "*" {
 			w.WriteHeader(304)
 			return
 		}
-		io.WriteString(w, identity)
+		writeFixture(t, w, identity)
 	}))
 	defer s.Close()
 	d := t.TempDir()
@@ -266,10 +301,10 @@ func TestMissingStatusSpace(t *testing.T) {
 		}
 
 		if r.Method == "GET" {
-			io.WriteString(w, identity)
+			writeFixture(t, w, identity)
 			return
 		}
-		raw(w, "HTTP/1.1 200\r\nContent-Length: 10\r\n\r\n")
+		raw(t, w, "HTTP/1.1 200\r\nContent-Length: 10\r\n\r\n")
 	}))
 	defer s.Close()
 	r := evaluate(t, fixture(t, s, "/"), Options{})

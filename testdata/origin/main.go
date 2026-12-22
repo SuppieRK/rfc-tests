@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"time"
 )
@@ -17,7 +18,9 @@ func main() {
 		if err != nil || r.StatusCode != 200 {
 			os.Exit(1)
 		}
-		r.Body.Close()
+		if err := r.Body.Close(); err != nil {
+			os.Exit(1)
+		}
 		return
 	}
 	mux := http.NewServeMux()
@@ -31,7 +34,9 @@ func main() {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		w.Write(body)
+		if _, err := w.Write(body); err != nil {
+			log.Printf("writing echo: %v", err)
+		}
 	}
 	mux.HandleFunc("POST /echo", echo)
 	mux.HandleFunc("OPTIONS /echo", echo)
@@ -42,8 +47,8 @@ func main() {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		defer res.Body.Close()
-		io.WriteString(w, res.Header.Get("X-Example"))
+		defer closeFixture(res.Body)
+		writeText(w, res.Header.Get("X-Example"))
 	})
 	// A deterministic fixture for RFC 9112 section 9.5. No load is generated.
 	mux.HandleFunc("GET /busy", func(w http.ResponseWriter, r *http.Request) {
@@ -52,20 +57,34 @@ func main() {
 	mux.HandleFunc("GET /self", func(w http.ResponseWriter, r *http.Request) {
 		switch r.Host {
 		case "app.example.test:8080", "other.example.test:8080":
-			io.WriteString(w, "http://"+r.Host+r.URL.RequestURI())
+			// This fixture reports the requested HTTP URI without fetching it.
+			origin := url.URL{Scheme: "http", Host: r.Host}
+			writeText(w, origin.String()+r.URL.RequestURI())
 		default:
 			w.WriteHeader(http.StatusBadRequest)
 		}
 	})
 	mux.HandleFunc("GET /field", func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, r.Header.Get("X-Example"))
+		writeText(w, r.Header.Get("X-Example"))
 	})
 	mux.HandleFunc("GET /events", func(w http.ResponseWriter, q *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-		io.WriteString(w, "data: hello\n\n")
+		writeText(w, "data: hello\n\n")
 	})
 	mux.HandleFunc("/websocket", websocket)
 	startTLS(mux)
 	srv := http.Server{Addr: ":8080", Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	log.Fatal(srv.ListenAndServe())
+}
+
+func writeText(w http.ResponseWriter, text string) {
+	if _, err := io.WriteString(w, text); err != nil {
+		log.Printf("writing response: %v", err)
+	}
+}
+
+func closeFixture(c io.Closer) {
+	if err := c.Close(); err != nil {
+		log.Printf("closing fixture: %v", err)
+	}
 }

@@ -4,48 +4,38 @@ import (
 	"bytes"
 	"fmt"
 	"mime"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
+
+type eventAudit struct {
+	audit
+	sample exchange
+}
 
 // WHATWG HTML 9.2. Buffer one bounded sample during readiness. Evaluating
 // that same response avoids opening a one-use event stream twice.
 func (r *Report) events(i int, x exchange) {
 	s := r.Scopes[i]
-	a := audit{r, i, "event-stream", fmt.Sprintf("%s GET %s, status %d, %d representation bytes", x.protocol, s.Path, x.status, len(x.data))}
-	emit := func(id, want, seen, result string) {
-		evidence := []string{a.evidence}
-		if id == "SSE-02" && len(x.data) > 0 {
-			end := "EOF"
-			if x.readErr != nil {
-				end = x.readErr.Error()
-			}
-			evidence = append(evidence, fmt.Sprintf("Read end offsets %v, end %s", x.readEnds, end))
-		}
-		r.Findings = append(r.Findings, Finding{Scope: i, Standard: "WHATWG-HTML", Rule: id, Scenario: a.scenario, Expected: want, Observed: seen, Producer: "rfc-tests/" + inventoryRevision, Case: s.Mode, Evidence: evidence, Outcome: result, Reason: want})
-	}
-	gap := func(start int, state, reason string) {
-		for n := start; n <= 6; n++ {
-			r.gap(i, fmt.Sprintf("SSE-%02d", n), state, reason)
-		}
-	}
+	a := eventAudit{audit{r, i, "event-stream", fmt.Sprintf("%s GET %s, status %d, %d representation bytes", x.protocol, s.Path, x.status, len(x.data))}, x}
 	// SSE-01 and SSE-02 describe browser acceptance, not sender violations.
-	emit("SSE-01", "EventSource opens on 200", fmt.Sprint(x.status), "info")
+	a.emit("SSE-01", "EventSource opens on 200", strconv.Itoa(x.status), "info")
 	types := x.fields.Values("Content-Type")
 	_, params, _ := mime.ParseMediaType(x.fields.Get("Content-Type"))
-	emit("SSE-02", "EventSource requires text/event-stream", fmt.Sprintf("%q", types), "info")
+	a.emit("SSE-02", "EventSource requires text/event-stream", fmt.Sprintf("%q", types), "info")
 	if s.Mode == "capacity" {
 		if x.fields.Get("X-Example-Capacity") != "exhausted" {
 			r.gap(i, "SSE-07", "unobservable", "No public capacity indication")
-			gap(3, "inapplicable", "Capacity sample only")
+			a.gap(3, "inapplicable", "Capacity sample only")
 			return
 		}
 		result := "warning"
 		if x.status/100 == 5 {
 			result = "pass"
 		}
-		emit("SSE-07", "A declared capacity response should use 5xx", fmt.Sprint(x.status), result)
-		gap(3, "inapplicable", "Capacity sample only")
+		a.emit("SSE-07", "A declared capacity response should use 5xx", strconv.Itoa(x.status), result)
+		a.gap(3, "inapplicable", "Capacity sample only")
 		return
 	}
 	if cs, ok := params["charset"]; ok {
@@ -53,15 +43,41 @@ func (r *Report) events(i int, x exchange) {
 		if strings.EqualFold(cs, "utf-8") {
 			result = "pass"
 		}
-		emit("SSE-03", "Declared charset must be UTF-8", fmt.Sprintf("%q", cs), result)
+		a.emit("SSE-03", "Declared charset must be UTF-8", fmt.Sprintf("%q", cs), result)
 	} else {
 		r.gap(i, "SSE-03", "inapplicable", "No charset declared")
 	}
 	if enc := x.fields.Values("Content-Encoding"); len(enc) > 0 && (len(enc) != 1 || !strings.EqualFold(enc[0], "identity")) {
-		gap(4, "blocked", "Identity representation unavailable")
+		a.gap(4, "blocked", "Identity representation unavailable")
 		return
 	}
-	// SSE-04. Only a complete response can establish a truncated final scalar.
+	if a.validEncoding() {
+		a.checkBlocks()
+	}
+}
+
+func (a eventAudit) emit(id, want, seen, result string) {
+	x := a.sample
+	evidence := []string{a.evidence}
+	if id == "SSE-02" && len(x.data) > 0 {
+		end := "EOF"
+		if x.readErr != nil {
+			end = x.readErr.Error()
+		}
+		evidence = append(evidence, fmt.Sprintf("Read end offsets %v, end %s", x.readEnds, end))
+	}
+	a.r.Findings = append(a.r.Findings, Finding{Scope: a.i, Standard: "WHATWG-HTML", Rule: id, Scenario: a.scenario, Expected: want, Observed: seen, Producer: "rfc-tests/" + inventoryRevision, Case: a.r.Scopes[a.i].Mode, Evidence: evidence, Outcome: result, Reason: want})
+}
+
+func (a eventAudit) gap(start int, state, reason string) {
+	for n := start; n <= 6; n++ {
+		a.r.gap(a.i, fmt.Sprintf("SSE-%02d", n), state, reason)
+	}
+}
+
+// SSE-04. Only a complete response can establish a truncated final scalar.
+func (a eventAudit) validEncoding() bool {
+	x := a.sample
 	data := x.data
 	for len(data) > 0 {
 		if x.readErr != nil && !utf8.FullRune(data) {
@@ -69,9 +85,9 @@ func (r *Report) events(i int, x exchange) {
 		}
 		scalar, n := utf8.DecodeRune(data)
 		if scalar == utf8.RuneError && n == 1 {
-			emit("SSE-04", "Encode the stream as UTF-8", fmt.Sprintf("Invalid UTF-8 at byte %d", len(x.data)-len(data)), "fail")
-			gap(5, "inapplicable", "Invalid encoding prevents grammar checks")
-			return
+			a.emit("SSE-04", "Encode the stream as UTF-8", fmt.Sprintf("Invalid UTF-8 at byte %d", len(x.data)-len(data)), "fail")
+			a.gap(5, "inapplicable", "Invalid encoding prevents grammar checks")
+			return false
 		}
 		data = data[n:]
 	}
@@ -80,13 +96,17 @@ func (r *Report) events(i int, x exchange) {
 		if x.prefixStop {
 			state = "unobservable"
 		}
-		gap(4, state, x.readErr.Error())
-		return
+		a.gap(4, state, x.readErr.Error())
+		return false
 	}
-	emit("SSE-04", "Encode the stream as UTF-8", "Valid UTF-8", "pass")
-	// SSE-05 and SSE-06. Ignore a single leading BOM. CRLF counts as one
-	// terminator even when it arrived across two different network reads.
-	data = bytes.TrimPrefix(x.data, []byte("\uFEFF"))
+	a.emit("SSE-04", "Encode the stream as UTF-8", "Valid UTF-8", "pass")
+	return true
+}
+
+// SSE-05 and SSE-06. Ignore a single leading BOM. CRLF counts as one
+// terminator even when it arrived across two different network reads.
+func (a eventAudit) checkBlocks() {
+	data := bytes.TrimPrefix(a.sample.data, []byte("\uFEFF"))
 	boundary := true
 	lines, comments := 0, 0
 	for len(data) > 0 {
@@ -106,13 +126,13 @@ func (r *Report) events(i int, x exchange) {
 		data = data[n+1:]
 	}
 	if len(data) > 0 {
-		r.gap(i, "SSE-05", "unobservable", "Unterminated line at the end of the last block")
+		a.r.gap(a.i, "SSE-05", "unobservable", "Unterminated line at the end of the last block")
 	} else {
-		emit("SSE-05", "Separate stream lines with CR, LF or CRLF", fmt.Sprintf("%d lines including %d comments", lines, comments), "pass")
+		a.emit("SSE-05", "Separate stream lines with CR, LF or CRLF", fmt.Sprintf("%d lines including %d comments", lines, comments), "pass")
 	}
 	result := "fail"
 	if boundary {
 		result = "pass"
 	}
-	emit("SSE-06", "End each block with an empty line", fmt.Sprintf("At block boundary: %t", boundary), result)
+	a.emit("SSE-06", "End each block with an empty line", fmt.Sprintf("At block boundary: %t", boundary), result)
 }

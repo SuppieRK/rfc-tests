@@ -5,6 +5,7 @@ import (
 	"bytes"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -92,21 +93,19 @@ func validBinding(e Binding, container string) error {
 		return fmt.Errorf("invalid destination %q", e.Destination)
 	}
 	if host != container && host != "localhost" && !net.ParseIP(host).IsLoopback() {
-		return fmt.Errorf("destination must name the supplied container or loopback")
+		return errors.New("destination must name the supplied container or loopback")
 	}
-	u, err := url.Parse("http://" + e.Authority)
+	u, err := url.Parse("//" + e.Authority)
 	if err != nil || u.Hostname() == "" || u.Host != e.Authority || strings.ContainsAny(e.Authority, " \t\r\n\\/?#@") {
-		return fmt.Errorf("invalid HTTP authority")
+		return errors.New("invalid HTTP authority")
 	}
 	if e.Trust != "" && !trustName.MatchString(e.Trust) {
-		return fmt.Errorf("invalid trust name")
+		return errors.New("invalid trust name")
 	}
 	return nil
 }
 
-// Select validates all references before returning work. nil means all declared
-// suites. An explicit empty filter schedules nothing.
-func (t Target) Select(filter []string) ([]Job, error) {
+func (t Target) bindingsByID() (map[string]Binding, error) {
 	ids := map[string]Binding{}
 	for _, e := range t.Endpoints {
 		if _, ok := ids[e.ID]; ok {
@@ -117,66 +116,104 @@ func (t Target) Select(filter []string) ([]Job, error) {
 		}
 		ids[e.ID] = e
 	}
-	for _, k := range filter {
-		if !slices.Contains(categories, k) {
-			return nil, fmt.Errorf("unknown suite %q", k)
+	return ids, nil
+}
+
+func validOriginPath(path string) bool {
+	_, err := url.ParseRequestURI(path)
+	return err == nil && strings.IndexFunc(path, func(c rune) bool { return c < 33 || c > 126 }) < 0
+}
+
+func validFixture(category string, f Fixture, b Binding, container string) error {
+	versions := map[string]string{"http1": "HTTP/1.1", "http2": "HTTP/2", "http3": "HTTP/3"}
+	if want := versions[category]; want != "" && want != b.Protocol {
+		return fmt.Errorf("%s on %s", category, b.Protocol)
+	}
+	if category == "websocket" && (f.Mode == "upgrade") != (b.Protocol == "HTTP/1.1") {
+		return fmt.Errorf("incompatible WebSocket opening on %s", b.ID)
+	}
+	for _, path := range []string{f.Path, f.EchoPath, f.FieldPath, f.BusyPath, f.MessagePath, f.URIPath} {
+		if path == "" {
+			continue
+		}
+		if !validOriginPath(path) {
+			return fmt.Errorf("invalid origin path %q", path)
 		}
 	}
-	versions := map[string]string{"http1": "HTTP/1.1", "http2": "HTTP/2", "http3": "HTTP/3"}
+	if f.AlternateAuthority != "" {
+		alt := b
+		alt.Authority = f.AlternateAuthority
+		if err := validBinding(alt, container); err != nil || strings.EqualFold(alt.Authority, b.Authority) {
+			return errors.New("alternateAuthority must be a distinct HTTP authority")
+		}
+	}
+	return nil
+}
+
+func appendFixtureJobs(jobs []Job, job Job, seen map[Fixture]bool) []Job {
+	jobs = append(jobs, job)
+	f := job.Fixture
+	extras := []Fixture{
+		{Endpoint: f.Endpoint, Path: f.EchoPath, Mode: "echo"},
+		{Endpoint: f.Endpoint, Path: f.FieldPath, Mode: "field"},
+		{Endpoint: f.Endpoint, Path: f.BusyPath, Mode: "busy"},
+		{Endpoint: f.Endpoint, Path: f.MessagePath, Mode: "message"},
+		{Endpoint: f.Endpoint, Path: f.URIPath, Mode: "uri"},
+	}
+	if f.AlternateAuthority != "" {
+		extras = append(extras, Fixture{Endpoint: f.Endpoint, Path: f.URIPath, Mode: "alternate", AlternateAuthority: f.AlternateAuthority})
+	}
+	for _, extra := range extras {
+		if extra.Path != "" && !seen[extra] {
+			jobs = append(jobs, Job{Category: job.Category, Binding: job.Binding, Fixture: extra})
+			seen[extra] = true
+		}
+	}
+	return jobs
+}
+
+// Select validates all references before returning work. nil means all declared
+// suites. An explicit empty filter schedules nothing.
+func (t Target) Select(filter []string) ([]Job, error) {
+	ids, err := t.bindingsByID()
+	if err != nil {
+		return nil, err
+	}
+	for _, category := range filter {
+		if !slices.Contains(categories, category) {
+			return nil, fmt.Errorf("unknown suite %q", category)
+		}
+	}
 	var jobs []Job
-	for _, k := range categories {
-		seen := map[Fixture]bool{}
-		for _, f := range t.Suites[k] {
-			b, ok := ids[f.Endpoint]
-			if !ok {
-				return nil, fmt.Errorf("missing endpoint %q", f.Endpoint)
-			}
-			if want := versions[k]; want != "" && want != b.Protocol {
-				return nil, fmt.Errorf("%s on %s", k, b.Protocol)
-			}
-			if k == "websocket" && (f.Mode == "upgrade") != (b.Protocol == "HTTP/1.1") {
-				return nil, fmt.Errorf("incompatible WebSocket opening on %s", b.ID)
-			}
-			for _, path := range []string{f.Path, f.EchoPath, f.FieldPath, f.BusyPath, f.MessagePath, f.URIPath} {
-				if path == "" {
-					continue
-				}
-				if _, err := url.ParseRequestURI(path); err != nil || strings.IndexFunc(path, func(c rune) bool { return c < 33 || c > 126 }) >= 0 {
-					return nil, fmt.Errorf("invalid origin path %q", path)
-				}
-			}
-			if f.AlternateAuthority != "" {
-				alt := b
-				alt.Authority = f.AlternateAuthority
-				if err := validBinding(alt, t.Container); err != nil || strings.EqualFold(alt.Authority, b.Authority) {
-					return nil, fmt.Errorf("alternateAuthority must be a distinct HTTP authority")
-				}
-			}
-			key := Fixture{Endpoint: f.Endpoint, Path: f.Path, Mode: f.Mode, Sample: f.Sample}
-			if seen[key] {
-				return nil, fmt.Errorf("duplicate %s fixture %q", k, f.Path)
-			}
-			seen[key] = true
-			if filter != nil && !slices.Contains(filter, k) {
-				continue
-			}
-			jobs = append(jobs, Job{Category: k, Binding: b, Fixture: f})
-			for _, extra := range []Fixture{
-				{Endpoint: f.Endpoint, Path: f.EchoPath, Mode: "echo"},
-				{Endpoint: f.Endpoint, Path: f.FieldPath, Mode: "field"},
-				{Endpoint: f.Endpoint, Path: f.BusyPath, Mode: "busy"},
-				{Endpoint: f.Endpoint, Path: f.MessagePath, Mode: "message"},
-				{Endpoint: f.Endpoint, Path: f.URIPath, Mode: "uri"},
-				{Endpoint: f.Endpoint, Path: f.URIPath, Mode: "alternate", AlternateAuthority: f.AlternateAuthority},
-			} {
-				if extra.Mode == "alternate" && extra.AlternateAuthority == "" {
-					continue
-				}
-				if extra.Path != "" && !seen[extra] {
-					jobs = append(jobs, Job{Category: k, Binding: b, Fixture: extra})
-					seen[extra] = true
-				}
-			}
+	for _, category := range categories {
+		selected := filter == nil || slices.Contains(filter, category)
+		suite, err := t.suiteJobs(category, ids, selected)
+		if err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, suite...)
+	}
+	return jobs, nil
+}
+
+func (t Target) suiteJobs(category string, ids map[string]Binding, selected bool) ([]Job, error) {
+	var jobs []Job
+	seen := map[Fixture]bool{}
+	for _, f := range t.Suites[category] {
+		b, ok := ids[f.Endpoint]
+		if !ok {
+			return nil, fmt.Errorf("missing endpoint %q", f.Endpoint)
+		}
+		if err := validFixture(category, f, b, t.Container); err != nil {
+			return nil, err
+		}
+		key := Fixture{Endpoint: f.Endpoint, Path: f.Path, Mode: f.Mode, Sample: f.Sample}
+		if seen[key] {
+			return nil, fmt.Errorf("duplicate %s fixture %q", category, f.Path)
+		}
+		seen[key] = true
+		if selected {
+			jobs = appendFixtureJobs(jobs, Job{Category: category, Binding: b, Fixture: f}, seen)
 		}
 	}
 	return jobs, nil
