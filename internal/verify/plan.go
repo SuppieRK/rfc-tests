@@ -31,7 +31,8 @@ var sharedWS = strings.Fields(`R6455-5.2-02.01 R6455-5.5-01.01 R6455-5.5-01.02 R
  R6455-5.1-01.01 R6455-5.2-02.02 R6455-5.2-03.01`)
 var plannedRules = map[string][]string{
 	"http2": append(strings.Fields(`R9113-6.7-02.01 R9113-3.3-01.02 R9113-3.4-02.01 R9113-3.4-02.02 R9113-4.1-02.01
- R9113-8.2-01.01 R9113-8.2.2-01.01 R9113-8.3-01.01 R9113-8.3-01.02 R9113-8.3-01.03 R9113-8.3-01.04 R9113-8.3.2-01.01`), sharedHTTP...),
+ R9113-8.2-01.01 R9113-8.2.2-01.01 R9113-8.3-01.01 R9113-8.3-01.02 R9113-8.3-01.03 R9113-8.3-01.04 R9113-8.3.2-01.01
+ R9113-8.1.1-01.01 R9113-8.1.1-02.01 R9113-8.2.1-02.01 R9113-8.2.2-02.01 R9113-8.3-02.01 R9113-8.3.1-02.01`), sharedHTTP...),
 	"http3": append(strings.Fields(`R9114-6.2.1-01.02 R9114-7.2.4-03.01 R9114-3.2-01.01 R9114-3.2-01.02 R9114-4.2-01.01 R9114-4.2-02.01
  R9114-4.3-01.01 R9114-4.3-01.02 R9114-4.3-01.03 R9114-4.3-02.01 R9114-4.3.2-01.01`), sharedHTTP...),
 	"sse":              strings.Fields("SSE-01 SSE-02 SSE-03 SSE-04 SSE-05 SSE-06 SSE-07"),
@@ -60,6 +61,7 @@ var plannedRules = map[string][]string{
     R9112-9.6-03.01 R9112-9.6-04.01 R9112-9.6-05.02 R9112-9.7-01.01
     R9112-9.8-02.01 R9112-B.1-01.02 R9112-B.6-01.01 R9112-6.1-09.01
     R9112-6.1-09.02 R9112-6.1-10.02 R9112-6.3-05.01 R9112-6.3-05.02
+    R9112-9.6-02.02 R9112-9.6-04.02
 `), sharedHTTP...),
 	"uri": strings.Fields(`
     R9112-3.3-02.01 R9112-3.3-03.01 R9112-3.3-04.01 R9112-3.3-05.01
@@ -119,6 +121,10 @@ func selectedRule(j contracts.Job, id string) bool {
 	return true
 }
 
+// EchoRouteRequired is the reason for framing rules that the default file
+// checks cannot cover. The readable reports name these rules.
+const EchoRouteRequired = "Requires an echo route"
+
 // RFC 9112 sections 6.3 and 7.1. Some framing decisions show only in echoed
 // content. Name them on the first file of an endpoint without an echo route.
 func (r *Report) echoGaps() {
@@ -132,7 +138,7 @@ func (r *Report) echoGaps() {
 		if s.Category == "http1" && s.Mode == "http" && !reported[s.Endpoint] {
 			reported[s.Endpoint] = true
 			for _, id := range []string{codingPrecedenceRule, chunkOverflowRule} {
-				r.gap(i, id, "not-exercised", "Requires an echo route")
+				r.gap(i, id, "not-exercised", EchoRouteRequired)
 			}
 		}
 	}
@@ -168,7 +174,7 @@ func (r *Report) protocolGaps(i int, category string) {
 	var ids []string
 	switch category {
 	case "http2":
-		ids = []string{"R9113-5.1-02.01", "R9113-6.9-01.01", "R9113-4.2-02.01", "R9113-8.1.1-02.01", "R7541-4.2-01.01"}
+		ids = []string{"R9113-5.1-02.01", "R9113-6.9-01.01", "R9113-4.2-02.01", "R7541-4.2-01.01"}
 	case "http3":
 		ids = []string{"R9114-6.2.1-03.01", "R9114-7.1-02.01", "R9114-4.1.2-03.01", "R9114-5.2-06.02", "R9204-2.1.2-02.01", "R9000-4.5-03.01"}
 	}

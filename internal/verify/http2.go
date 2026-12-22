@@ -14,27 +14,34 @@ import (
 	"github.com/SuppieRK/rfc-tests/contracts"
 )
 
-// RFC 9113 sections 3.4 and 8.1. Each exchange uses one fresh stream.
-// For extended CONNECT, use runs while the negotiated stream is open.
+// One request on a fresh connection. For extended CONNECT, use runs while
+// the negotiated stream is open.
+type request2 struct {
+	fields []wireField
+	limit  int
+	ping   bool
+	use    func(socket) error
+}
+
 func (o Options) frames2(ctx context.Context, j contracts.Job, method string, use func(socket) error, extra ...wireField) (exchange, error) {
-	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
-	defer cancel()
-	c, err := o.connect(ctx, j.Binding)
-	if err != nil {
-		return exchange{}, err
-	}
-	closeConn := func() { _ = c.Close() }
-	defer closeConn()
-	stop := context.AfterFunc(ctx, closeConn)
-	defer stop()
-	deadline, _ := ctx.Deadline()
-	if err = c.SetDeadline(deadline); err != nil {
-		return exchange{}, err
-	}
 	req, err := request(ctx, j.Binding, method, j.Fixture.Path)
 	if err != nil {
 		return exchange{}, err
 	}
+	return o.exchange2(ctx, j, request2{
+		fields: append(requestFields(req), extra...), limit: contentLimit(j, method, extra), ping: method == "HEAD", use: use,
+	})
+}
+
+// RFC 9113 sections 3.4 and 8.1. Each exchange uses one fresh stream.
+func (o Options) exchange2(ctx context.Context, j contracts.Job, r request2) (exchange, error) {
+	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
+	defer cancel()
+	c, release, err := o.open(ctx, j)
+	if err != nil {
+		return exchange{}, err
+	}
+	defer release()
 	f := http2.NewFramer(c, c)
 	f.SetMaxReadFrameSize(16384)
 	decoder := hpack.NewDecoder(4096, nil)
@@ -45,22 +52,22 @@ func (o Options) frames2(ctx context.Context, j contracts.Job, method string, us
 	if err = f.WriteSettings(http2.Setting{ID: http2.SettingEnablePush, Val: 0}); err != nil {
 		return exchange{}, err
 	}
-	headers, err := requestHeaders2(append(requestFields(req), extra...), use != nil)
+	headers, err := requestHeaders2(r.fields, r.use != nil)
 	if err != nil {
 		return exchange{}, err
 	}
-	if use == nil {
+	if r.use == nil {
 		if err = f.WriteHeaders(headers); err != nil {
 			return exchange{}, err
 		}
 	}
 	response := response2{
 		protocol: protocolHTTP2,
-		frames:   f, decoder: decoder, limit: contentLimit(j, method, extra),
-		request: headers, sent: use == nil, use: use,
+		frames:   f, decoder: decoder, limit: r.limit,
+		request: headers, sent: r.use == nil, use: r.use,
 	}
 	err = response.read()
-	if err == nil && method == "HEAD" {
+	if err == nil && r.ping {
 		response.ping = response.ping2()
 	}
 	return response.exchange, err
@@ -194,8 +201,12 @@ func (x *response2) consume(frame http2.Frame) (bool, error) {
 	case *http2.DataFrame:
 		return x.content(v)
 	case *http2.RSTStreamFrame:
+		x.peerError = v.ErrCode.String()
 		return false, fmt.Errorf("response stream reset: %s", v.ErrCode)
 	case *http2.GoAwayFrame:
+		if v.ErrCode != http2.ErrCodeNo {
+			x.peerError = v.ErrCode.String()
+		}
 		if v.LastStreamID < 1 {
 			return false, errors.New("response stream excluded by GOAWAY")
 		}

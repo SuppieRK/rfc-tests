@@ -93,6 +93,7 @@ func (r *Report) checkRequests(ctx context.Context, o Options, i int, j contract
 	r.checkHost(ctx, o, i, j, host, absolute)
 	r.checkMalformedFields(ctx, o, i, j, host)
 	r.checkFraming(ctx, o, i, j, host)
+	r.checkClosedReuse(ctx, o, i, j, host)
 }
 
 // RFC 9110 sections 13.1.2 and 15.4.5, RFC 9112 section 6.3.

@@ -24,6 +24,11 @@ const (
 	lengthCloseRule      = "R9112-6.3-07.04"
 	chunkSizeRule        = "R9112-7.1-01.01"
 	chunkOverflowRule    = "R9112-7.1-03.02"
+	requestCloseRule     = "R9112-9.6-02.01"
+	requestReuseRule     = "R9112-9.6-02.02"
+	responseCloseRule    = "R9112-9.6-04.01"
+	responseReuseRule    = "R9112-9.6-04.02"
+	legacyCloseRule      = "R9112-9.3-02.04"
 
 	noCompleteResponse = "No complete response"
 )
@@ -35,8 +40,8 @@ type followed struct {
 	next        observation // Anything received after it
 }
 
-// Send one request with questionable framing. Once its response is complete,
-// send an ordinary GET for the same public file on the same connection.
+// Send one request after which the server has to close. Once its response is
+// complete, send an ordinary GET for the same public file on the same connection.
 // Neither request contains bytes intended to be parsed as another request.
 func (o Options) follow(ctx context.Context, j contracts.Job, request string) followed {
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
@@ -139,6 +144,34 @@ func (a audit) followedClosure(id string, f followed) {
 	default:
 		a.check(id, want, "A later response with status "+strconv.Itoa(f.next.code)+" on the same connection", false)
 	}
+}
+
+// RFC 9112 sections 9.3 and 9.6. The later GET breaks the client's own duty
+// not to reuse the connection. A server must not process it.
+func (r *Report) checkClosedReuse(ctx context.Context, o Options, i int, j contracts.Job, host string) {
+	a := audit{r, i, "request-after-close", "GET with Connection: close, then a later GET on the same connection"}
+	x := o.follow(ctx, j, requestLine(j, "GET", j.Fixture.Path, ""))
+	a.followedClosure(requestCloseRule, x)
+	a.followedReuse(requestReuseRule, x)
+	if x.answered() && slices.Contains(list(x.fields, "Connection"), "close") {
+		a.followedClosure(responseCloseRule, x)
+		a.followedReuse(responseReuseRule, x)
+	}
+	old := audit{r, i, "request-after-http10", "HTTP/1.0 GET without keep-alive, then a later GET on the same connection"}
+	old.followedClosure(legacyCloseRule, o.follow(ctx, j, "GET "+j.Fixture.Path+" HTTP/1.0\r\n"+host+"\r\n"))
+}
+
+func (a audit) followedReuse(id string, f followed) {
+	closed, known := f.closed()
+	if !known {
+		a.block(id, "Neither closure nor a later response was observed")
+		return
+	}
+	seen := "Transport end without a later response"
+	if !closed {
+		seen = "A later response with status " + strconv.Itoa(f.next.code)
+	}
+	a.check(id, "No later request processed on this connection", seen, closed)
 }
 
 // RFC 9112 sections 6.1 and 6.3. Each case uses a fresh connection. Where two
@@ -252,29 +285,29 @@ func (r *Report) checkCodingPrecedence(ctx context.Context, o Options, i int, j 
 // RFC 9112 section 7.1. Accepting a size outside the grammar is tolerance,
 // which section 2.2 discourages. Truncating a large size breaks a requirement.
 func (r *Report) checkChunkSizes(ctx context.Context, o Options, i int, j contracts.Job) {
-	for _, tc := range []struct{ name, id, size string }{
-		{"prefixed-chunk-size", chunkSizeRule, "0x4"},
-		{"signed-chunk-size", chunkSizeRule, "+4"},
-		{"large-chunk-size", chunkOverflowRule, "10000000000000004"},
+	for _, tc := range []struct{ name, id, size, want string }{
+		{"prefixed-chunk-size", chunkSizeRule, "0x4", "Reject a size outside the grammar"},
+		{"signed-chunk-size", chunkSizeRule, "+4", "Reject a size outside the grammar"},
+		{"large-chunk-size", chunkOverflowRule, "10000000000000004", "Do not read this size as four octets"},
 	} {
 		a := audit{r, i, tc.name, "POST with four content bytes and chunk size " + tc.size}
 		// End the upload where possible. A server may wait for a large chunk.
 		x := o.observe(ctx, j, requestLine(j, "POST", j.Fixture.Path, "Transfer-Encoding: chunked\r\n")+tc.size+"\r\ntest\r\n0\r\n\r\n", j.Binding.Transport == "tcp")
-		silent := x.end == orderlyEOF && len(x.raw) == 0
-		decide := a.recommend
+		decide, accepted := a.recommend, x.delimited("POST") && x.code < 300
 		if tc.id == chunkOverflowRule {
-			decide = a.check
+			// Other content can also result from an accepted partial upload.
+			decide, accepted = a.check, x.echoes("test")
 		}
-		const want = "Do not read this size as four octets"
 		switch {
-		case x.echoes("test"):
-			decide(tc.id, want, "Exact four-byte echo", false)
-		case silent:
-			decide(tc.id, want, "EOF without a response", true)
+		case accepted:
+			// A size read as zero leaves the remaining bytes on the connection.
+			decide(tc.id, tc.want, strconv.Itoa(x.code)+" with "+strconv.Itoa(len(x.body))+" content octets", false)
+		case x.end == orderlyEOF && len(x.raw) == 0:
+			decide(tc.id, tc.want, "EOF without a response", true)
 		case x.err == nil && (x.code >= 400 && x.code < 500 || x.code == http.StatusNotImplemented):
-			decide(tc.id, want, strconv.Itoa(x.code), true)
+			decide(tc.id, tc.want, strconv.Itoa(x.code), true)
 		default:
-			r.gap(i, tc.id, "unobservable", a.scenario+" - No echo or rejection")
+			r.gap(i, tc.id, "unobservable", a.scenario+" - No acceptance or rejection")
 		}
 	}
 }
