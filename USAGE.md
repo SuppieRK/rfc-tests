@@ -100,13 +100,13 @@ If the static scope is blocked, check the bind address, service name, port, auth
 
 For HTTP and SSE only, build a smaller image with `docker build --target http-only -t rfc-tests-http .`. This image omits the upstream WebSocket runtime. Use the default image for WebSocket runs.
 
-Use `--wait 15s` to retry blocked readiness checks during startup. The window is shared across the selected scopes. It defaults to zero in the CLI and 15 seconds in [check.yaml](check.yaml). Individual exchanges still use `--timeout`. The client does not retry conformance verdicts.
+Use `--wait 15s` to retry blocked readiness checks during startup. For HTTP/2 and HTTP/3, the client retries until the expected file matches. If the window expires, the last response still supplies protocol evidence and missing file comparisons stay blocked. The window is shared across the selected scopes. It defaults to zero in the CLI and 15 seconds in [check.yaml](check.yaml). Individual exchanges still use `--timeout`. The client does not retry conformance verdicts.
 
 ## Report formats
 
 The validator writes one report per run to standard output. Choose a format with `--format json|csv|markdown|text`. An explicit flag overrides `RFC_TESTS_FORMAT`, which defaults to `json`. Short forms `md` and `txt` also work. A filename extension never changes the format. JSON is validated against the report schema before any rendering. CSV includes readiness, finding and gap records, or one summary for an empty selection. Spreadsheet-sensitive values are prefixed with an apostrophe in CSV.
 
-Text and Markdown count each rule once per scope, grouped by protocol and carrier. A violation takes priority over a warning, then a pass, then an unchecked rule. Information and inapplicable conditions do not add to the totals. Multiple observations can appear under a single counted rule. Use `--verbose` for passes, readiness details, evidence, and all gaps. JSON and CSV always include the details.
+Text and Markdown count each rule once per scope, grouped by protocol and carrier. A violation takes priority over a warning, then a pass, then an unchecked rule. Information and inapplicable conditions do not add to the totals. Each rule appears once per scope in each outcome section, with the affected scenarios and their expected and observed results underneath. JSON and CSV keep individual observations. Use `--verbose` for passes, readiness details, evidence, and all gaps. JSON and CSV always include the details.
 
 [Report revision 3](contracts/report.schema.json) requires a `source` URL on coverage gaps as well as findings. Update consumers that validate against revision 2. JSON and CSV carry the URL in `source`, Markdown links the rule identifier and plain text prints the URL beneath each displayed rule. The URLs lead to the relevant RFC section or appendix, or to the WHATWG HTML clause for SSE. When a rule also relies on another clause or erratum, `relatedSources` lists its URLs as a JSON array or a space-separated CSV field. Text and Markdown show these under the rule. Autobahn client errors cite the tool itself. Readiness describes the local test contract and has no standards verdict.
 
@@ -151,16 +151,7 @@ The [implemented plan](internal/verify/plan.go) is versioned as `origin-wire-9`.
 - **WebSocket** uses [Autobahn Testsuite](https://github.com/crossbario/autobahn-testsuite) cases `6.2.3`, `6.3.1` and `6.3.2` for valid fragmented text and invalid UTF-8. Go establishes the actual [Upgrade](https://www.rfc-editor.org/rfc/rfc6455.html#section-4), [HTTP/2 CONNECT](https://www.rfc-editor.org/rfc/rfc8441.html#section-5) or [HTTP/3 CONNECT](https://www.rfc-editor.org/rfc/rfc9220.html#section-3) exchange. The packaged client supplies the case frames over loopback and receives the observed server frames. Go checks the opening, Ping/Pong, observed frame flags, control frames, selected Close codes and transport closure separately. Readiness requires the opening status, leaving handshake field checks to verification. A remote stream cancellation is distinct from a local timeout. See [RFC 8441 section 5](https://www.rfc-editor.org/rfc/rfc8441.html#section-5) and [RFC 9220 section 3](https://www.rfc-editor.org/rfc/rfc9220.html#section-3). Reports retain the case ID and upstream outcome. The full Autobahn suite and extension negotiation are outside this plan.
 - **SSE** records opening status and media type, then checks applicable charset, UTF-8, line and block rules. Browser dispatch, retry and replay behavior are outside the sender checks.
 
-The local HTTP/1.1 inventory lists all 156 RFC 9112 records. Of these, 27 supply context and seven were classified as unobservable. The 122 exchange records break down as follows.
-
-| Records | What the validator can establish |
-|---:|---|
-| 108 | At least one live scenario is implemented. Two rules also have unimplemented request scenarios for differing Content-Length values and invalid chunk sizes. Applicability depends on the selected routes, transport and observed responses. |
-| 6 | **Not implemented.** The validator cannot currently verify six request framing obligations. Each selected echo route lists them as `unimplemented` gaps. They produce no verdicts. |
-| 4 | Outside the direct origin profile. Two require a CONNECT tunnel, one concerns a client's trailer commitment and one concerns mail delivery. |
-| 4 | No decisive black-box observation for very large numeric precision, two close-related processing order requirements and preparedness for incomplete TLS shutdown. |
-
-The [Go plan](internal/verify/plan.go) also includes 52 shared RFC 9110 rules. The CLI runs independently of the local documentation.
+The [rule reference](RULES.md) lists the reportable checks and their sources. HTTP/1.1 reports six unimplemented request framing requirements and two missing scenarios for partially covered rules. These gaps appear on each selected echo route or, without an echo route, on the endpoint's first file scope. A passing response check for a partially covered rule does not establish request coverage.
 
 `complete` describes execution of the selected implemented plan. `inventoryComplete` remains false. A `not-exercised` gap means a selected rule had no applicable observation or separate result, for example when no ETag was supplied. It adds no violation and does not by itself block execution. An `unimplemented` gap identifies missing coverage and leaves the plan exit code unchanged. An exit of zero makes no claim of whole-RFC conformance. The report retains individual observations and counts each failing rule once per scope. Recommendations can produce warnings. Missing evidence, including timeouts, can block a check. Raw response parsing bounds each header section at 64 KiB, limits informational replies to 32 and bounds captured bytes by the expected resource size plus 256 KiB. No performance testing is performed.
 
@@ -187,9 +178,17 @@ docker compose down -v
 
 ## Continuous integration
 
-The [Build workflow](.github/workflows/build.yml) runs Go vet, race-enabled tests with coverage and a packaged run with `--fail-on incomplete`. For pushes to `main` and pull requests, SonarQube Cloud imports the same coverage report using GitHub OIDC. A separate matrix uses [nginx, Apache, Node and Jetty](testdata/servers/Dockerfile) with a shared HTTP/1.1 resource. It checks readiness, the observed protocol, a passing HEAD body check and report metadata. Other server findings remain informational. These runs test the validator and make no certification claim about the servers.
+The [Build workflow](.github/workflows/build.yml) runs Go vet, race-enabled tests with coverage, a packaged run with `--fail-on incomplete` and both bundled TLS starters. SonarQube Cloud imports the coverage report using GitHub OIDC on pushes to `main` and pull requests.
 
-To publish a revision, run **Build** on `main` with `publish` enabled. After both test jobs succeed, the workflow pushes the full Linux amd64 image to `ghcr.io/suppierk/rfc-tests` with the full commit SHA and `latest` tags. Ordinary pushes and pull requests never publish an image.
+The [compatibility matrix](testdata/servers/Dockerfile) checks readiness, protocol, HEAD behavior, report metadata and the [reviewed failures](testdata/servers/violations.json) for each pinned sample. CI fails when a failing rule or scenario appears or disappears. Review the exchange against the relevant section before updating the baseline. These observations apply to the supplied configurations only.
+
+| Sample | Observed behavior | Requirement |
+|---|---|---|
+| nginx | OPTIONS returned 405 without listing GET in Allow. | [RFC 9110 section 10.2.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.1) |
+| Node and Jetty | A wildcard If-None-Match GET returned 200 for an existing file. | [RFC 9110 section 13.1.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.2) requires 304. |
+| Apache and Node | Duplicate or invalid Host fields received 200 with absolute-form targets. Node also returned 200 for origin-form. | [RFC 9112 section 3.2](https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2) requires 400. [Section 3.2.2](https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2.2) selects the authority from the absolute URI. We interpret that routing rule as independent of Host validation. |
+
+To publish, tag the tested commit on `main` with a numeric version such as `0.1.0`, push the tag and run **Build** on `main` with `publish` enabled. After the tests and compatibility matrix pass, the workflow pushes the tested Linux amd64 image to `ghcr.io/suppierk/rfc-tests` under its full commit SHA, `latest` and any `MAJOR.MINOR.PATCH` tags pointing at that commit. Ordinary pushes and pull requests never publish an image.
 
 ## Local Go workflow
 

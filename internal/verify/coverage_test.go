@@ -642,6 +642,24 @@ func echoOrigin(t *testing.T, fn http.HandlerFunc) Report {
 	return evaluate(t, target, Options{})
 }
 
+func TestFramingGapsWithoutEcho(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(serveIdentity))
+	defer server.Close()
+	r := evaluate(t, fixture(t, server, "/file", "/second"), Options{})
+	var count int
+	for _, g := range r.Gaps {
+		if g.State == "unimplemented" {
+			count++
+			if g.Scope != 0 || g.Source == "" {
+				t.Fatal(g)
+			}
+		}
+	}
+	if count != 8 || !r.Complete {
+		t.Fatalf("got %d framing gaps, complete %v", count, r.Complete)
+	}
+}
+
 func TestUnimplementedFramingCoverage(t *testing.T) {
 	r := echoOrigin(t, func(w http.ResponseWriter, q *http.Request) {
 		data, err := io.ReadAll(q.Body)

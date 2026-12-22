@@ -102,33 +102,13 @@ func Run(ctx context.Context, t contracts.Target, jobs []contracts.Job, opt Opti
 	until := time.Now().Add(opt.Wait)
 	samples := make([]exchange, len(jobs))
 	for i, j := range jobs {
-		s := opt.readiness(ctx, j, &samples[i])
-		for s.Gate == "blocked" && time.Until(until) > 250*time.Millisecond && ctx.Err() == nil {
-			select {
-			case <-ctx.Done():
-				continue
-			case <-time.After(250 * time.Millisecond):
-				samples[i] = exchange{}
-				s = opt.readiness(ctx, j, &samples[i])
-			}
-		}
+		s := opt.waitForReadiness(ctx, j, &samples[i], until)
 		if s.Gate == "blocked" {
 			r.Complete = false
 		}
 		r.Scopes = append(r.Scopes, s)
 	}
 	for i, j := range jobs {
-		// RFC 9112 sections 6.1 and 6.3. These are inventory gaps, never verdicts.
-		if j.Category == "http1" && j.Fixture.Mode == "echo" {
-			r.gap(i, "R9112-6.3-07.01", "unimplemented", "Differing request Content-Length values are not checked")
-			r.gap(i, "R9112-7.1-01.01", "unimplemented", "Invalid request chunk sizes are not checked")
-			for _, id := range []string{
-				"R9112-6.1-09.01", "R9112-6.1-09.02", "R9112-6.1-10.02",
-				"R9112-6.3-03.01", "R9112-6.3-05.01", "R9112-6.3-05.02",
-			} {
-				r.gap(i, id, "unimplemented", "No live check for this request framing condition")
-			}
-		}
 		if r.Scopes[i].Gate == "blocked" {
 			continue
 		}

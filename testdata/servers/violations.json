@@ -1,0 +1,19 @@
+{
+  "nginx": [
+    "R9110-10.2.1-01.01 options"
+  ],
+  "apache": [
+    "R9112-3.2-04.02 absolute-duplicate-host",
+    "R9112-3.2-04.03 absolute-invalid-host"
+  ],
+  "node": [
+    "R9110-13.1.2-02.02 not-modified",
+    "R9112-3.2-04.02 absolute-duplicate-host",
+    "R9112-3.2-04.02 duplicate-host",
+    "R9112-3.2-04.03 absolute-invalid-host",
+    "R9112-3.2-04.03 invalid-host"
+  ],
+  "jetty": [
+    "R9110-13.1.2-02.02 not-modified"
+  ]
+}

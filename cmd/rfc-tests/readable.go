@@ -84,6 +84,29 @@ func protocolReference(s verify.Scope) (name, source string) {
 	return name, "https://www.rfc-editor.org/rfc/rfc" + rfc + ".html"
 }
 
+// Match the summary's scope and rule, keeping each outcome in its own section.
+// JSON and CSV keep a separate record for every observation.
+func readableGroups(rows []row) [][]row {
+	type key struct {
+		scope         int
+		rule, outcome string
+	}
+	var groups [][]row
+	index := map[key]int{}
+	for _, a := range rows {
+		if a.kind == "finding" {
+			k := key{a.scope, a.id, a.outcome}
+			if i, ok := index[k]; ok {
+				groups[i] = append(groups[i], a)
+				continue
+			}
+			index[k] = len(groups)
+		}
+		groups = append(groups, []row{a})
+	}
+	return groups
+}
+
 func readable(r verify.Report, md, verbose bool) []byte {
 	var b strings.Builder
 	clean := func(v string) string {
@@ -127,13 +150,14 @@ func readable(r verify.Report, md, verbose bool) []byte {
 		}
 	}
 	fmt.Fprintf(&b, "\nPlan complete %t · Inventory complete %t · Fail on %s · Exit %d\n", r.Complete, r.InventoryComplete, r.FailOn, r.Code)
-	rows := rowsOf(r)
+	groups := readableGroups(rowsOf(r))
 	for _, section := range []struct{ outcome, title string }{
 		{"fail", "Violations"}, {"warning", "Warnings"}, {"blocked", "Blocked work"}, {"unimplemented", "Unimplemented checks"},
 		{"other", "Other gaps"}, {"ready", "Readiness"}, {"info", "Information"}, {"pass", "Passed checks"},
 	} {
 		shown := false
-		for _, a := range rows {
+		for _, group := range groups {
+			a := group[0]
 			s := r.Scopes[a.scope]
 			match := a.outcome == section.outcome
 			if section.outcome == "other" {
@@ -176,11 +200,17 @@ func readable(r verify.Report, md, verbose bool) []byte {
 				fmt.Fprintf(&b, " · %s/%s · observed %s", clean(s.Category), clean(s.Mode), observed)
 			}
 			if a.kind == "finding" {
-				fmt.Fprintf(&b, " · %s\n  ", clean(a.scenario))
+				b.WriteString("\n  ")
 				if a.condition != "" {
 					fmt.Fprintf(&b, "%s — ", clean(a.condition))
 				}
-				fmt.Fprintf(&b, "%s Expected %s. Observed %s.\n", clean(a.requirement), clean(a.expected), clean(a.observed))
+				fmt.Fprintln(&b, clean(a.requirement))
+				for _, item := range group {
+					fmt.Fprintf(&b, "  - %s · Expected %s. Observed %s.\n", clean(item.scenario), clean(item.expected), clean(item.observed))
+					if verbose && item.evidence != "" {
+						fmt.Fprintf(&b, "    Evidence %s\n", clean(item.evidence))
+					}
+				}
 			} else {
 				fmt.Fprintf(&b, " · %s · %s\n", a.outcome, clean(a.reason))
 			}
@@ -193,7 +223,7 @@ func readable(r verify.Report, md, verbose bool) []byte {
 				}
 				fmt.Fprintf(&b, "  See also %s\n", link)
 			}
-			if verbose && a.evidence != "" {
+			if verbose && a.kind != "finding" && a.evidence != "" {
 				fmt.Fprintf(&b, "  Evidence %s\n", clean(a.evidence))
 			}
 			b.WriteString("\n")
