@@ -145,7 +145,7 @@ func (r *Report) summarize(jobs []contracts.Job) {
 	for i, j := range jobs {
 		scope := r.Scopes[i]
 		r.protocolGaps(i, j.Category)
-		state, reason := "not-exercised", "No observation exercised this rule in the selected scope"
+		state, reason := notExercised, "No observation exercised this rule in the selected scope"
 		if scope.Gate == "blocked" {
 			state, reason = "blocked", scope.Reason
 		}

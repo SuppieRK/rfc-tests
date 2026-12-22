@@ -10,6 +10,9 @@ import (
 // target setting. The readable reports count these rules by setting.
 const MissingSetting = "Target does not set "
 
+// The state of a rule without an applicable observation.
+const notExercised = "not-exercised"
+
 // Optional HTTP/1.1 routes. Each one adds a scope with its own rules.
 var optionalRoutes = []struct{ mode, setting string }{
 	{"echo", "echoPath"}, {"field", "fieldPath"}, {"uri", "uriPath"},
@@ -51,7 +54,7 @@ func (r *Report) missingRoute(i int, j contracts.Job, mode, setting string, cove
 		}
 		state, reason := unselected(j, id)
 		if state == "" {
-			state, reason = "not-exercised", MissingSetting+setting
+			state, reason = notExercised, MissingSetting+setting
 		}
 		r.gap(i, id, state, reason)
 	}
@@ -65,20 +68,20 @@ func unselected(j contracts.Job, id string) (state, reason string) {
 	}
 	switch id {
 	case "SSE-07":
-		return "not-exercised", MissingSetting + "a capacity sample"
+		return notExercised, MissingSetting + "a capacity sample"
 	case "R9113-3.3-01.02", "R9112-9.7-01.01", "R9112-9.8-02.01":
 		return "inapplicable", "Applies only to TLS endpoints"
 	case "R9112-9.6-05.02", "R9112-9.6-05.01", "R9112-6.3-09.01", "R9112-6.3-09.02", "R9112-8-01.01":
-		return "not-exercised", "The client closes only one direction on cleartext TCP"
+		return notExercised, "The client closes only one direction on cleartext TCP"
 	case "R9110-6.6.1-01.01", "R9110-6.6.1-02.01":
 		if j.Fixture.HasClock == nil {
-			return "not-exercised", MissingSetting + "hasClock"
+			return notExercised, MissingSetting + "hasClock"
 		}
 		return "inapplicable", "Excluded by the declared hasClock value"
 	case "R9112-3-03.01":
-		return "not-exercised", MissingSetting + "longestMethodBytes"
+		return notExercised, MissingSetting + "longestMethodBytes"
 	case "R9112-3-04.01":
-		return "not-exercised", MissingSetting + "targetLimitBytes"
+		return notExercised, MissingSetting + "targetLimitBytes"
 	case "R9112-9.3-03.01":
 		return "inapplicable", "Applies only to a target that declares nonPersistent"
 	case "R9112-9-01.01", "R9112-9.1-01.01", "R9112-9.3-02.02", "R9112-9.3-04.01", "R9112-9.3.2-02.01":

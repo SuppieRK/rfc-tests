@@ -11,6 +11,15 @@ import (
 	"github.com/SuppieRK/rfc-tests/contracts"
 )
 
+// The suffix names the protocol version.
+const (
+	connectionFieldRule2 = "R9113-8.2.2-02.01"
+	connectionFieldRule3 = "R9114-4.2-04.01"
+	fieldValueRule2      = "R9113-8.2.1-03.01"
+	fieldValueRule3      = "R9114-10.3-01.01"
+	exampleField         = "x-example"
+)
+
 // A malformedRequest differs from the successful control GET in one respect.
 type malformedRequest struct {
 	name, id2, id3, evidence string
@@ -22,13 +31,13 @@ type malformedRequest struct {
 
 // RFC 9113 sections 8.1.1 to 8.3.1. RFC 9114 sections 4.1.2 to 4.3.1 and 10.3.
 var malformedRequests = []malformedRequest{
-	{name: "connection-field", id2: "R9113-8.2.2-02.01", id3: "R9114-4.2-04.01", evidence: "connection: keep-alive", change: withField("connection", "keep-alive")},
-	{name: "transfer-encoding-field", id2: "R9113-8.2.2-02.01", id3: "R9114-4.2-04.01", evidence: "transfer-encoding: chunked", change: withField("transfer-encoding", "chunked")},
-	{name: "te-field", id2: "R9113-8.2.2-02.01", id3: "R9114-4.2-04.01", evidence: "te: gzip", change: withField("te", "gzip")},
+	{name: "connection-field", id2: connectionFieldRule2, id3: connectionFieldRule3, evidence: "connection: keep-alive", change: withField("connection", "keep-alive")},
+	{name: "transfer-encoding-field", id2: connectionFieldRule2, id3: connectionFieldRule3, evidence: "transfer-encoding: chunked", change: withField("transfer-encoding", "chunked")},
+	{name: "te-field", id2: connectionFieldRule2, id3: connectionFieldRule3, evidence: "te: gzip", change: withField("te", "gzip")},
 	{name: "uppercase-name", id2: "R9113-8.2.1-02.01", id3: "R9114-4.2-03.01", evidence: "the field name X-Example", change: withField("X-Example", "value")},
-	{name: "cr-in-value", id2: "R9113-8.2.1-03.01", id3: "R9114-10.3-01.01", evidence: "CR inside a field value", change: withField("x-example", "a\rb")},
-	{name: "lf-in-value", id2: "R9113-8.2.1-03.01", id3: "R9114-10.3-01.01", evidence: "LF inside a field value", change: withField("x-example", "a\nb")},
-	{name: "nul-in-value", id2: "R9113-8.2.1-03.01", id3: "R9114-10.3-01.01", evidence: "NUL inside a field value", change: withField("x-example", "a\x00b")},
+	{name: "cr-in-value", id2: fieldValueRule2, id3: fieldValueRule3, evidence: "CR inside a field value", change: withField(exampleField, "a\rb")},
+	{name: "lf-in-value", id2: fieldValueRule2, id3: fieldValueRule3, evidence: "LF inside a field value", change: withField(exampleField, "a\nb")},
+	{name: "nul-in-value", id2: fieldValueRule2, id3: fieldValueRule3, evidence: "NUL inside a field value", change: withField(exampleField, "a\x00b")},
 	{name: "missing-path", id2: "R9113-8.3.1-02.01", id3: "R9114-4.3.1-01.01", evidence: "no :path", change: withoutField(":path")},
 	{name: "late-pseudo-field", id2: "R9113-8.3-02.01", id3: "R9114-4.3-03.01", evidence: ":path after a regular field", change: lateField(":path")},
 	{name: "content-length-mismatch", id2: "R9113-8.1.1-01.01", id3: "R9114-4.1.2-02.01", evidence: "content-length: 5 and no content", change: withField("content-length", "5"), undetected: true},
