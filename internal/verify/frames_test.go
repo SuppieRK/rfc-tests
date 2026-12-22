@@ -62,18 +62,28 @@ func frameOrigin(t *testing.T, reply func(io.ReadWriter, ws.Frame) bool) Report 
 		}
 		defer closeFixture(t, c)
 		for {
-			frame, err := ws.ReadFrame(c)
-			if err != nil {
-				return
-			}
-			if frame.Header.Masked {
-				frame = ws.UnmaskFrameInPlace(frame)
-			}
-			if !reply(c, frame) {
+			frame, err := readClientFrame(c)
+			if err != nil || !reply(c, frame) {
 				return
 			}
 		}
 	}))
 	defer s.Close()
 	return evaluate(t, protocolTarget(t, s, "websocket", "HTTP/1.1"), Options{Timeout: 500 * time.Millisecond})
+}
+
+func readClientFrame(r io.Reader) (ws.Frame, error) {
+	h, err := ws.ReadHeader(r)
+	if err != nil {
+		return ws.Frame{}, err
+	}
+	// The client sends only short frames.
+	if h.Length > 125 {
+		return ws.Frame{}, io.ErrShortBuffer
+	}
+	frame := ws.Frame{Header: h, Payload: make([]byte, h.Length)}
+	if _, err = io.ReadFull(r, frame.Payload); err == nil && h.Masked {
+		frame = ws.UnmaskFrameInPlace(frame)
+	}
+	return frame, err
 }

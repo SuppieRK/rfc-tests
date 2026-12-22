@@ -24,6 +24,8 @@ const (
 	lengthCloseRule      = "R9112-6.3-07.04"
 	chunkSizeRule        = "R9112-7.1-01.01"
 	chunkOverflowRule    = "R9112-7.1-03.02"
+
+	noCompleteResponse = "No complete response"
 )
 
 // RFC 9112 section 9.6. A timeout cannot show that a connection stays open.
@@ -41,12 +43,12 @@ func (o Options) follow(ctx context.Context, j contracts.Job, request string) fo
 	defer cancel()
 	c, release, err := o.open(ctx, j)
 	if err != nil {
-		return followed{observation: observation{err: err}}
+		return followed{err: err}
 	}
 	defer release()
-	if _, err = io.WriteString(c, request); err != nil {
-		return followed{observation: observation{err: err}}
-	}
+	// A peer can answer and close before it has read everything. Its response
+	// or transport end decides the outcome, even after a failed write.
+	_, _ = io.WriteString(c, request)
 	first, rest := readFirst(ctx, c, captureLimit(j))
 	if first.end != "" || first.err != nil {
 		return followed{observation: first}
@@ -155,7 +157,7 @@ func (r *Report) checkFraming(ctx context.Context, o Options, i int, j contracts
 	old.followedClosure(codedLegacyCloseRule, x)
 	switch {
 	case !x.answered():
-		old.block(codedLegacyRule, "No complete response")
+		old.block(codedLegacyRule, noCompleteResponse)
 	case x.code == http.StatusBadRequest:
 		old.check(codedLegacyRule, "Treat the framing as faulty", "400", true)
 	default:
@@ -177,8 +179,8 @@ func (r *Report) checkUnfinishedCoding(ctx context.Context, o Options, i int, j 
 		a := audit{r, i, tc.name, "Request with Transfer-Encoding: " + tc.coding}
 		x := o.follow(ctx, j, head+"Transfer-Encoding: "+tc.coding+"\r\n\r\n")
 		if !x.answered() {
-			a.block(unfinishedCodingRule, "No complete response")
-			a.block(unfinishedCloseRule, "No complete response")
+			a.block(unfinishedCodingRule, noCompleteResponse)
+			a.block(unfinishedCloseRule, noCompleteResponse)
 			continue
 		}
 		// Section 6.1 recommends 501 for an unknown coding and section 6.3
