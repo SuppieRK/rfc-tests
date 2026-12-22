@@ -177,8 +177,10 @@ func (r *Report) pipeline(ctx context.Context, o Options, i int, j contracts.Job
 	// RFC 9112 sections 9 and 9.1. Both final messages were read from
 	// one ordered transport, without a retry or a second dial.
 	a.check("R9112-9.1-01.01", "One transport for both responses", "Two final responses on the same connection", true)
-	if x.end == orderlyEOF {
-		a.check("R9112-9-01.01", "Carry both responses through orderly termination", "Two final statuses and transport EOF", true)
+	if x.transportEOF() {
+		// RFC 9112 section 9.8. The first body and the final HEAD
+		// header section both ended independently of TLS shutdown.
+		a.check("R9112-9-01.01", "Carry both responses to completion", "Two final statuses and "+string(x.end), true)
 	} else {
 		a.block("R9112-9-01.01", "No clean boundary after second response")
 	}
@@ -267,7 +269,7 @@ func (r *Report) checkAbsoluteForm(ctx context.Context, o Options, i int, j cont
 // A complete reply or a silent peer close is evidence, even when it
 // cannot establish why the origin chose that response.
 func (a audit) inconclusiveGET(id string, x observation, reason string) {
-	if x.delimited("GET") || (len(x.raw) == 0 && (x.end == orderlyEOF || x.end == tcpReset)) {
+	if x.delimited("GET") || (len(x.raw) == 0 && (x.transportEOF() || x.end == tcpReset)) {
 		a.r.gap(a.i, id, "unobservable", a.scenario+" - "+reason)
 		return
 	}
@@ -406,7 +408,7 @@ func (control audit) tlsResponse(get observation) {
 	case orderlyEOF:
 		control.check(tlsClosureRule, "Initiate TLS closure", "Received TLS close_notify", true)
 	case bareTLS:
-		control.block(tlsClosureRule, "TCP EOF without a TLS alert cannot prove whether an alert was attempted")
+		control.r.gap(control.i, tlsClosureRule, "unobservable", "TCP EOF without a TLS alert cannot prove whether an alert was attempted")
 	default:
 		control.block(tlsClosureRule, "TLS shutdown was not observed")
 	}
@@ -442,7 +444,7 @@ func (r *Report) checkOptions(ctx context.Context, o Options, i int, j contracts
 
 func (r *Report) nonPersistentResponse(i int, j contracts.Job, reply observation) {
 	b := audit{r, i, "nonpersistent", "GET without a close option on a nonpersistent fixture"}
-	if reply.end != orderlyEOF || !reply.echoesIdentity(j) {
+	if !reply.transportEOF() || !reply.delimited("GET") || !reply.echoesIdentity(j) {
 		b.block("R9112-9.3-03.01", "Could not confirm nonpersistent control exchange")
 		return
 	}

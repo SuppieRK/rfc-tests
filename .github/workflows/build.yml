@@ -93,6 +93,8 @@ jobs:
       matrix:
         server: [nginx, apache, node, jetty]
         include:
+          - server: websockets
+            target: websocket
           - server: nginx-http2
             target: http2
             protocol: HTTP/2
@@ -112,7 +114,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Prepare a temporary certificate for nginx
-        if: matrix.target
+        if: startsWith(matrix.server, 'nginx-')
         run: |
           mkdir -p "$RUNNER_TEMP/trust"
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=app.example.test \
@@ -123,9 +125,10 @@ jobs:
           echo "COMPOSE_FILE=check.yaml:testdata/servers/nginx-tls.yaml" >> "$GITHUB_ENV"
       - name: Build isolated images
         env:
-          ORIGIN: ${{ matrix.target && 'nginx' || matrix.server }}
+          ORIGIN: ${{ startsWith(matrix.server, 'nginx-') && 'nginx' || matrix.server }}
+          STAGE: ${{ matrix.target == 'websocket' && 'validator' || 'http-only' }}
         run: |
-          docker build --platform linux/amd64 --target http-only -t "$VALIDATOR_IMAGE" .
+          docker build --platform linux/amd64 --target "$STAGE" -t "$VALIDATOR_IMAGE" .
           docker build --platform linux/amd64 -f testdata/servers/Dockerfile --target "$ORIGIN" -t "$SERVER_IMAGE" testdata
       - name: Check that the CLI reports the selected server
         run: |
@@ -148,7 +151,12 @@ jobs:
                passed("R9114-4.1.2-01.01") and passed("R9114-4.2-03.01") and
                passed("R9114-4.2-04.01") and passed("R9114-4.3-03.01") and
                passed("R9114-4.3.1-01.01") and passed("R9114-10.3-01.01"))) and
-            ([.findings[] | select(.rule == "R9110-9.3.2-01.01") | .outcome] | unique == ["pass"]) and
+            (if .scopes[0].category == "websocket" then
+               passed("R6455-5.4-01.02") and passed("R6455-5.5.1-03.01") and
+               ([.findings[] | select(.rule == "R6455-8.1-01.01" and .outcome == "pass") | .scenario] | sort == ["6.3.1","6.3.2"])
+             else
+               ([.findings[] | select(.rule == "R9110-9.3.2-01.01") | .outcome] | unique == ["pass"])
+             end) and
             all(.findings[]; .level != null and .requirement != null and .coverage != null)
           ' report.json
       - name: Compare every failing rule and scenario with the reviewed baseline

@@ -228,8 +228,8 @@ func (a audit) decide(id, want, seen string, ok bool, severity string) {
 
 func (a audit) block(id, why string) { a.r.gap(a.i, id, "blocked", a.scenario+" - "+why) }
 
-// RFC 9112 sections 6.3 and 9.6. A reset proves transport termination,
-// but cannot delimit a response or demonstrate a graceful shutdown.
+// RFC 9112 sections 6.3, 9.6 and 9.8. A reset or TCP EOF without a TLS
+// alert can confirm the end of transport but cannot delimit HTTP content.
 func (x observation) delimited(method string) bool {
 	if x.err != nil || x.code < 200 {
 		return false
@@ -260,11 +260,19 @@ func (x observation) delimited(method string) bool {
 	return err == nil && n == uint64(len(x.body))
 }
 
+func (x observation) transportEOF() bool {
+	return x.end == orderlyEOF || x.end == bareTLS
+}
+
 func (x observation) ended(method string) bool {
-	return (x.end == orderlyEOF || x.end == tcpReset) && x.delimited(method)
+	return (x.transportEOF() || x.end == tcpReset) && x.delimited(method)
 }
 
 func (a audit) closure(id string, x observation, method string) {
+	if x.end == bareTLS && !x.delimited(method) {
+		a.r.gap(a.i, id, "unobservable", a.scenario+" - TCP EOF without a TLS alert cannot delimit this response")
+		return
+	}
 	if !x.ended(method) {
 		reason := string(x.end)
 		if reason == "" && x.err != nil {

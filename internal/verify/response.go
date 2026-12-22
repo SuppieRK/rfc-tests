@@ -264,9 +264,21 @@ func (a audit) emptyResponse(x observation, method, empty string) {
 	}
 }
 
+// RFC 9112 section 9.8. A missing closure alert cannot establish the
+// completeness of a response whose only delimiter is the connection end.
+func (a audit) uncertainTLSBody(x observation, te []string) {
+	if x.end != bareTLS || len(te) != 0 || x.fields.Values(contentLength) != nil {
+		return
+	}
+	for _, id := range []string{"R9112-6.3-11.01", "R9110-6.1-01.02"} {
+		a.r.gap(a.i, id, "unobservable", a.scenario+" - No independent body boundary before TCP EOF without a TLS alert")
+	}
+}
+
 func (a audit) responseBody(x observation, method string, te []string) {
 	// An early EOF can disprove a declared length or chunk boundary.
 	if x.end != orderlyEOF && !x.ended(method) {
+		a.uncertainTLSBody(x, te)
 		return
 	}
 	if x.code == 205 {

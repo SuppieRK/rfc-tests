@@ -115,13 +115,19 @@ func (r *Report) checkCodingErrors(ctx context.Context, o Options, i int, j cont
 			continue
 		}
 		if c.name == "unknown-coding" {
-			rejectedUnknown = x.code == 501 || x.code == 400 || x.code == 415
+			rejectedUnknown = codingRefused(x.code, true)
 			a.recommend(c.id, "501 for unrecognized transfer coding", strconv.Itoa(x.code), x.code == 501)
 		} else {
 			a.codingParameter(c.id, x)
 		}
 	}
 	return rejectedUnknown
+}
+
+// RFC 9112 section 6.1 recommends 501. Treat other refusals as
+// unsupported only for the unknown control or after it was refused.
+func codingRefused(code int, allowOtherRefusal bool) bool {
+	return code == 501 || allowOtherRefusal && (code == 400 || code == 415)
 }
 
 // RFC 9112 section 7.2. These are transfer codings, independent of
@@ -153,8 +159,8 @@ func (r *Report) checkCompression(ctx context.Context, o Options, i int, j contr
 		}
 		a := audit{r, i, "transfer-" + coding, "Single " + coding + " transfer followed by chunked"}
 		x := send(coding)
-		if x.code == 501 {
-			r.gap(i, transferCodingRule, "inapplicable", coding+" transfer coding not implemented (501)")
+		if codingRefused(x.code, rejectedUnknown) {
+			r.gap(i, transferCodingRule, "inapplicable", fmt.Sprintf("%s transfer coding refused (%d)", coding, x.code))
 			continue
 		}
 		if !x.echoes(text) {

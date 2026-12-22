@@ -22,6 +22,11 @@ updates:
           - "*"
         update-types: ["minor", "patch"]
 
+  - package-ecosystem: "pip"
+    directory: "/testdata/servers"
+    schedule:
+      interval: "weekly"
+
   - package-ecosystem: "docker"
     directories:
       - "/"

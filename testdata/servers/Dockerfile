@@ -16,3 +16,10 @@ CMD ["node", "/origin.mjs"]
 FROM jetty:12-jdk25@sha256:06f55fb7ee5668e0fa5a5b4b98d8f5e0e09c25871fd5b171dafe7d148ed61df9 AS jetty
 RUN java -jar "$JETTY_HOME/start.jar" --add-modules=ee10-deploy
 COPY static/file /var/lib/jetty/webapps/ROOT/static/file
+
+FROM python:3.14-slim@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76 AS websockets
+COPY servers/requirements.txt /requirements.txt
+RUN pip install --no-cache-dir --only-binary=:all: --require-hashes -r /requirements.txt
+COPY servers/echo.py /echo.py
+USER 65532:65532
+CMD ["python", "/echo.py"]

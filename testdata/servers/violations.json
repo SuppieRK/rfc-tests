@@ -33,5 +33,8 @@
     "R9110-14.2-02.03 unknown-range-unit",
     "R9110-8.6-04.02 if-modified-since",
     "R9112-6.1-09.02 http10-coding"
+  ],
+  "websockets": [
+    "R6455-4.2.2-04.02 unsupported-version"
   ]
 }

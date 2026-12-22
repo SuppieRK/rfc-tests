@@ -166,10 +166,10 @@ func TestLostFieldsAndMissingRejections(t *testing.T) {
 // Serve fixed replies on one local connection per exchange instead.
 func scriptedOrigin(t *testing.T) Report {
 	t.Helper()
-	return codingOrigin(t, false)
+	return codingOrigin(t, 0)
 }
 
-func codingOrigin(t *testing.T, rejectUnknown bool) Report {
+func codingOrigin(t *testing.T, refusal int) Report {
 	t.Helper()
 	s := httptest.NewUnstartedServer(http.HandlerFunc(serveIdentity))
 	done := make(chan struct{})
@@ -180,7 +180,7 @@ func codingOrigin(t *testing.T, rejectUnknown bool) Report {
 			if err != nil {
 				return
 			}
-			serveScript(t, c, rejectUnknown)
+			serveScript(t, c, refusal)
 		}
 	}()
 	defer func() { closeFixture(t, s.Listener); <-done }()
@@ -190,7 +190,7 @@ func codingOrigin(t *testing.T, rejectUnknown bool) Report {
 	return evaluate(t, target, Options{})
 }
 
-func serveScript(t *testing.T, c net.Conn, rejectUnknown bool) {
+func serveScript(t *testing.T, c net.Conn, refusal int) {
 	defer closeFixture(t, c)
 	if err := c.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
 		t.Error(err)
@@ -219,8 +219,8 @@ func serveScript(t *testing.T, c net.Conn, rejectUnknown bool) {
 			body = "normal"
 		}
 	case strings.HasPrefix(request, "POST /echo "):
-		if rejectUnknown && strings.Contains(request, "Transfer-Encoding: example-unsupported,") {
-			writeFixture(t, c, "HTTP/1.1 501 Not Implemented\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+		if refuseCoding(request, refusal) {
+			writeFixture(t, c, fmt.Sprintf("HTTP/1.1 %d %s\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", refusal, http.StatusText(refusal)))
 			return
 		}
 		if rejectChunkVariant(request, in) {
@@ -230,6 +230,17 @@ func serveScript(t *testing.T, c net.Conn, rejectUnknown bool) {
 		body = scriptedEcho(t, request, in)
 	}
 	writeFixture(t, c, fmt.Sprintf("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s", len(body), body))
+}
+
+func refuseCoding(request string, status int) bool {
+	switch status {
+	case 501:
+		return strings.Contains(request, "Transfer-Encoding: example-unsupported,")
+	case 400, 415:
+		return strings.Contains(request, ", chunked\r\n")
+	default:
+		return false
+	}
 }
 
 // Deliberately accept plain chunked uploads but reject case variations
@@ -358,7 +369,7 @@ func TestResponseFieldViolations(t *testing.T) {
 
 // RFC 9112 sections 6.1 and 7.2. This origin distinguishes the named coding.
 func TestRecognizedCodingUndecoded(t *testing.T) {
-	r := codingOrigin(t, true)
+	r := codingOrigin(t, 501)
 	expectRule(t, r, "R9112-6.1-08.01", "unknown-coding", "pass")
 	expectRule(t, r, "R9112-7.2-01.01", "transfer-gzip", "fail")
 }
@@ -367,4 +378,24 @@ func TestRecognizedCodingUndecoded(t *testing.T) {
 func TestRepeatedContentLength(t *testing.T) {
 	r := responseForMethod(t, "HEAD", "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nContent-Length: 10\r\nConnection: close\r\n\r\n")
 	expectRule(t, r, "R9110-5.3-01.01", "head", "fail")
+}
+
+// RFC 9112 sections 6.1 and 7.2. The origin rejects unknown and
+// compressed transfer codings with the same non-recommended status.
+func TestRefusedCompression(t *testing.T) {
+	for _, code := range []int{400, 415} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			r := codingOrigin(t, code)
+			expectRule(t, r, "R9112-6.1-08.01", "unknown-coding", "warning")
+			count := 0
+			for _, g := range r.Gaps {
+				if g.Rule == "R9112-7.2-01.01" && g.State == "inapplicable" {
+					count++
+				}
+			}
+			if count != 5 {
+				t.Errorf("got %d inapplicable codings, want 5", count)
+			}
+		})
+	}
 }

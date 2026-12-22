@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"slices"
 	"strconv"
@@ -159,30 +160,52 @@ func (c socket) sendPing() (string, error) {
 // requested echo or Pong. Keep the connection's read deadline and frame cap.
 func (c *socket) awaitReply(a audit, ping, echo string, limit int) (ws.OpCode, []byte, error) {
 	// Keep the original frames for one bounded message. Forward the
-	// matching reply and subsequent close handshake to Autobahn verbatim.
-	reader := c.Reader
+	// matching reply to Autobahn verbatim, including during closure.
 	var pending bytes.Buffer
-	if c.upstream != nil {
-		c.Reader = io.TeeReader(reader, &pending)
+	if c.upstream == nil {
+		return c.matchReply(a, ping, echo, limit, &pending)
 	}
+	reader := c.Reader
+	c.Reader = io.TeeReader(reader, &pending)
+	op, data, err := c.matchReply(a, ping, echo, limit, &pending)
+	c.Reader = reader
+	if _, writeErr := pending.WriteTo(c.upstream); writeErr != nil {
+		return 0, nil, writeErr
+	}
+	return op, data, err
+}
+
+func (c *socket) matchReply(a audit, ping, echo string, limit int, pending *bytes.Buffer) (ws.OpCode, []byte, error) {
+	var lastText string
 	for range limit {
 		op, data, err := c.receive(a, ping)
-		if err == nil && op != ws.OpClose && op != ws.OpPong && !matchesText(op, data, echo) {
+		if err == nil && !matchesReply(op, data, echo) {
+			if op == ws.OpText && echo == validText {
+				lastText = textPreview(data)
+			}
 			pending.Reset()
 			continue
 		}
-		if c.upstream != nil {
-			c.Reader = io.TeeReader(reader, c.upstream)
-			if _, writeErr := pending.WriteTo(c.upstream); writeErr != nil {
-				return 0, nil, writeErr
-			}
+		if err != nil && lastText != "" {
+			return 0, nil, fmt.Errorf("echo content changed, last text received %s", lastText)
 		}
 		return op, data, err
 	}
 	return 0, nil, fmt.Errorf("no attributable reply within %d messages", limit)
 }
 
-func matchesText(op ws.OpCode, data []byte, echo string) bool {
+func textPreview(data []byte) string {
+	const maxBytes = 80
+	if len(data) > maxBytes {
+		return strconv.QuoteToASCII(string(data[:maxBytes])) + "..."
+	}
+	return strconv.QuoteToASCII(string(data))
+}
+
+func matchesReply(op ws.OpCode, data []byte, echo string) bool {
+	if op == ws.OpClose || (op == ws.OpPong && echo == "") {
+		return true
+	}
 	return op == ws.OpText && echo != "" && (string(data) == echo || (echo == validText && !utf8.Valid(data)))
 }
 
@@ -502,12 +525,13 @@ func (a audit) fragmentClose(data []byte, matched bool) error {
 }
 
 func (a audit) invalidTextResponse(c socket) error {
-	// A peer may already have closed. Only its response can establish
-	// whether it processed the subsequent Ping or echoed this message.
+	// RFC 6455 sections 5.5.3 and 8.1. A Pong can precede text
+	// validation. Only the matching echo contradicts rejection.
 	ping, _ := c.sendPing()
 	op, _, err := c.awaitReply(a, ping, invalidText, maxSocketFrames)
-	if op == ws.OpPong {
-		a.evidence += ", matching Pong after text"
+	if errors.Is(err, net.ErrClosed) || errors.Is(err, context.DeadlineExceeded) || c.frameNumber >= maxSocketFrames && err != nil {
+		a.r.gap(a.i, rejectInvalidUTF8, "unobservable", a.scenario+" - No matching echo or connection end within the observation limit")
+		return nil
 	}
 	return a.failedConnection(c, rejectInvalidUTF8, "Fail the connection on invalid UTF-8", op, err)
 }
@@ -547,7 +571,8 @@ func (a audit) closeHandshake(c socket) error {
 		return err
 	}
 	a.evidence += ", after Close"
-	op, _, err := c.receive(a, "")
+	// RFC 6455 section 5.5.1. The peer may finish a message first.
+	op, _, err := c.awaitReply(a, "", "", maxSocketFrames)
 	if err != nil && !errors.Is(err, io.EOF) {
 		a.block("R6455-5.5.1-03.01", err.Error())
 		return nil
