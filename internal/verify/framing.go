@@ -1,0 +1,278 @@
+package verify
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"io"
+	"net"
+	"net/http"
+	"slices"
+	"strconv"
+
+	"github.com/SuppieRK/rfc-tests/contracts"
+)
+
+const (
+	codedLegacyRule      = "R9112-6.1-09.01"
+	codedLegacyCloseRule = "R9112-6.1-09.02"
+	bothFramingCloseRule = "R9112-6.1-10.02"
+	codingPrecedenceRule = "R9112-6.3-03.01"
+	unfinishedCodingRule = "R9112-6.3-05.01"
+	unfinishedCloseRule  = "R9112-6.3-05.02"
+	lengthStatusRule     = "R9112-6.3-07.03"
+	lengthCloseRule      = "R9112-6.3-07.04"
+	chunkSizeRule        = "R9112-7.1-01.01"
+	chunkOverflowRule    = "R9112-7.1-03.02"
+)
+
+// RFC 9112 section 9.6. A timeout cannot show that a connection stays open.
+// An answer to a later request on that connection can.
+type followed struct {
+	observation             // The first complete response
+	next        observation // Anything received after it
+}
+
+// Send one request with questionable framing. Once its response is complete,
+// send an ordinary GET for the same public file on the same connection.
+// Neither request contains bytes intended to be parsed as another request.
+func (o Options) follow(ctx context.Context, j contracts.Job, request string) followed {
+	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
+	defer cancel()
+	c, release, err := o.open(ctx, j)
+	if err != nil {
+		return followed{observation: observation{err: err}}
+	}
+	defer release()
+	if _, err = io.WriteString(c, request); err != nil {
+		return followed{observation: observation{err: err}}
+	}
+	first, rest := readFirst(ctx, c, captureLimit(j))
+	if first.end != "" || first.err != nil {
+		return followed{observation: first}
+	}
+	// The peer may have closed already. Its transport end decides the outcome.
+	_, _ = io.WriteString(c, requestLine(j, "GET", j.Fixture.Path, ""))
+	data, err := io.ReadAll(io.LimitReader(c, captureLimit(j)))
+	next := parseWire(append(rest, data...))
+	next.end, _ = readEnd(ctx, err)
+	return followed{first, next}
+}
+
+// Read until the first final response is complete or the transport ends.
+// An empty end means that the response completed on an open connection.
+func readFirst(ctx context.Context, c net.Conn, limit int64) (observation, []byte) {
+	var data []byte
+	buf := make([]byte, 4096)
+	for {
+		n, err := c.Read(buf)
+		data = append(data, buf[:n]...)
+		if size, ok := responseSize(data); ok {
+			x := parseWire(slices.Clone(data[:size]))
+			if err != nil && size == len(data) {
+				x.end, _ = readEnd(ctx, err)
+			}
+			return x, data[size:]
+		}
+		if err == nil && int64(len(data)) < limit {
+			continue
+		}
+		x := parseWire(data)
+		x.end = captureStopped
+		if err != nil {
+			x.end, err = readEnd(ctx, err)
+		}
+		if x.err != nil && err != nil {
+			x.err = err
+		}
+		return x, nil
+	}
+}
+
+// Find the end of the first final response from its own framing. A response
+// delimited by closure has no size until the transport ends.
+func responseSize(data []byte) (int, bool) {
+	source := bytes.NewReader(data)
+	reader := bufio.NewReader(source)
+	res, err := finalResponse(reader, http.MethodGet)
+	if err != nil || (res.ContentLength < 0 && !slices.Contains(res.TransferEncoding, "chunked")) {
+		return 0, false
+	}
+	if _, err = io.Copy(io.Discard, res.Body); err != nil {
+		return 0, false
+	}
+	return len(data) - source.Len() - reader.Buffered(), true
+}
+
+// Report whether the connection closed and whether that could be established.
+func (f followed) closed() (closed, known bool) {
+	ended := []transportEnd{orderlyEOF, tcpReset, bareTLS}
+	switch {
+	case !f.answered():
+		return false, false
+	case f.end != "":
+		return slices.Contains(ended, f.end), slices.Contains(ended, f.end)
+	case len(f.next.raw) == 0:
+		return slices.Contains(ended, f.next.end), slices.Contains(ended, f.next.end)
+	// A 408 can report an idle connection independently of the later request.
+	case f.next.err == nil && f.next.code >= 200 && f.next.code != http.StatusRequestTimeout:
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+func (f followed) answered() bool {
+	return f.err == nil && f.code >= 200 && (f.end == "" || f.delimited(http.MethodGet))
+}
+
+func (a audit) followedClosure(id string, f followed) {
+	const want = "Connection closes after the response"
+	closed, known := f.closed()
+	switch {
+	case !known:
+		a.block(id, "Closure after the response not established")
+	case closed:
+		a.check(id, want, strconv.Itoa(f.code)+" and transport end", true)
+	default:
+		a.check(id, want, "A later response with status "+strconv.Itoa(f.next.code)+" on the same connection", false)
+	}
+}
+
+// RFC 9112 sections 6.1 and 6.3. Each case uses a fresh connection. Where two
+// framing fields disagree in kind, both describe the same five bytes, so
+// neither reading leaves a remainder on the connection.
+func (r *Report) checkFraming(ctx context.Context, o Options, i int, j contracts.Job, host string) {
+	const lastChunk = "0\r\n\r\n"
+	get := "GET " + j.Fixture.Path
+	both := audit{r, i, "coding-and-length", "Transfer-Encoding: chunked and Content-Length: 5, both describing the same bytes"}
+	x := o.follow(ctx, j, get+requestLineEnd+host+"Content-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n"+lastChunk)
+	both.followedClosure(bothFramingCloseRule, x)
+
+	// Request persistence, so an ordinary HTTP/1.0 closure cannot satisfy the rule.
+	old := audit{r, i, "http10-coding", "HTTP/1.0 request with Transfer-Encoding: chunked and Connection: keep-alive"}
+	x = o.follow(ctx, j, get+" HTTP/1.0\r\n"+host+"Connection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n"+lastChunk)
+	old.followedClosure(codedLegacyCloseRule, x)
+	switch {
+	case !x.answered():
+		old.block(codedLegacyRule, "No complete response")
+	case x.code == http.StatusBadRequest:
+		old.check(codedLegacyRule, "Treat the framing as faulty", "400", true)
+	default:
+		// Section 6.1 permits processing the message before closure.
+		r.gap(i, codedLegacyRule, "unobservable", "Status "+strconv.Itoa(x.code)+" does not reveal how the framing was treated")
+	}
+
+	r.checkUnfinishedCoding(ctx, o, i, j, get+requestLineEnd+host)
+	r.checkLengths(ctx, o, i, j, get+requestLineEnd+host)
+}
+
+// RFC 9112 section 6.3, item 4. The request has no content, since its
+// length cannot be determined.
+func (r *Report) checkUnfinishedCoding(ctx context.Context, o Options, i int, j contracts.Job, head string) {
+	for _, tc := range []struct{ name, coding string }{
+		{"coding-without-chunked", "gzip"},
+		{"chunked-not-final", "chunked, gzip"},
+	} {
+		a := audit{r, i, tc.name, "Request with Transfer-Encoding: " + tc.coding}
+		x := o.follow(ctx, j, head+"Transfer-Encoding: "+tc.coding+"\r\n\r\n")
+		if !x.answered() {
+			a.block(unfinishedCodingRule, "No complete response")
+			a.block(unfinishedCloseRule, "No complete response")
+			continue
+		}
+		// Section 6.1 recommends 501 for an unknown coding and section 6.3
+		// permits 411. Another server error can be unrelated to the framing.
+		if x.code == http.StatusLengthRequired || x.code >= 500 {
+			reason := a.scenario + " - Status " + strconv.Itoa(x.code) + " does not establish how the final coding was treated"
+			r.gap(i, unfinishedCodingRule, "unobservable", reason)
+			r.gap(i, unfinishedCloseRule, "unobservable", reason)
+			continue
+		}
+		a.check(unfinishedCodingRule, "400", strconv.Itoa(x.code), x.code == http.StatusBadRequest)
+		if x.code == http.StatusBadRequest {
+			a.followedClosure(unfinishedCloseRule, x)
+		}
+	}
+}
+
+// RFC 9112 section 6.3, item 5. Omit Connection: close so the receiver's
+// closure decision is observable. With differing lengths, the smaller one
+// leaves only an empty line, which section 2.2 asks servers to ignore.
+func (r *Report) checkLengths(ctx context.Context, o Options, i int, j contracts.Job, head string) {
+	const body = "test\r\n"
+	for _, tc := range []struct{ name, evidence, request string }{
+		{"invalid-length", "Nonnumeric request Content-Length without Transfer-Encoding", "Content-Length: invalid\r\n\r\n"},
+		{"differing-lengths", "Content-Length fields 4 and 6", "Content-Length: 4\r\nContent-Length: 6\r\n\r\n" + body},
+		{"differing-length-list", "One Content-Length field with the list 4, 6", "Content-Length: 4, 6\r\n\r\n" + body},
+	} {
+		a := audit{r, i, tc.name, tc.evidence}
+		x := o.follow(ctx, j, head+tc.request)
+		if x.err != nil {
+			a.block(lengthStatusRule, x.err.Error())
+			continue
+		}
+		a.check(lengthStatusRule, "400", strconv.Itoa(x.code), x.code == http.StatusBadRequest)
+		a.followedClosure(lengthCloseRule, x)
+		const want = "Reject unrecoverable framing"
+		closed, known := x.closed()
+		switch {
+		case x.code >= 200 && x.code < 300:
+			a.check(invalidLengthRule, want, strconv.Itoa(x.code), false)
+		case known && x.code >= 400 && x.code < 500:
+			a.check(invalidLengthRule, want, strconv.Itoa(x.code)+", connection closed "+strconv.FormatBool(closed), closed)
+		default:
+			a.block(invalidLengthRule, "Cannot establish rejection and closure")
+		}
+	}
+}
+
+// RFC 9112 section 6.3, item 3. Content-Length counts the chunked framing,
+// so the two readings return different content and consume the same bytes.
+func (r *Report) checkCodingPrecedence(ctx context.Context, o Options, i int, j contracts.Job) {
+	const text = "test"
+	const coded = "4\r\n" + text + "\r\n0\r\n\r\n"
+	const want = "Decode the chunked content"
+	a := audit{r, i, "coding-over-length", "POST with Transfer-Encoding: chunked and Content-Length: " + strconv.Itoa(len(coded))}
+	x := o.observe(ctx, j, requestLine(j, "POST", j.Fixture.Path, "Content-Length: "+strconv.Itoa(len(coded))+"\r\nTransfer-Encoding: chunked\r\n")+coded, false)
+	switch {
+	case x.echoes(text):
+		a.check(codingPrecedenceRule, want, "Exact decoded content", true)
+	case x.echoes(coded):
+		a.check(codingPrecedenceRule, want, "Chunked framing returned as content", false)
+	case x.err == nil && x.code == http.StatusBadRequest:
+		r.gap(i, codingPrecedenceRule, "inapplicable", "Request rejected as permitted by RFC 9112 section 6.1")
+	default:
+		a.block(codingPrecedenceRule, "No exact echo or rejection")
+	}
+}
+
+// RFC 9112 section 7.1. Accepting a size outside the grammar is tolerance,
+// which section 2.2 discourages. Truncating a large size breaks a requirement.
+func (r *Report) checkChunkSizes(ctx context.Context, o Options, i int, j contracts.Job) {
+	for _, tc := range []struct{ name, id, size string }{
+		{"prefixed-chunk-size", chunkSizeRule, "0x4"},
+		{"signed-chunk-size", chunkSizeRule, "+4"},
+		{"large-chunk-size", chunkOverflowRule, "10000000000000004"},
+	} {
+		a := audit{r, i, tc.name, "POST with four content bytes and chunk size " + tc.size}
+		// End the upload where possible. A server may wait for a large chunk.
+		x := o.observe(ctx, j, requestLine(j, "POST", j.Fixture.Path, "Transfer-Encoding: chunked\r\n")+tc.size+"\r\ntest\r\n0\r\n\r\n", j.Binding.Transport == "tcp")
+		silent := x.end == orderlyEOF && len(x.raw) == 0
+		decide := a.recommend
+		if tc.id == chunkOverflowRule {
+			decide = a.check
+		}
+		const want = "Do not read this size as four octets"
+		switch {
+		case x.echoes("test"):
+			decide(tc.id, want, "Exact four-byte echo", false)
+		case silent:
+			decide(tc.id, want, "EOF without a response", true)
+		case x.err == nil && (x.code >= 400 && x.code < 500 || x.code == http.StatusNotImplemented):
+			decide(tc.id, want, strconv.Itoa(x.code), true)
+		default:
+			r.gap(i, tc.id, "unobservable", a.scenario+" - No echo or rejection")
+		}
+	}
+}

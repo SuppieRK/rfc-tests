@@ -44,10 +44,23 @@ func TestResponseHeadGrammar(t *testing.T) {
 
 func publicOrigin(t *testing.T, fn http.HandlerFunc) Report {
 	t.Helper()
-	server := httptest.NewServer(fn)
+	server := httptest.NewServer(closeCoded(fn))
 	defer server.Close()
 	return evaluate(t, fixture(t, server, "/file"), Options{})
 }
+
+// RFC 9112 section 6.1. The Go server keeps a connection open after a request
+// with both framing fields and hides Content-Length from the handler. Close
+// after every chunked or HTTP/1.0 request, so ordinary fixtures conform.
+func closeCoded(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, q *http.Request) {
+		if q.ProtoMajor == 1 && (q.ProtoMinor == 0 || len(q.TransferEncoding) > 0) {
+			w.Header().Set("Connection", "close")
+		}
+		next(w, q)
+	}
+}
+
 func serveIdentity(w http.ResponseWriter, r *http.Request) {
 	// The verifier may close the connection as soon as it has enough evidence.
 	_, _ = io.WriteString(w, identity)
@@ -208,7 +221,7 @@ func TestEcho(t *testing.T) {
 }
 
 func TestLengthRequiredIsNotProofOfBadDecoding(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+	server := httptest.NewServer(closeCoded(func(w http.ResponseWriter, q *http.Request) {
 		if q.Header.Get("If-None-Match") == "*" {
 			w.WriteHeader(304)
 			return
@@ -670,7 +683,7 @@ func TestConnectionLifecycle(t *testing.T) {
 
 func echoOrigin(t *testing.T, fn http.HandlerFunc) Report {
 	t.Helper()
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+	s := httptest.NewServer(closeCoded(func(w http.ResponseWriter, q *http.Request) {
 		if q.URL.Path == "/echo" {
 			fn(w, q)
 			return
@@ -687,21 +700,25 @@ func echoOrigin(t *testing.T, fn http.HandlerFunc) Report {
 	return evaluate(t, target, Options{})
 }
 
+// RFC 9112 sections 6.3 and 7.1. Two decisions show only in echoed content.
 func TestFramingGapsWithoutEcho(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(serveIdentity))
+	server := httptest.NewServer(closeCoded(serveIdentity))
 	defer server.Close()
 	r := evaluate(t, fixture(t, server, "/file", "/second"), Options{})
-	var count int
+	seen := map[string]int{}
 	for _, g := range r.Gaps {
 		if g.State == "unimplemented" {
-			count++
-			if g.Scope != 0 || g.Source == "" {
-				t.Fatal(g)
+			t.Error(g)
+		}
+		if g.Reason == "Requires an echo route" {
+			seen[g.Rule]++
+			if g.Scope != 0 || g.State != "not-exercised" || g.Source == "" {
+				t.Error(g)
 			}
 		}
 	}
-	if count != 8 || !r.Complete {
-		t.Fatalf("got %d framing gaps, complete %v", count, r.Complete)
+	if len(seen) != 2 || seen["R9112-6.3-03.01"] != 1 || seen["R9112-7.1-03.02"] != 1 || !r.Complete {
+		t.Fatalf("echo gaps %v, complete %v", seen, r.Complete)
 	}
 }
 
@@ -713,35 +730,6 @@ func echoCompleteBody(t *testing.T, w http.ResponseWriter, q *http.Request) {
 	}
 	if _, err := w.Write(data); err != nil {
 		t.Error(err)
-	}
-}
-
-func TestUnimplementedFramingCoverage(t *testing.T) {
-	r := echoOrigin(t, func(w http.ResponseWriter, q *http.Request) {
-		echoCompleteBody(t, w, q)
-	})
-	// Only the two partial rules also have findings outside echo.
-	want := map[string]string{
-		"R9112-6.3-07.01": "echo", "R9112-7.1-01.01": "echo",
-		"R9112-6.1-09.01": "all", "R9112-6.1-09.02": "all", "R9112-6.1-10.02": "all",
-		"R9112-6.3-03.01": "all", "R9112-6.3-05.01": "all", "R9112-6.3-05.02": "all",
-	}
-	for _, f := range r.Findings {
-		if mode, ok := want[f.Rule]; ok && (mode == "all" || mode == r.Scopes[f.Scope].Mode) {
-			t.Fatalf("unimplemented rule produced a verdict: %v", f)
-		}
-	}
-	for _, g := range r.Gaps {
-		if g.State != "unimplemented" {
-			continue
-		}
-		if r.Scopes[g.Scope].Mode != "echo" || want[g.Rule] == "" {
-			t.Fatalf("unexpected coverage gap: %v", g)
-		}
-		delete(want, g.Rule)
-	}
-	if len(want) != 0 || r.InventoryComplete || !r.Complete || r.ExitCode() != 0 {
-		t.Fatalf("missing gaps %v, inventory complete %v, plan complete %v, exit %d", want, r.InventoryComplete, r.Complete, r.ExitCode())
 	}
 }
 
@@ -1087,7 +1075,7 @@ func TestBusyFixture(t *testing.T) {
 
 func TestOptionalDispatch(t *testing.T) {
 	for _, status := range []int{400, 404} {
-		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		server := httptest.NewUnstartedServer(closeCoded(func(w http.ResponseWriter, q *http.Request) {
 			switch {
 			case q.Method == "get":
 				w.WriteHeader(400)
@@ -1153,7 +1141,7 @@ func TestConnectionEnd(t *testing.T) {
 		{"unfinished response", "Transfer-Encoding: chunked\r\n\r\n1\r\nx\r\n", "EOF", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(connectionEndHandler(t, tc.reply, tc.end))
+			server := httptest.NewServer(closeCoded(connectionEndHandler(t, tc.reply, tc.end)))
 			defer server.Close()
 			r := evaluate(t, fixture(t, server, "/file"), Options{Timeout: 300 * time.Millisecond})
 			if r.ExitCode() != tc.exit {

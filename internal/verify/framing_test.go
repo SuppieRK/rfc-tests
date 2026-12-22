@@ -1,0 +1,221 @@
+package verify
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// RFC 9112 sections 6.1, 6.3 and 7.1. The standard server rejects invalid
+// framing. The fixture closes where the standard server would not.
+func TestRequestFraming(t *testing.T) {
+	r := echoOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		echoCompleteBody(t, w, q)
+	})
+	for _, tc := range []struct{ id, scenario string }{
+		{"R9112-6.1-10.02", "coding-and-length"},
+		{"R9112-6.1-09.02", "http10-coding"},
+		{"R9112-6.3-03.01", "coding-over-length"},
+		{"R9112-6.3-07.01", "differing-lengths"},
+		{"R9112-6.3-07.03", "differing-length-list"},
+		{"R9112-6.3-07.04", "differing-lengths"},
+		{"R9112-7.1-01.01", "prefixed-chunk-size"},
+		{"R9112-7.1-01.01", "signed-chunk-size"},
+		{"R9112-7.1-03.02", "large-chunk-size"},
+	} {
+		expectRule(t, r, tc.id, tc.scenario, "pass")
+	}
+	// The standard server returns 501, as section 6.1 recommends.
+	expectCoverageGap(t, r, "R9112-6.3-05.01", "unobservable")
+	if !r.Complete || r.InventoryComplete || r.ExitCode() != 0 {
+		t.Fatalf("complete %v, inventory complete %v, exit %d: %v", r.Complete, r.InventoryComplete, r.ExitCode(), r.Gaps)
+	}
+}
+
+// A handler that keeps every connection open exposes the standard server.
+func TestOpenConnectionAfterBothFramingFields(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(serveIdentity))
+	defer server.Close()
+	r := evaluate(t, fixture(t, server, "/file"), Options{})
+	expectRule(t, r, "R9112-6.1-10.02", "coding-and-length", "fail")
+}
+
+// Ignore every framing error and answer each request on an open connection.
+func TestToleratedFraming(t *testing.T) {
+	for _, status := range []int{200, 400, 501} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			r := tolerantOrigin(t, status)
+			expectRule(t, r, "R9112-6.1-10.02", "coding-and-length", "fail")
+			expectRule(t, r, "R9112-6.1-09.02", "http10-coding", "fail")
+			for _, name := range []string{"invalid-length", "differing-lengths", "differing-length-list"} {
+				expectRule(t, r, "R9112-6.3-07.04", name, "fail")
+			}
+			switch status {
+			case 200:
+				expectRule(t, r, "R9112-6.3-05.01", "coding-without-chunked", "fail")
+				expectRule(t, r, "R9112-6.3-05.01", "chunked-not-final", "fail")
+				expectRule(t, r, "R9112-6.3-07.01", "differing-lengths", "fail")
+				expectCoverageGap(t, r, "R9112-6.1-09.01", "unobservable")
+			case 400:
+				expectRule(t, r, "R9112-6.3-05.01", "chunked-not-final", "pass")
+				expectRule(t, r, "R9112-6.3-05.02", "chunked-not-final", "fail")
+				expectRule(t, r, "R9112-6.3-07.01", "differing-lengths", "fail")
+				expectRule(t, r, "R9112-6.1-09.01", "http10-coding", "pass")
+			case 501:
+				expectCoverageGap(t, r, "R9112-6.3-05.01", "unobservable")
+				expectCoverageGap(t, r, "R9112-6.3-05.02", "unobservable")
+			}
+		})
+	}
+}
+
+// Prefer Content-Length and truncate chunk sizes to 64 bits.
+func TestMisreadContent(t *testing.T) {
+	r := tolerantOrigin(t, 200)
+	expectRule(t, r, "R9112-7.1-03.01", "chunked-plain", "pass")
+	expectRule(t, r, "R9112-6.3-03.01", "coding-over-length", "fail")
+	expectRule(t, r, "R9112-7.1-01.01", "prefixed-chunk-size", "warning")
+	expectRule(t, r, "R9112-7.1-01.01", "signed-chunk-size", "warning")
+	expectRule(t, r, "R9112-7.1-03.02", "large-chunk-size", "fail")
+}
+
+// A complete response alone cannot show what the server does next.
+func TestUnknownClosureIsBlocked(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		f             followed
+		closed, known bool
+	}{
+		{"no response", followed{observation: observation{err: io.ErrUnexpectedEOF}}, false, false},
+		{"silent", followed{complete(200, ""), observation{end: readTimeout}}, false, false},
+		{"closed", followed{complete(200, ""), observation{end: tcpReset}}, true, true},
+		{"already closed", followed{observation: complete(400, orderlyEOF)}, true, true},
+		{"idle timeout", followed{complete(200, ""), observation{raw: []byte("x"), message: message{code: 408}}}, false, false},
+		{"answered", followed{complete(200, ""), observation{raw: []byte("x"), message: message{code: 404}}}, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if closed, known := tc.f.closed(); closed != tc.closed || known != tc.known {
+				t.Fatalf("closed %v, known %v", closed, known)
+			}
+		})
+	}
+}
+
+func complete(code int, end transportEnd) observation {
+	return observation{message: message{code: code, fields: http.Header{"Content-Length": {"0"}}}, end: end}
+}
+
+func tolerantOrigin(t *testing.T, status int) Report {
+	t.Helper()
+	s := httptest.NewUnstartedServer(http.HandlerFunc(serveIdentity))
+	defer closeFixture(t, s.Listener)
+	go func() {
+		for {
+			c, err := s.Listener.Accept()
+			if err != nil {
+				return
+			}
+			go serveTolerant(c, status)
+		}
+	}()
+	target := fixture(t, s, "/")
+	target.Suites["http1"][0].EchoPath = "/echo"
+	return evaluate(t, target, Options{Timeout: 500 * time.Millisecond})
+}
+
+// The client can disconnect as soon as it has enough evidence.
+func serveTolerant(c net.Conn, status int) {
+	defer func() { _ = c.Close() }()
+	if c.SetDeadline(time.Now().Add(5*time.Second)) != nil {
+		return
+	}
+	in := bufio.NewReader(c)
+	for {
+		head, err := tolerantHead(in)
+		if err != nil {
+			return
+		}
+		body := tolerantBody(head, in)
+		code := 200
+		if status != 200 && ambiguous(head) {
+			code = status
+		}
+		if !strings.HasPrefix(head, "POST /echo ") {
+			body = identity
+		}
+		if _, err = fmt.Fprintf(c, "HTTP/1.1 %d Example\r\nContent-Length: %d\r\n\r\n%s", code, len(body), body); err != nil || strings.Contains(head, "Connection: close") {
+			return
+		}
+	}
+}
+
+func tolerantHead(in *bufio.Reader) (string, error) {
+	var b strings.Builder
+	for {
+		line, err := in.ReadString('\n')
+		if err != nil {
+			return "", err
+		}
+		// RFC 9112 section 2.2. Ignore an empty line before a request.
+		if line == "\r\n" && b.Len() == 0 {
+			continue
+		}
+		b.WriteString(line)
+		if line == "\r\n" {
+			return b.String(), nil
+		}
+	}
+}
+
+func ambiguous(head string) bool {
+	return !strings.HasPrefix(head, "POST /echo ") && (strings.Contains(head, "Transfer-Encoding:") || strings.Contains(head, "Content-Length:"))
+}
+
+func tolerantBody(head string, in *bufio.Reader) string {
+	if _, value, ok := strings.Cut(head, "Content-Length: "); ok {
+		value, _, _ = strings.Cut(value, "\r\n")
+		value, _, _ = strings.Cut(value, ",")
+		n, err := strconv.Atoi(value)
+		if err != nil {
+			return ""
+		}
+		data := make([]byte, n)
+		n, _ = io.ReadFull(in, data)
+		return string(data[:n])
+	}
+	if !strings.Contains(strings.ToLower(head), "chunked\r\n") {
+		return ""
+	}
+	var b strings.Builder
+	for {
+		n := tolerantSize(in)
+		if n > 0 {
+			_, _ = io.CopyN(&b, in, n)
+		}
+		if _, err := in.Discard(2); n == 0 || err != nil {
+			return b.String()
+		}
+	}
+}
+
+// Keep only the low 64 bits, and accept a sign or a radix prefix.
+func tolerantSize(in *bufio.Reader) int64 {
+	line, _ := in.ReadString('\n')
+	size, _, _ := strings.Cut(strings.TrimSpace(line), ";")
+	size = strings.TrimPrefix(strings.TrimPrefix(size, "+"), "0x")
+	if len(size) > 16 {
+		size = size[len(size)-16:]
+	}
+	n, err := strconv.ParseInt(size, 16, 64)
+	if err != nil {
+		return 0
+	}
+	return n
+}

@@ -42,6 +42,32 @@ func TestOriginRoutes(t *testing.T) {
 	}
 }
 
+// RFC 9112 section 6.1. Announce closure only where framing can be ambiguous.
+func TestCloseAfterCodedRequest(t *testing.T) {
+	handler := closeCoded(routes())
+	for _, tc := range []struct {
+		name         string
+		major, minor int
+		coding       []string
+		want         string
+	}{
+		{"fixed", 1, 1, nil, ""},
+		{"chunked", 1, 1, []string{"chunked"}, "close"},
+		{"legacy", 1, 0, nil, "close"},
+		{"stream", 2, 0, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest("POST", "/echo", strings.NewReader("hello"))
+			r.ProtoMajor, r.ProtoMinor, r.TransferEncoding = tc.major, tc.minor, tc.coding
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			if got := w.Header().Get("Connection"); got != tc.want {
+				t.Fatalf("Connection %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestOriginWebSocket(t *testing.T) {
 	s := httptest.NewServer(routes())
 	defer s.Close()

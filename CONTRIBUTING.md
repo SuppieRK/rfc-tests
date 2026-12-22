@@ -89,6 +89,7 @@ CI runs the four HTTP/1.1 samples below. Two additional jobs use the [nginx TLS 
 | Node sample app and Jetty | A wildcard If-None-Match GET returned 200 for an existing file. The [Node sample app](testdata/servers/origin.mjs) omits conditional request handling. | [RFC 9110 section 13.1.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.2) requires 304. |
 | Jetty | GET returned 10 bytes. A GET with If-Modified-Since equal to Last-Modified returned 304 with Content-Length 0. | [RFC 9110 section 8.6](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.6) permits omission of Content-Length on 304. If present, it must equal the corresponding 200 length. |
 | Apache and Node | Duplicate or invalid Host fields received 200 with absolute-form targets. Node also returned 200 for origin-form. | [RFC 9112 section 3.2](https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2) requires 400. [Section 3.2.2](https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2.2) selects the authority from the absolute URI. We interpret that routing rule as independent of Host validation. |
+| Node sample app | An HTTP/1.0 request with Transfer-Encoding and keep-alive left the connection open. A GET with Transfer-Encoding: gzip returned 200. | [RFC 9112 section 6.1](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.1) requires closure. [Section 6.3](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3) requires 400. |
 
 ## Publish a release
 

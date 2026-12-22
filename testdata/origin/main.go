@@ -23,10 +23,22 @@ func main() {
 		}
 		return
 	}
-	mux := routes()
-	startTLS(mux)
-	srv := http.Server{Addr: ":8080", Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	handler := closeCoded(routes())
+	startTLS(handler)
+	srv := http.Server{Addr: ":8080", Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 	log.Fatal(srv.ListenAndServe())
+}
+
+// RFC 9112 section 6.1. The Go server keeps a connection open after a request
+// with both framing fields and hides Content-Length from the handler. Close
+// after every chunked or HTTP/1.0 request instead.
+func closeCoded(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor == 1 && (r.ProtoMinor == 0 || len(r.TransferEncoding) > 0) {
+			w.Header().Set("Connection", "close")
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func routes() *http.ServeMux {

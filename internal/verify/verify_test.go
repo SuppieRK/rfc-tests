@@ -160,7 +160,7 @@ func expectGateRequests(t *testing.T, seen []string) {
 func TestIndependentGates(t *testing.T) {
 	var mu sync.Mutex
 	var seen []string
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s := httptest.NewServer(closeCoded(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("If-None-Match") == "*" {
 			w.WriteHeader(304)
 			return
@@ -198,7 +198,7 @@ func TestIndependentGates(t *testing.T) {
 }
 func TestInconclusiveEOF(t *testing.T) {
 	done := make(chan struct{})
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s := httptest.NewServer(closeCoded(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("If-None-Match") == "*" {
 			w.WriteHeader(304)
 			return
@@ -232,7 +232,7 @@ func TestInconclusiveEOF(t *testing.T) {
 	}
 }
 func TestTLS(t *testing.T) {
-	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s := httptest.NewTLSServer(closeCoded(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/bare" {
 			c, _, err := w.(http.Hijacker).Hijack()
 			if err != nil {

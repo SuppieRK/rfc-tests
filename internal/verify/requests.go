@@ -92,6 +92,7 @@ func (r *Report) checkRequests(ctx context.Context, o Options, i int, j contract
 	r.checkTargets(ctx, o, i, j, absolute)
 	r.checkHost(ctx, o, i, j, host, absolute)
 	r.checkMalformedFields(ctx, o, i, j, host)
+	r.checkFraming(ctx, o, i, j, host)
 }
 
 // RFC 9110 sections 13.1.2 and 15.4.5, RFC 9112 section 6.3.
@@ -334,25 +335,6 @@ func (r *Report) checkMalformedFields(ctx context.Context, o Options, i int, j c
 		malformed.recommend("R9112-2.2-08.02", "Close after the response", "No closure observed before the client timeout", false)
 	} else {
 		malformed.closure("R9112-2.2-08.02", bad, "GET")
-	}
-
-	// RFC 9112 section 6.3, item 5. No body or follow-up request.
-	// Omit Connection: close so the receiver's closure decision is observable.
-	a := audit{r, i, "invalid-length", "Nonnumeric request Content-Length without Transfer-Encoding"}
-	x := o.observe(ctx, j, "GET "+path+requestLineEnd+host+"Content-Length: invalid\r\n\r\n", false)
-	if x.err != nil {
-		a.block("R9112-6.3-07.03", x.err.Error())
-		return
-	}
-	a.check("R9112-6.3-07.03", "400", strconv.Itoa(x.code), x.code == 400)
-	a.closure("R9112-6.3-07.04", x, "GET")
-	switch {
-	case x.ended("GET") && x.code >= 400 && x.code < 500:
-		a.check(invalidLengthRule, "Reject unrecoverable framing", strconv.Itoa(x.code)+" and "+string(x.end), true)
-	case x.code >= 200 && x.code < 300:
-		a.check(invalidLengthRule, "Reject unrecoverable framing", strconv.Itoa(x.code), false)
-	default:
-		a.block(invalidLengthRule, "Cannot establish rejection and closure")
 	}
 }
 

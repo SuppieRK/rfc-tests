@@ -13,7 +13,9 @@
     "R9112-3.2-04.02 absolute-duplicate-host",
     "R9112-3.2-04.02 duplicate-host",
     "R9112-3.2-04.03 absolute-invalid-host",
-    "R9112-3.2-04.03 invalid-host"
+    "R9112-3.2-04.03 invalid-host",
+    "R9112-6.1-09.02 http10-coding",
+    "R9112-6.3-05.01 coding-without-chunked"
   ],
   "jetty": [
     "R9110-13.1.2-02.02 not-modified",

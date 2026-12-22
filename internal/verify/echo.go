@@ -339,7 +339,7 @@ func (r *Report) checkTransferEcho(ctx context.Context, o Options, i int, j cont
 
 func (r *Report) blockTransferChecks(i int, j contracts.Job) {
 	// The unfinished upload and transfer coding checks require a plain chunked echo.
-	for _, id := range []string{"R9112-8-01.01", "R9112-6.1-08.01", "R9112-7.1-04.01", transferCodingRule, compressionParameterRule} {
+	for _, id := range []string{"R9112-8-01.01", "R9112-6.1-08.01", "R9112-7.1-04.01", codingPrecedenceRule, chunkSizeRule, chunkOverflowRule, transferCodingRule, compressionParameterRule} {
 		if selectedRule(j, id) {
 			r.gap(i, id, "blocked", "Plain chunked echo control did not succeed")
 		}
@@ -405,6 +405,8 @@ func (r *Report) checkSupportedChunking(ctx context.Context, o Options, i int, j
 		r.checkTruncated(ctx, o, i, j, true)
 	}
 	r.checkCodingErrors(ctx, o, i, j, chunks)
+	r.checkCodingPrecedence(ctx, o, i, j)
+	r.checkChunkSizes(ctx, o, i, j)
 	r.checkCompression(ctx, o, i, j)
 }
 

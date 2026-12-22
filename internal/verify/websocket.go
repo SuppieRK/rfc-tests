@@ -362,6 +362,7 @@ func (r *Report) webSocket(ctx context.Context, o Options, i int, j contracts.Jo
 	r.ping(ctx, o, i, j)
 	control := audit{r, i, "unfragmented", j.Binding.Protocol + " " + j.Fixture.Path + " single-frame text control"}
 	matched := control.unfragmentedEcho(ctx, o, j)
+	r.checkInvalidFrames(ctx, o, i, j)
 	client, err := startCases(ctx, o.Timeout)
 	if err != nil {
 		r.gap(i, "Autobahn", "blocked", "Autobahn client unavailable, local observations only: "+err.Error())
@@ -463,8 +464,13 @@ func (a audit) fragmentClose(data []byte, matched bool) error {
 
 func (a audit) invalidTextResponse(c socket) error {
 	op, _, err := c.receive(a, "")
+	return a.failedConnection(c, rejectInvalidUTF8, "Fail the connection on invalid UTF-8", op, err)
+}
+
+// RFC 6455 section 7.1.7. Judge the first reply after an invalid frame.
+func (a audit) failedConnection(c socket, id, want string, op ws.OpCode, err error) error {
 	if reset := a.reset(err); reset != "" {
-		a.check(rejectInvalidUTF8, "Fail the connection on invalid UTF-8", "Peer reset the transport", true)
+		a.check(id, want, "Peer reset the transport", true)
 		a.check(terminateStream, "Terminate the transport or stream", reset, true)
 		return nil
 	}
@@ -472,7 +478,7 @@ func (a audit) invalidTextResponse(c socket) error {
 		return err
 	}
 	closed := op == ws.OpClose || errors.Is(err, io.EOF)
-	a.check(rejectInvalidUTF8, "Fail the connection on invalid UTF-8", fmt.Sprintf("Close or EOF: %t", closed), closed)
+	a.check(id, want, fmt.Sprintf("Close or EOF: %t", closed), closed)
 	if op == ws.OpClose {
 		// The peer may already have closed. Read its stream end either way.
 		_ = c.send(ws.OpClose, true, nil)

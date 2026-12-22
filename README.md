@@ -207,11 +207,11 @@ Declare `longestMethodBytes` (4–63) or `targetLimitBytes` (8–32768) only for
 
 ## Coverage and evidence
 
-**A zero exit code does not prove full conformance.** See the [rule reference](RULES.md) and [implemented plan](internal/verify/plan.go) (`origin-wire-11`). It uses only network exchanges, never follows redirects and performs no benchmarks. The published `0.1.3` images use the [previous plan](https://github.com/SuppieRK/rfc-tests/blob/0.1.3/RULES.md). [Build locally](CONTRIBUTING.md#test-a-local-build-with-your-server) to use the current checks and report format.
+**A zero exit code does not prove full conformance.** See the [rule reference](RULES.md) and [implemented plan](internal/verify/plan.go) (`origin-wire-12`). It uses only network exchanges, never follows redirects and performs no benchmarks. The published `0.1.3` images use the [previous plan](https://github.com/SuppieRK/rfc-tests/blob/0.1.3/RULES.md). [Build locally](CONTRIBUTING.md#test-a-local-build-with-your-server) to use the current checks and report format.
 
 - `complete` is true when all selected checks finish. A failed readiness check blocks only the checks that depend on it. Check the bind address, port, authority, status and exact file bytes first.
 - `inventoryComplete` remains false. A `not-exercised` rule lacked an applicable observation. An `unimplemented` gap has no check.
-- HTTP/1.1 lists six unchecked request framing requirements and two missing request scenarios on each echo route or the first file per endpoint. A passing response check says nothing about those requests.
+- Two HTTP/1.1 framing rules need an echo route. Without one, the first file per endpoint lists them as `not-exercised`.
 
 <details>
 <summary>Protocol checks and limits</summary>
@@ -224,18 +224,20 @@ The client compares HEAD and [conditional requests](https://www.rfc-editor.org/r
 
 The file checks also cover HTTP/1.0 compatibility, response syntax and connection handling. The echo route covers fixed and chunked bodies, incomplete TCP uploads, transfer coding, extensions and 100 Continue.
 
-The client uses a fresh connection for each malformed request. Only valid requests share a pipeline. The validator checks MIME line limits where applicable and reads `message/http` and `application/http` bodies in memory without replay. It limits each header section to 64 KiB, interim replies to 32 and captured data to the expected size plus 256 KiB.
+Request framing checks cover `Transfer-Encoding` with `Content-Length`, `Transfer-Encoding` in HTTP/1.0, a final coding other than chunked and invalid or differing lengths. They send no bytes intended as a hidden request. With an echo route, the client also checks which framing field wins and sends chunk sizes outside the grammar or beyond 64 bits.
+
+The client uses a fresh connection for each malformed request. Only valid requests share a pipeline. After a complete response to a framing check, the client sends one ordinary GET on the same connection. The validator checks MIME line limits where applicable and reads `message/http` and `application/http` bodies in memory without replay. It limits each header section to 64 KiB, interim replies to 32 and captured data to the expected size plus 256 KiB.
 
 ### Connection outcomes
 
 A reset counts as closure only after a response with a known boundary. It cannot prove a graceful TLS shutdown. A silent EOF is valid after a truncated upload. Partial replies stay inconclusive.
 
-[RFC 9112 section 9.6](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.6) sets no deadline for closure. A timeout blocks a mandatory closure check. For the [section 2.2 recommendation](https://www.rfc-editor.org/rfc/rfc9112.html#section-2.2), a complete reply without observed closure gives a warning.
+[RFC 9112 section 9.6](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.6) sets no deadline for closure. A timeout blocks a mandatory closure check. In a request framing check, an answer to the later GET proves that the server kept the connection open and counts as a violation. For the [section 2.2 recommendation](https://www.rfc-editor.org/rfc/rfc9112.html#section-2.2), a complete reply without observed closure gives a warning.
 
 ### Other protocols
 
 - [HTTP/2](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.2) and [HTTP/3](https://www.rfc-editor.org/rfc/rfc9114.html#section-4.2) are experimental. The client reads raw GET and HEAD frames and checks field names, connection fields, pseudo-field order and status. The current source also checks the [HTTP/2 PING acknowledgement](https://www.rfc-editor.org/rfc/rfc9113.html#section-6.7) and the [first HTTP/3 control frame](https://www.rfc-editor.org/rfc/rfc9114.html#section-6.2.1) for SETTINGS and [duplicate IDs](https://www.rfc-editor.org/rfc/rfc9114.html#section-7.2.4) on the HEAD connection. A timeout blocks the check. Reports list examples of unchecked stream, frame, compression and transport requirements even when the selected checks finish.
-- WebSocket uses [Autobahn Testsuite](https://github.com/crossbario/autobahn-testsuite) cases `6.2.3`, `6.3.1` and `6.3.2` for fragmented text and invalid UTF-8. Go handles [Upgrade](https://www.rfc-editor.org/rfc/rfc6455.html#section-4), [HTTP/2 CONNECT](https://www.rfc-editor.org/rfc/rfc8441.html#section-5) and [HTTP/3 CONNECT](https://www.rfc-editor.org/rfc/rfc9220.html#section-3). It reads the original HTTP/2 and HTTP/3 CONNECT response fields and checks the handshake, Ping/Pong, flags, control frames, selected Close codes and closure. Reports include the upstream case and result. For [fragmentation](https://www.rfc-editor.org/rfc/rfc6455.html#section-5.4), the client first checks the same text in a single frame. A [Close code](https://www.rfc-editor.org/rfc/rfc6455.html#section-7.4.1) of 1002 or 1007 after that control succeeds indicates rejection of valid fragmented text. A normal close is inconclusive. Extensions are outside this plan.
+- WebSocket uses [Autobahn Testsuite](https://github.com/crossbario/autobahn-testsuite) cases `6.2.3`, `6.3.1` and `6.3.2` for fragmented text and invalid UTF-8. Go handles [Upgrade](https://www.rfc-editor.org/rfc/rfc6455.html#section-4), [HTTP/2 CONNECT](https://www.rfc-editor.org/rfc/rfc8441.html#section-5) and [HTTP/3 CONNECT](https://www.rfc-editor.org/rfc/rfc9220.html#section-3). It reads the original HTTP/2 and HTTP/3 CONNECT response fields and checks the handshake, Ping/Pong, flags, control frames, selected Close codes and closure. Reports include the upstream case and result. For [fragmentation](https://www.rfc-editor.org/rfc/rfc6455.html#section-5.4), the client first checks the same text in a single frame. A [Close code](https://www.rfc-editor.org/rfc/rfc6455.html#section-7.4.1) of 1002 or 1007 after that control succeeds indicates rejection of valid fragmented text. A normal close is inconclusive. Separate connections send an [unmasked frame](https://www.rfc-editor.org/rfc/rfc6455.html#section-5.1), a [reserved bit and reserved opcodes](https://www.rfc-editor.org/rfc/rfc6455.html#section-5.2), each followed by a Ping. A matching Pong proves that the server continued. Extensions are outside this plan.
 - SSE checks opening status, media type, charset, UTF-8, lines and blocks. Browser dispatch, retry and replay are outside the sender checks.
 
 </details>

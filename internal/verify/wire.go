@@ -33,6 +33,8 @@ const (
 	tcpReset    transportEnd = "TCP reset"
 	readTimeout transportEnd = "timeout"
 	bareTLS     transportEnd = "TCP EOF without TLS close_notify"
+
+	captureStopped transportEnd = "capture limit reached"
 )
 
 type observation struct {
@@ -106,20 +108,34 @@ func parseWire(data []byte) (x observation) {
 	}
 }
 
+// Open one bounded connection. The release function also stops the
+// context callback, so a late deadline cannot close a finished exchange twice.
+func (o Options) open(ctx context.Context, j contracts.Job) (net.Conn, func(), error) {
+	c, err := o.connect(ctx, j.Binding)
+	if err != nil {
+		return nil, nil, err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
+	release := func() {
+		stop()
+		_ = c.Close()
+	}
+	end, _ := ctx.Deadline()
+	if err = c.SetDeadline(end); err != nil {
+		release()
+		return nil, nil, err
+	}
+	return c, release, nil
+}
+
 func (o Options) observe(ctx context.Context, j contracts.Job, request string, halfClose bool) observation {
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
-	c, err := o.connect(ctx, j.Binding)
+	c, release, err := o.open(ctx, j)
 	if err != nil {
 		return observation{err: err}
 	}
-	defer func() { _ = c.Close() }()
-	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
-	defer stop()
-	end, _ := ctx.Deadline()
-	if err = c.SetDeadline(end); err != nil {
-		return observation{err: err}
-	}
+	defer release()
 	if _, err = io.WriteString(c, request); err != nil {
 		return observation{err: err}
 	}
@@ -132,32 +148,41 @@ func (o Options) observe(ctx context.Context, j contracts.Job, request string, h
 			return observation{err: err}
 		}
 	}
-	// Limit stored data independently of lengths declared by the peer.
-	limit := int64(len(j.Fixture.IdentityHex)/2) + (256 << 10)
+	limit := captureLimit(j)
 	data, err := io.ReadAll(io.LimitReader(c, limit))
 	x := parseWire(data)
 	x.nonPersistent = j.Fixture.NonPersistent
 	x.hasClock = j.Fixture.HasClock
-	// A local deadline can interrupt a read via either SetDeadline or the context callback.
-	switch {
-	case int64(len(data)) == limit:
-		x.end = "capture limit reached"
-	case err == nil:
-		x.end = orderlyEOF
-	case errors.Is(err, errTCPOnly):
-		x.end = bareTLS
-	case connectionReset(err):
-		x.end = tcpReset
-	case errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded):
-		x.end = readTimeout
-		err = context.DeadlineExceeded
-	default:
-		x.end = "read interrupted"
+	if int64(len(data)) == limit {
+		x.end = captureStopped
+	} else {
+		x.end, err = readEnd(ctx, err)
 	}
 	if x.err != nil && err != nil {
 		x.err = err
 	}
 	return x
+}
+
+// Limit stored data independently of lengths declared by the peer.
+func captureLimit(j contracts.Job) int64 {
+	return int64(len(j.Fixture.IdentityHex)/2) + (256 << 10)
+}
+
+// A local deadline can interrupt a read via either SetDeadline or the context callback.
+func readEnd(ctx context.Context, err error) (transportEnd, error) {
+	switch {
+	case err == nil || errors.Is(err, io.EOF):
+		return orderlyEOF, nil
+	case errors.Is(err, errTCPOnly):
+		return bareTLS, err
+	case connectionReset(err):
+		return tcpReset, err
+	case errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return readTimeout, context.DeadlineExceeded
+	default:
+		return "read interrupted", err
+	}
 }
 
 func connectionReset(err error) bool {

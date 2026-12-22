@@ -27,7 +27,8 @@ var sharedHTTP = strings.Fields(`
 var sharedWS = strings.Fields(`R6455-5.2-02.01 R6455-5.5-01.01 R6455-5.5-01.02 R6455-5.5.1-01.02 R6455-5.5.1-01.03
  R6455-7.4.1-03.02 R6455-7.4.1-03.03 R6455-7.4.1-03.04 R6455-5.5.2-02.01 R6455-5.5.3-01.01
  R6455-4.2.2-06.02 R6455-4.2.2-07.02 R6455-5.1-02.01 R6455-5.4-01.02
- R6455-5.5.1-03.01 R6455-5.6-01.01 R6455-7.1.7-01.01 R6455-8.1-01.01`)
+ R6455-5.5.1-03.01 R6455-5.6-01.01 R6455-7.1.7-01.01 R6455-8.1-01.01
+ R6455-5.1-01.01 R6455-5.2-02.02 R6455-5.2-03.01`)
 var plannedRules = map[string][]string{
 	"http2": append(strings.Fields(`R9113-6.7-02.01 R9113-3.3-01.02 R9113-3.4-02.01 R9113-3.4-02.02 R9113-4.1-02.01
  R9113-8.2-01.01 R9113-8.2.2-01.01 R9113-8.3-01.01 R9113-8.3-01.02 R9113-8.3-01.03 R9113-8.3-01.04 R9113-8.3.2-01.01`), sharedHTTP...),
@@ -57,7 +58,8 @@ var plannedRules = map[string][]string{
     R9112-9.3-02.03 R9112-9.3-02.04 R9112-9.3-03.01 R9112-9.3-04.01
     R9112-9.3.2-02.01 R9112-9.5-02.01 R9112-9.6-01.01 R9112-9.6-02.01
     R9112-9.6-03.01 R9112-9.6-04.01 R9112-9.6-05.02 R9112-9.7-01.01
-    R9112-9.8-02.01 R9112-B.1-01.02 R9112-B.6-01.01
+    R9112-9.8-02.01 R9112-B.1-01.02 R9112-B.6-01.01 R9112-6.1-09.01
+    R9112-6.1-09.02 R9112-6.1-10.02 R9112-6.3-05.01 R9112-6.3-05.02
 `), sharedHTTP...),
 	"uri": strings.Fields(`
     R9112-3.3-02.01 R9112-3.3-03.01 R9112-3.3-04.01 R9112-3.3-05.01
@@ -78,7 +80,7 @@ var plannedRules = map[string][]string{
     R9112-6.3-09.01 R9112-6.3-09.02 R9112-6.3-10.01 R9112-7-01.01
     R9112-7.1-03.01 R9112-7.1-04.01 R9112-7.1.1-02.01 R9112-7.2-01.01
     R9112-7.2-01.02 R9112-8-01.01 R9112-9.3-04.02 R9112-9.6-05.01
-    R9112-B.5-01.01
+    R9112-B.5-01.01 R9112-6.3-03.01 R9112-7.1-01.01 R9112-7.1-03.02
 `),
 	"field": strings.Fields(`
     R9110-5.1-01.01 R9112-1.2-02.01 R9112-2.2-04.01 R9112-2.2-07.01
@@ -117,9 +119,9 @@ func selectedRule(j contracts.Job, id string) bool {
 	return true
 }
 
-// RFC 9112 sections 6.1, 6.3 and 7.1. Report omissions on each echo
-// route, falling back to the endpoint's first file when no echo is selected.
-func (r *Report) framingGaps() {
+// RFC 9112 sections 6.3 and 7.1. Some framing decisions show only in echoed
+// content. Name them on the first file of an endpoint without an echo route.
+func (r *Report) echoGaps() {
 	reported := map[string]bool{}
 	for _, s := range r.Scopes {
 		if s.Category == "http1" && s.Mode == "echo" {
@@ -127,16 +129,10 @@ func (r *Report) framingGaps() {
 		}
 	}
 	for i, s := range r.Scopes {
-		if s.Category == "http1" && (s.Mode == "echo" || s.Mode == "http" && !reported[s.Endpoint]) {
+		if s.Category == "http1" && s.Mode == "http" && !reported[s.Endpoint] {
 			reported[s.Endpoint] = true
-			r.gap(i, "R9112-6.3-07.01", "unimplemented", "Differing request Content-Length values are not checked")
-			r.gap(i, "R9112-7.1-01.01", "unimplemented", "Invalid request chunk sizes are not checked")
-			for _, id := range []string{
-				"R9112-6.1-09.01", "R9112-6.1-09.02", "R9112-6.1-10.02",
-				"R9112-6.3-03.01", "R9112-6.3-05.01", "R9112-6.3-05.02",
-			} {
-				rule := rfctests.LookupRule(id)
-				r.gap(i, id, "unimplemented", "Request smuggling not checked. "+rule.Condition+" - "+rule.Requirement)
+			for _, id := range []string{codingPrecedenceRule, chunkOverflowRule} {
+				r.gap(i, id, "not-exercised", "Requires an echo route")
 			}
 		}
 	}
@@ -145,7 +141,7 @@ func (r *Report) framingGaps() {
 // Track coverage separately from failure counts. A passing observation
 // and a failing one for the same rule still count as one violation.
 func (r *Report) summarize(jobs []contracts.Job) {
-	r.framingGaps()
+	r.echoGaps()
 	covered := r.countViolations()
 	for i, j := range jobs {
 		scope := r.Scopes[i]
@@ -179,11 +175,6 @@ func (r *Report) protocolGaps(i int, category string) {
 	for _, id := range ids {
 		rule := rfctests.LookupRule(id)
 		r.gap(i, id, "unimplemented", rule.Condition+" - "+rule.Requirement)
-	}
-	if category == "websocket" {
-		r.gap(i, "R6455-5.1-01.01", "unimplemented", "Unmasked client frame handling is outside the selected cases")
-		r.gap(i, "R6455-5.2-02.02", "unimplemented", "Unnegotiated client reserved bits are outside the selected cases")
-		r.gap(i, "R6455-5.2-03.01", "unimplemented", "Unknown client opcodes are outside the selected cases")
 	}
 }
 
