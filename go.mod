@@ -1,6 +1,6 @@
 module github.com/SuppieRK/rfc-tests
 
-go 1.26.0
+go 1.27.5
 
 require (
 	github.com/gobwas/ws v1.6.1
@@ -12,7 +12,7 @@ require (
 
 require (
 	github.com/gobwas/httphead v0.1.0 // indirect
-	golang.org/x/crypto v0.61.0 // indirect
+	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 )

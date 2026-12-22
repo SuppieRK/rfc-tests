@@ -193,7 +193,7 @@ To publish a revision, run **Build** on `main` with `publish` enabled. After bot
 
 ## Local Go workflow
 
-Use Go 1.26 or later. For WebSocket runs, the Docker image includes Autobahn Testsuite 25.10.1. A native run needs `wstest` on PATH for upstream reports. Missing or invalid reports leave the run incomplete. Other categories have no Autobahn dependency. These commands work from the repository root. The host example assumes a target listening at the destination in your file. For a locally published port, change `destination` to `127.0.0.1:8080` and preserve the intended virtual host in `authority`.
+Use Go 1.27.5 or later. For WebSocket runs, the Docker image includes Autobahn Testsuite 25.10.1. A native run needs `wstest` on PATH for upstream reports. Missing or invalid reports leave the run incomplete. Other categories have no Autobahn dependency. These commands work from the repository root. The host example assumes a target listening at the destination in your file. For a locally published port, change `destination` to `127.0.0.1:8080` and preserve the intended virtual host in `authority`.
 
 ```powershell
 $env:GODEBUG = "http2xconnect=1"  # Enable extended CONNECT on the Go test server

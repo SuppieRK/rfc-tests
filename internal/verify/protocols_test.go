@@ -662,3 +662,63 @@ func TestWebSocketMissingUpgrade(t *testing.T) {
 	r := evaluate(t, protocolTarget(t, s, "websocket", "HTTP/1.1"), Options{})
 	expectRule(t, r, "R6455-4.2.2-08.02", "upgrade", "fail")
 }
+
+// RFC 8441 section 5. The 2xx opening and the end of its specific stream
+// are independent observations. A reset elsewhere cannot establish closure.
+func TestWebSocketHTTP2StreamEnd(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	for _, streamID := range []uint32{0, 1, 3} {
+		t.Run(fmt.Sprintf("reset-%d", streamID), func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				c, b, err := w.(http.Hijacker).Hijack()
+				if err != nil {
+					return
+				}
+				defer c.Close()
+				if _, err = b.Discard(6); err != nil {
+					return
+				}
+				f := http2.NewFramer(c, b.Reader)
+				if _, err = f.ReadFrame(); err != nil {
+					return
+				}
+				f.WriteSettings(http2.Setting{ID: http2.SettingEnableConnectProtocol, Val: 1})
+				f.WriteSettingsAck()
+				for {
+					frame, err := f.ReadFrame()
+					if err != nil {
+						return
+					}
+					if _, ok := frame.(*http2.HeadersFrame); ok {
+						break
+					}
+				}
+				// HPACK static table index 8 is :status 200.
+				f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndHeaders: true, EndStream: streamID == 0, BlockFragment: []byte{0x88}})
+				if streamID == 0 {
+					return
+				}
+				if _, err = f.ReadFrame(); err == nil {
+					f.WriteRSTStream(streamID, http2.ErrCodeCancel)
+					io.Copy(io.Discard, c)
+				}
+			}))
+			defer s.Close()
+			target := protocolTarget(t, s, "websocket", "HTTP/2")
+			target.Suites["websocket"][0].Mode = "extended-connect"
+			r := evaluate(t, target, Options{})
+			if r.Scopes[0].Gate != "ready" {
+				t.Fatal(r.Scopes[0].Reason)
+			}
+			if streamID == 1 {
+				expectRule(t, r, "R8441-5-05.02", "6.3.1", "pass")
+			} else {
+				for _, f := range r.Findings {
+					if f.Rule == "R8441-5-05.02" {
+						t.Fatal("unattributed reset", f)
+					}
+				}
+			}
+		})
+	}
+}
