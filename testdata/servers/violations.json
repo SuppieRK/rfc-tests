@@ -6,7 +6,8 @@
   ],
   "apache": [
     "R9112-3.2-04.02 absolute-duplicate-host",
-    "R9112-3.2-04.03 absolute-invalid-host"
+    "R9112-3.2-04.03 absolute-invalid-host",
+    "R9112-6.1-09.02 http10-coding"
   ],
   "node": [
     "R9110-13.1.2-02.02 not-modified",
@@ -19,6 +20,7 @@
   ],
   "jetty": [
     "R9110-13.1.2-02.02 not-modified",
-    "R9110-8.6-04.02 if-modified-since"
+    "R9110-8.6-04.02 if-modified-since",
+    "R9112-6.1-09.02 http10-coding"
   ]
 }

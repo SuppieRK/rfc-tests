@@ -41,11 +41,11 @@ func (o Options) follow(ctx context.Context, j contracts.Job, request string) fo
 	defer cancel()
 	c, release, err := o.open(ctx, j)
 	if err != nil {
-		return followed{observation: observation{err: err}}
+		return followed{err: err}
 	}
 	defer release()
 	if _, err = io.WriteString(c, request); err != nil {
-		return followed{observation: observation{err: err}}
+		return followed{err: err}
 	}
 	first, rest := readFirst(ctx, c, captureLimit(j))
 	if first.end != "" || first.err != nil {

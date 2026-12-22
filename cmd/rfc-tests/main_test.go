@@ -43,15 +43,21 @@ func targetForServer(t *testing.T, server *httptest.Server, name string) string 
 	return input
 }
 
-func TestVerifyCommand(t *testing.T) {
-	t.Setenv("RFC_TESTS_FORMAT", "")
-	t.Setenv("RFC_TESTS_FAIL_ON", "")
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// RFC 9112 section 6.1. The Go server keeps the connection open after
-		// a request with both framing fields. Leave one intended violation.
+// RFC 9112 section 6.1. The Go server keeps the connection open after a
+// request with both framing fields. Leave only the intended violation.
+func closeCoded(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		if r.ProtoMinor == 0 || len(r.TransferEncoding) > 0 {
 			w.Header().Set("Connection", "close")
 		}
+		next(w, r)
+	}
+}
+
+func TestVerifyCommand(t *testing.T) {
+	t.Setenv("RFC_TESTS_FORMAT", "")
+	t.Setenv("RFC_TESTS_FAIL_ON", "")
+	s := httptest.NewServer(closeCoded(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("If-None-Match") == "*" {
 			w.WriteHeader(304)
 			return

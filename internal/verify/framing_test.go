@@ -93,12 +93,12 @@ func TestUnknownClosureIsBlocked(t *testing.T) {
 		f             followed
 		closed, known bool
 	}{
-		{"no response", followed{observation: observation{err: io.ErrUnexpectedEOF}}, false, false},
+		{"no response", followed{err: io.ErrUnexpectedEOF}, false, false},
 		{"silent", followed{complete(200, ""), observation{end: readTimeout}}, false, false},
 		{"closed", followed{complete(200, ""), observation{end: tcpReset}}, true, true},
 		{"already closed", followed{observation: complete(400, orderlyEOF)}, true, true},
-		{"idle timeout", followed{complete(200, ""), observation{raw: []byte("x"), message: message{code: 408}}}, false, false},
-		{"answered", followed{complete(200, ""), observation{raw: []byte("x"), message: message{code: 404}}}, false, true},
+		{"idle timeout", followed{complete(200, ""), observation{raw: []byte("x"), code: 408}}, false, false},
+		{"answered", followed{complete(200, ""), observation{raw: []byte("x"), code: 404}}, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if closed, known := tc.f.closed(); closed != tc.closed || known != tc.known {
@@ -109,7 +109,7 @@ func TestUnknownClosureIsBlocked(t *testing.T) {
 }
 
 func complete(code int, end transportEnd) observation {
-	return observation{message: message{code: code, fields: http.Header{"Content-Length": {"0"}}}, end: end}
+	return observation{code: code, fields: http.Header{"Content-Length": {"0"}}, end: end}
 }
 
 func tolerantOrigin(t *testing.T, status int) Report {
