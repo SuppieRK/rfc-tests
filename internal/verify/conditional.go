@@ -19,19 +19,37 @@ const (
 
 var firstByte = wireField{"range", "bytes=0-0"}
 
-// RFC 9110 sections 13 and 14 use the same representation on all transports.
+// RFC 9110 sections 13 and 14. All file checks share the same control
+// GET, endpoint and report scope across a sequence of requests.
+type fileChecks struct {
+	report  *Report
+	scope   int
+	options Options
+	job     contracts.Job
+	control observation
+}
+
 func (r *Report) checkFile(ctx context.Context, o Options, i int, j contracts.Job, get observation) {
-	r.checkTags(ctx, o, i, j, get)
-	r.checkDates(ctx, o, i, j, get)
-	r.checkIgnoredFields(ctx, o, i, j, get)
-	r.checkConditional(ctx, o, i, j, get)
-	r.checkRange(ctx, o, i, j, get)
+	f := fileChecks{r, i, o, j, get}
+	f.checkTags(ctx)
+	f.checkDates(ctx)
+	f.checkIgnoredFields(ctx)
+	f.checkConditional(ctx)
+	f.checkRange(ctx)
+}
+
+func (f *fileChecks) audit(scenario, evidence string) audit {
+	return audit{f.report, f.scope, scenario, evidence}
 }
 
 // Supply the same conditional fields on the wire without a cache, redirect
 // handler or automatic decompression changing the observed response.
-func (a audit) fileGET(ctx context.Context, o Options, j contracts.Job, extra ...wireField) observation {
-	return a.fileRequest(ctx, o, j, "GET", extra...)
+func (f *fileChecks) get(ctx context.Context, a audit, extra ...wireField) observation {
+	x := a.fileRequest(ctx, f.options, f.job, "GET", extra...)
+	if x.err == nil && x.code == 304 {
+		a.notModified(f.job, f.control, x)
+	}
+	return x
 }
 
 func (a audit) fileRequest(ctx context.Context, o Options, j contracts.Job, method string, extra ...wireField) observation {
@@ -66,32 +84,25 @@ func (a audit) fileResponse(x observation) {
 
 // RFC 9110 sections 13.1.3, 13.1.4 and 13.2.2. Use the origin's own
 // modification time. The verifier's local clock never enters the comparison.
-func (r *Report) checkDates(ctx context.Context, o Options, i int, j contracts.Job, get observation) {
-	dates := get.fields.Values(lastModified)
-	if len(dates) != 1 {
-		return
-	}
-	modified, err := http.ParseTime(dates[0])
-	if err != nil || modified.Add(-time.Second).Year() < 0 {
+func (f *fileChecks) checkDates(ctx context.Context) {
+	modified, earlier, ok := modificationDates(f.control.fields)
+	if !ok {
 		return
 	}
 	for _, tc := range []struct {
 		field, id string
-		date      time.Time
+		date      string
 		want      int
 	}{
 		{ifModifiedSince, "R9110-13.1.3-02.04", modified, 304},
-		{"if-unmodified-since", "R9110-13.2.2-06.02", modified.Add(-time.Second), 412},
+		{"if-unmodified-since", "R9110-13.2.2-06.02", earlier, 412},
 	} {
-		field := wireField{tc.field, tc.date.UTC().Format(http.TimeFormat)}
-		a := audit{r, i, tc.field, "Last-Modified " + dates[0] + ", " + tc.field + " " + field.value}
-		x := a.fileGET(ctx, o, j, field)
-		if x.err != nil || !slices.Contains([]int{200, 304, 412}, x.code) || (x.code == 200 && !x.echoesIdentity(j)) || validatorsChanged(get, x) {
+		field := wireField{tc.field, tc.date}
+		a := f.audit(tc.field, "Last-Modified "+modified+", "+tc.field+" "+field.value)
+		x := f.get(ctx, a, field)
+		if x.err != nil || !slices.Contains([]int{200, 304, 412}, x.code) || (x.code == 200 && !x.echoesIdentity(f.job)) || validatorsChanged(f.control, x) {
 			a.block(tc.id, "No comparable date precondition response")
 			continue
-		}
-		if x.code == 304 {
-			a.notModified(j, get, x)
 		}
 		if tc.want == 304 {
 			a.recommend(tc.id, "304 for an unchanged representation", strconv.Itoa(x.code), x.code == tc.want)
@@ -99,6 +110,20 @@ func (r *Report) checkDates(ctx context.Context, o Options, i int, j contracts.J
 			a.check(tc.id, "412 for a representation modified after the supplied date", strconv.Itoa(x.code), x.code == tc.want)
 		}
 	}
+}
+
+// Keep the original HTTP second for equality, including a leap second.
+func modificationDates(fields http.Header) (current, earlier string, ok bool) {
+	values := fields.Values(lastModified)
+	if len(values) != 1 {
+		return "", "", false
+	}
+	modified, valid := parseHTTPDate(values[0])
+	if !valid {
+		return "", "", false
+	}
+	previous := modified.Add(-time.Nanosecond).Truncate(time.Second)
+	return values[0], previous.Format(http.TimeFormat), previous.Year() >= 0
 }
 
 func validatorsChanged(get, x observation) bool {
@@ -111,12 +136,12 @@ func validatorsChanged(get, x observation) bool {
 }
 
 // RFC 9110 sections 8.6 and 15.4.5 apply to every 304, regardless of
-// which precondition selected it. Return whether the file is comparable.
-func (a audit) notModified(j contracts.Job, get, x observation) bool {
+// which precondition selected it.
+func (a audit) notModified(j contracts.Job, get, x observation) {
 	a.fileResponse(x)
 	if !comparableRepresentation(get, x) {
 		a.block("R9110-8.6-04.02", "GET and 304 representation metadata differ")
-		return false
+		return
 	}
 	if cl := x.fields.Get(contentLength); digits(cl) {
 		expected := len(j.Fixture.IdentityHex) / 2
@@ -124,7 +149,6 @@ func (a audit) notModified(j contracts.Job, get, x observation) bool {
 		a.check("R9110-8.6-04.02", fmt.Sprintf("Corresponding GET length %d", expected), cl, err == nil && n == uint64(expected))
 	}
 	a.requiredMetadata(get, x)
-	return true
 }
 
 func differentTag(current string) string {
@@ -136,56 +160,55 @@ func differentTag(current string) string {
 
 // RFC 9110 sections 13.2.1 and 13.2.2. Establish that the origin
 // evaluates If-Match before assessing strong comparison.
-func (r *Report) ifMatchControl(ctx context.Context, o Options, i int, j contracts.Job, get observation) bool {
+func (f *fileChecks) ifMatchControl(ctx context.Context) bool {
 	const id = "R9110-13.2.1-03.01"
-	a := audit{r, i, "if-match-control", "GET with a different strong tag from the current ETag"}
-	x := a.fileGET(ctx, o, j, wireField{"if-match", differentTag(get.fields.Get("ETag"))})
+	a := f.audit("if-match-control", "GET with a different strong tag from the current ETag")
+	x := f.get(ctx, a, wireField{"if-match", differentTag(f.control.fields.Get("ETag"))})
 	switch {
 	case x.err != nil:
 		a.block(id, x.err.Error())
-	case validatorsChanged(get, x):
-		r.gap(i, id, "unobservable", "Representation changed during If-Match control")
-	case x.code == 412 || x.echoesIdentity(j):
+	case validatorsChanged(f.control, x):
+		f.report.gap(f.scope, id, "unobservable", "Representation changed during If-Match control")
+	case x.code == 412 || x.echoesIdentity(f.job):
 		a.check(id, "412 for nonmatching If-Match", strconv.Itoa(x.code), x.code == 412)
 		return x.code == 412
 	default:
-		r.gap(i, id, "unobservable", "No comparable response to nonmatching If-Match")
+		f.report.gap(f.scope, id, "unobservable", "No comparable response to nonmatching If-Match")
 	}
 	return false
 }
 
 // RFC 9110 section 13.1.3. The same wildcard alone just returned 304.
 // A date earlier than Last-Modified would select a full response on its own.
-func (r *Report) checkPrecedence(ctx context.Context, o Options, i int, j contracts.Job, get observation) {
+func (f *fileChecks) checkPrecedence(ctx context.Context) {
 	const id = "R9110-13.1.3-01.01"
-	modified, err := http.ParseTime(get.fields.Get(lastModified))
-	if err != nil || len(get.fields.Values(lastModified)) != 1 || modified.Add(-time.Second).Year() < 0 {
+	_, earlier, ok := modificationDates(f.control.fields)
+	if !ok {
 		return
 	}
-	earlier := modified.Add(-time.Second).UTC().Format(http.TimeFormat)
-	a := audit{r, i, "if-none-match-precedence", "If-None-Match * returned 304. Added If-Modified-Since " + earlier}
-	x := a.fileGET(ctx, o, j, wireField{"if-none-match", "*"}, wireField{ifModifiedSince, earlier})
+	a := f.audit("if-none-match-precedence", "If-None-Match * returned 304. Added If-Modified-Since "+earlier)
+	x := f.get(ctx, a, wireField{"if-none-match", "*"}, wireField{ifModifiedSince, earlier})
 	switch {
 	case x.err != nil:
 		a.block(id, x.err.Error())
-	case validatorsChanged(get, x) || (x.code != 304 && !x.echoesIdentity(j)):
-		r.gap(i, id, "unobservable", "No comparable conditional response")
+	case validatorsChanged(f.control, x) || (x.code != 304 && !x.echoesIdentity(f.job)):
+		f.report.gap(f.scope, id, "unobservable", "No comparable conditional response")
 	default:
 		a.check(id, "Preserve 304 when If-Modified-Since is added", strconv.Itoa(x.code), x.code == 304)
 	}
 }
 
 // RFC 9110 section 13.1.3. Change only the field that must be ignored.
-func (r *Report) checkIgnoredFields(ctx context.Context, o Options, i int, j contracts.Job, get observation) {
-	a := audit{r, i, "invalid-if-modified-since", "GET with If-Modified-Since outside HTTP-date grammar"}
-	x := a.fileGET(ctx, o, j, wireField{ifModifiedSince, "not-a-date"})
-	a.ignoredGET("R9110-13.1.3-01.03", j, get, x, 304, 400, 412)
+func (f *fileChecks) checkIgnoredFields(ctx context.Context) {
+	a := f.audit("invalid-if-modified-since", "GET with If-Modified-Since outside HTTP-date grammar")
+	x := f.get(ctx, a, wireField{ifModifiedSince, "not-a-date"})
+	a.ignoredGET("R9110-13.1.3-01.03", f.job, f.control, x, 304, 400, 412)
 
 	// RFC 9110 section 13.1.5. Deliberately omit Range to check the
 	// server's obligation, even though a normal client must send both.
-	b := audit{r, i, "if-range-alone", "GET with If-Range but no Range"}
-	y := b.fileGET(ctx, o, j, wireField{"if-range", differentTag(get.fields.Get("ETag"))})
-	b.ignoredGET("R9110-13.1.5-01.01", j, get, y, 206, 304, 400, 412, 416)
+	b := f.audit("if-range-alone", "GET with If-Range but no Range")
+	y := f.get(ctx, b, wireField{"if-range", differentTag(f.control.fields.Get("ETag"))})
+	b.ignoredGET("R9110-13.1.5-01.01", f.job, f.control, y, 206, 304, 400, 412, 416)
 }
 
 func (a audit) ignoredGET(id string, j contracts.Job, get, x observation, contrary ...int) {

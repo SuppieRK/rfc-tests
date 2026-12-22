@@ -99,9 +99,9 @@ func (r *Report) checkRequests(ctx context.Context, o Options, i int, j contract
 // RFC 9110 sections 13.1.2 and 15.4.5, RFC 9112 section 6.3.
 // An existing representation suffices. The wildcard needs
 // no client-side interpretation of opaque entity tags.
-func (r *Report) checkConditional(ctx context.Context, o Options, i int, j contracts.Job, get observation) {
-	a := audit{r, i, "not-modified", "Wildcard after matching identity GET"}
-	x := a.fileGET(ctx, o, j, wireField{"if-none-match", "*"})
+func (f *fileChecks) checkConditional(ctx context.Context) {
+	a := f.audit("not-modified", "Wildcard after matching identity GET")
+	x := f.get(ctx, a, wireField{"if-none-match", "*"})
 	if x.err != nil {
 		a.block(ifNoneMatchRule, x.err.Error())
 		return
@@ -111,22 +111,16 @@ func (r *Report) checkConditional(ctx context.Context, o Options, i int, j contr
 		return
 	}
 	a.check(ifNoneMatchRule, "304 for an existing representation", strconv.Itoa(x.code), x.code == 304)
-	if x.code != 304 {
+	if x.code != 304 || !comparableRepresentation(f.control, x) {
 		return
 	}
-	if !a.notModified(j, get, x) {
-		return
-	}
-	r.checkPrecedence(ctx, o, i, j, get)
+	f.checkPrecedence(ctx)
 	// RFC 9110 section 14.2. First establish the 304 without Range.
-	b := audit{r, i, "conditional-range", "Repeat the established conditional GET with a byte range"}
-	y := b.fileGET(ctx, o, j, firstByte, wireField{"if-none-match", "*"})
-	if y.err != nil || !comparableRepresentation(get, y) || !slices.Contains([]int{200, 206, 304, 416}, y.code) {
+	b := f.audit("conditional-range", "Repeat the established conditional GET with a byte range")
+	y := f.get(ctx, b, firstByte, wireField{"if-none-match", "*"})
+	if y.err != nil || !comparableRepresentation(f.control, y) || !slices.Contains([]int{200, 206, 304, 416}, y.code) {
 		b.block("R9110-14.2-04.01", "Could not compare conditional responses")
 		return
-	}
-	if y.code == 304 {
-		b.notModified(j, get, y)
 	}
 	b.check("R9110-14.2-04.01", "Preserve 304 despite Range", strconv.Itoa(y.code), y.code == 304)
 }
@@ -183,8 +177,10 @@ func (r *Report) pipeline(ctx context.Context, o Options, i int, j contracts.Job
 	// RFC 9112 sections 9 and 9.1. Both final messages were read from
 	// one ordered transport, without a retry or a second dial.
 	a.check("R9112-9.1-01.01", "One transport for both responses", "Two final responses on the same connection", true)
-	if x.end == orderlyEOF {
-		a.check("R9112-9-01.01", "Carry both responses through orderly termination", "Two final statuses and transport EOF", true)
+	if x.transportEOF() {
+		// RFC 9112 section 9.8. The first body and the final HEAD
+		// header section both ended independently of TLS shutdown.
+		a.check("R9112-9-01.01", "Carry both responses to completion", "Two final statuses and "+string(x.end), true)
 	} else {
 		a.block("R9112-9-01.01", "No clean boundary after second response")
 	}
@@ -273,7 +269,7 @@ func (r *Report) checkAbsoluteForm(ctx context.Context, o Options, i int, j cont
 // A complete reply or a silent peer close is evidence, even when it
 // cannot establish why the origin chose that response.
 func (a audit) inconclusiveGET(id string, x observation, reason string) {
-	if x.delimited("GET") || (len(x.raw) == 0 && (x.end == orderlyEOF || x.end == tcpReset)) {
+	if x.delimited("GET") || (len(x.raw) == 0 && (x.transportEOF() || x.end == tcpReset)) {
 		a.r.gap(a.i, id, "unobservable", a.scenario+" - "+reason)
 		return
 	}
@@ -352,8 +348,8 @@ func (r *Report) checkMalformedFields(ctx context.Context, o Options, i int, j c
 
 // RFC 9110 sections 13.1.1 and 13.1.2. The same weak tag cannot satisfy
 // If-Match, but it does match for If-None-Match on this stable resource.
-func (r *Report) checkTags(ctx context.Context, o Options, i int, j contracts.Job, get observation) {
-	tags := get.fields.Values("ETag")
+func (f *fileChecks) checkTags(ctx context.Context) {
+	tags := f.control.fields.Values("ETag")
 	if len(tags) != 1 || !entityTag.MatchString(tags[0]) || len(tags[0]) > 4096 {
 		return
 	}
@@ -365,18 +361,15 @@ func (r *Report) checkTags(ctx context.Context, o Options, i int, j contracts.Jo
 		{"weak-if-match", "R9110-13.1.1-01.03", "If-Match", 412},
 		{"weak-if-none-match", "R9110-13.1.2-01.03", "If-None-Match", 304},
 	} {
-		if tc.field == "If-Match" && !r.ifMatchControl(ctx, o, i, j, get) {
-			r.gap(i, tc.id, "unobservable", "The nonmatching If-Match control did not establish tag comparison")
+		if tc.field == "If-Match" && !f.ifMatchControl(ctx) {
+			f.report.gap(f.scope, tc.id, "unobservable", "The nonmatching If-Match control did not establish tag comparison")
 			continue
 		}
-		a := audit{r, i, tc.name, tc.field + " with weak form of the current entity tag"}
-		x := a.fileGET(ctx, o, j, wireField{strings.ToLower(tc.field), weak})
-		if x.err != nil || !slices.Contains([]int{200, 304, 412}, x.code) || (x.code == 200 && !x.echoesIdentity(j)) || (x.fields.Get("ETag") != "" && x.fields.Get("ETag") != tags[0]) {
+		a := f.audit(tc.name, tc.field+" with weak form of the current entity tag")
+		x := f.get(ctx, a, wireField{strings.ToLower(tc.field), weak})
+		if x.err != nil || !slices.Contains([]int{200, 304, 412}, x.code) || (x.code == 200 && !x.echoesIdentity(f.job)) || (x.fields.Get("ETag") != "" && x.fields.Get("ETag") != tags[0]) {
 			a.block(tc.id, "No comparable conditional response")
 			continue
-		}
-		if x.code == 304 {
-			a.notModified(j, get, x)
 		}
 		a.check(tc.id, strconv.Itoa(tc.status), strconv.Itoa(x.code), x.code == tc.status)
 	}
@@ -415,7 +408,7 @@ func (control audit) tlsResponse(get observation) {
 	case orderlyEOF:
 		control.check(tlsClosureRule, "Initiate TLS closure", "Received TLS close_notify", true)
 	case bareTLS:
-		control.block(tlsClosureRule, "TCP EOF without a TLS alert cannot prove whether an alert was attempted")
+		control.r.gap(control.i, tlsClosureRule, "unobservable", "TCP EOF without a TLS alert cannot prove whether an alert was attempted")
 	default:
 		control.block(tlsClosureRule, "TLS shutdown was not observed")
 	}
@@ -451,7 +444,7 @@ func (r *Report) checkOptions(ctx context.Context, o Options, i int, j contracts
 
 func (r *Report) nonPersistentResponse(i int, j contracts.Job, reply observation) {
 	b := audit{r, i, "nonpersistent", "GET without a close option on a nonpersistent fixture"}
-	if reply.end != orderlyEOF || !reply.echoesIdentity(j) {
+	if !reply.transportEOF() || !reply.delimited("GET") || !reply.echoesIdentity(j) {
 		b.block("R9112-9.3-03.01", "Could not confirm nonpersistent control exchange")
 		return
 	}

@@ -130,11 +130,7 @@ func (r *Report) multiplexedHead(ctx context.Context, o Options, i int, j contra
 		return
 	}
 	a.metadata(message{code: head.status, fields: head.fields}, j.Fixture.HasClock)
-	if head.readErr != nil && len(head.data) == 0 {
-		a.block(noBody, head.readErr.Error())
-	} else {
-		a.check(noBody, "No content on the HEAD stream", fmt.Sprintf("Content observed: %t", len(head.data) > 0), len(head.data) == 0)
-	}
+	a.headContent(head.data, head.readErr == nil)
 	if head.status == 200 {
 		a.headRange(ctx, o, j, head.fields)
 	}

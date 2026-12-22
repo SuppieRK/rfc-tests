@@ -1414,8 +1414,8 @@ func TestRepeatedWebSocketGreetings(t *testing.T) {
 	expectRule(t, r, "R6455-8.1-01.01", "6.3.1", "pass")
 }
 
-// RFC 6455 sections 5.5.3 and 8.1. The welcome message alone proves
-// nothing. A matching Pong establishes that the peer is still responding.
+// RFC 6455 sections 5.5.3 and 8.1. A peer can process control
+// frames before it finishes decoding a text message.
 func TestWebSocketGreetingThenPong(t *testing.T) {
 	r := websocketReply(t, func(c net.Conn) {
 		if wsutil.WriteServerText(c, []byte("welcome")) != nil {
@@ -1425,10 +1425,73 @@ func TestWebSocketGreetingThenPong(t *testing.T) {
 			return
 		}
 		if frame, ok := readFixtureFrame(c); ok && frame.Header.OpCode == ws.OpPing {
-			_ = ws.WriteFrame(c, ws.NewPongFrame(frame.Payload))
+			var reply bytes.Buffer
+			_ = ws.WriteFrame(&reply, ws.NewPongFrame(frame.Payload))
+			_ = ws.WriteFrame(&reply, ws.NewCloseFrame(ws.NewCloseFrameBody(1007, "")))
+			_, _ = c.Write(reply.Bytes())
+			_, _ = readFixtureFrame(c)
 		}
 	})
 	for _, scenario := range []string{"6.3.1", "6.3.2"} {
-		expectRule(t, r, "R6455-8.1-01.01", scenario, "fail")
+		expectRule(t, r, "R6455-8.1-01.01", scenario, "pass")
+		expectRule(t, r, "R6455-5.5.1-01.02", scenario, "pass")
 	}
+}
+
+func TestWebSocketPongWithoutTextVerdict(t *testing.T) {
+	r := websocketReply(t, func(c net.Conn) {
+		if data, _ := readFixtureMessage(c); string(data) != invalidText {
+			return
+		}
+		if frame, ok := readFixtureFrame(c); ok && frame.Header.OpCode == ws.OpPing {
+			_ = ws.WriteFrame(c, ws.NewPongFrame(frame.Payload))
+			waitForClientClose(t, c)
+		}
+	})
+	expectCoverageGap(t, r, "R6455-8.1-01.01", "unobservable")
+	for _, f := range r.Findings {
+		if f.Rule == "R6455-8.1-01.01" {
+			t.Errorf("unexpected verdict after Pong alone: %s", f.Outcome)
+		}
+	}
+}
+
+// RFC 6455 section 5.5.1. Application data can already be in flight
+// when the client initiates the closing handshake.
+func TestCloseAfterQueuedMessage(t *testing.T) {
+	r := websocketReply(t, func(c net.Conn) {
+		data, _ := readFixtureMessage(c)
+		if string(data) != validText {
+			return
+		}
+		var reply bytes.Buffer
+		_ = wsutil.WriteServerText(&reply, data)
+		_ = wsutil.WriteServerText(&reply, []byte("saved"))
+		_, _ = c.Write(reply.Bytes())
+		if frame, ok := readFixtureFrame(c); ok && frame.Header.OpCode == ws.OpClose {
+			_ = ws.WriteFrame(c, ws.NewCloseFrame(frame.Payload))
+		}
+	})
+	for _, scenario := range []string{"unfragmented", "6.2.3"} {
+		expectRule(t, r, "R6455-5.5.1-03.01", scenario, "pass")
+	}
+}
+
+func TestChangedEchoDiagnostic(t *testing.T) {
+	r := websocketReply(t, func(c net.Conn) {
+		data, _ := readFixtureMessage(c)
+		if string(data) != validText {
+			return
+		}
+		_ = wsutil.WriteServerText(c, []byte("welcome"))
+		_ = wsutil.WriteServerText(c, []byte("you said\n"+strings.Repeat("x", 400)))
+		waitForClientClose(t, c)
+	})
+	for _, g := range r.Gaps {
+		if g.Rule == "R6455-5.4-01.02" && g.State == "blocked" && strings.Contains(g.Reason, "echo content changed") &&
+			strings.Contains(g.Reason, "you said\\n") && !strings.Contains(g.Reason, "welcome") && len(g.Reason) < 300 {
+			return
+		}
+	}
+	t.Fatal("expected a bounded preview of the last unmatched text")
 }

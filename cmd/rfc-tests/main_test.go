@@ -424,14 +424,26 @@ func checkPackagedSources(t *testing.T, r verify.Report) {
 func checkAutobahnCases(t *testing.T, r verify.Report) {
 	t.Helper()
 	seen := map[string]bool{}
+	greetings := map[string]bool{}
 	for _, f := range r.Findings {
 		s := r.Scopes[f.Scope]
 		if s.Category != "websocket" || f.Scenario != f.Case {
 			continue
 		}
+		if f.Case == "6.2.3" && f.Rule == "R6455-5.1-02.01" && strings.Contains(f.Evidence[0], "frame 2 opcode 1") {
+			greetings[s.Protocol] = true
+		}
 		if hasAutobahnResult(t, s.Protocol, f.Case, f.Evidence) {
 			seen[s.Protocol+"/"+f.Case] = true
 		}
+	}
+	checkPackagedCarriers(t, greetings, seen)
+}
+
+func checkPackagedCarriers(t *testing.T, greetings, seen map[string]bool) {
+	t.Helper()
+	if !greetings["HTTP/2"] || !greetings["HTTP/3"] {
+		t.Errorf("expected two greetings on both extended CONNECT carriers, got %v", greetings)
 	}
 	for _, proto := range []string{"HTTP/1.1", "HTTP/2", "HTTP/3"} {
 		for _, id := range []string{"6.2.3", "6.3.1", "6.3.2"} {

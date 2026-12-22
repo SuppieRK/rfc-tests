@@ -61,17 +61,10 @@ func (a audit) invalidFrame(c socket, tc invalidFrame) error {
 	}
 	// The peer may already have closed. Its reply decides the outcome.
 	ping, _ := c.sendPing()
-	for range 8 {
-		op, _, err := c.receive(a, ping)
-		switch {
-		case err == nil && op == ws.OpPong:
-			a.check(tc.id, tc.want, "Matching Pong after the invalid frame", false)
-			return nil
-		case err == nil && op != ws.OpClose:
-			// A greeting or an echo leaves the Ping reply pending.
-			continue
-		}
-		return a.failedConnection(c, tc.id, tc.want, op, err)
+	op, _, err := c.awaitReply(a, ping, "", 8)
+	if err == nil && op == ws.OpPong {
+		a.check(tc.id, tc.want, "Matching Pong after the invalid frame", false)
+		return nil
 	}
-	return errors.New("no reply to Ping within eight messages")
+	return a.failedConnection(c, tc.id, tc.want, op, err)
 }

@@ -33,14 +33,14 @@ func (a audit) singlePart(x observation) bool {
 
 // RFC 9110 section 15.3.7.2. Request two separated bytes. The origin may
 // ignore the request or coalesce both ranges into a single part.
-func (r *Report) checkMultipart(ctx context.Context, o Options, i int, j contracts.Job, get observation) {
-	size := len(j.Fixture.IdentityHex) / 2
+func (f *fileChecks) checkMultipart(ctx context.Context) {
+	size := len(f.job.Fixture.IdentityHex) / 2
 	if size < 3 {
 		return
 	}
 	value := fmt.Sprintf("bytes=0-0,%d-%d", size-1, size-1)
-	a := audit{r, i, "multi-range", "GET with Range " + value}
-	x := a.fileGET(ctx, o, j, wireField{"range", value})
+	a := f.audit("multi-range", "GET with Range "+value)
+	x := f.get(ctx, a, wireField{"range", value})
 	if x.err != nil {
 		a.block(multipartBodyRule, x.err.Error())
 		return
@@ -49,7 +49,7 @@ func (r *Report) checkMultipart(ctx context.Context, o Options, i int, j contrac
 		return
 	}
 	coding := x.fields.Get("Content-Encoding")
-	if validatorsChanged(get, x) || (coding != "" && !strings.EqualFold(coding, "identity")) {
+	if validatorsChanged(f.control, x) || (coding != "" && !strings.EqualFold(coding, "identity")) {
 		a.block(multipartBodyRule, "No comparable multipart representation")
 		return
 	}
@@ -67,7 +67,7 @@ func (r *Report) checkMultipart(ctx context.Context, o Options, i int, j contrac
 	if !valid {
 		return
 	}
-	a.multipartBody(x, j, boundary)
+	a.multipartBody(x, f.job, boundary)
 }
 
 func (a audit) multipartBody(x observation, j contracts.Job, boundary string) {

@@ -4,13 +4,11 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -233,15 +231,6 @@ func TestInconclusiveEOF(t *testing.T) {
 }
 func TestTLS(t *testing.T) {
 	s := httptest.NewTLSServer(closeCoded(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/bare" {
-			c, _, err := w.(http.Hijacker).Hijack()
-			if err != nil {
-				return
-			}
-			defer closeFixture(t, c.(*tls.Conn).NetConn())
-			writeFixture(t, c, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n"+identity)
-			return
-		}
 		if r.Header.Get("If-None-Match") == "*" {
 			w.WriteHeader(304)
 			return
@@ -249,36 +238,81 @@ func TestTLS(t *testing.T) {
 		writeFixture(t, w, identity)
 	}))
 	defer s.Close()
-	d := t.TempDir()
-	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.Certificate().Raw})
-	if err := os.WriteFile(filepath.Join(d, "local.pem"), ca, 0600); err != nil {
-		t.Fatal(err)
-	}
 	target := fixture(t, s, "/")
 	e := &target.Endpoints[0]
-	e.Transport = "tls/tcp"
-	e.ServerName = "example.com"
-	e.Trust = "local"
-	e.ALPN = "http/1.1"
-	r := evaluate(t, target, Options{CADir: d})
+	options := trustServer(t, s, e, "http/1.1")
+	r := evaluate(t, target, options)
 	expectRule(t, r, "R9112-9.8-02.01", "get", "pass")
 	expectRule(t, r, "R9112-9.7-01.01", "get", "pass")
 	if r.ExitCode() != 0 {
 		t.Fatal(r)
 	}
-	target.Suites["http1"][0].Path = "/bare"
-	bare := evaluate(t, target, Options{CADir: d})
-	for _, f := range bare.Findings {
-		if f.Rule == "R9112-9.8-02.01" {
-			t.Fatal("bare TCP EOF cannot prove an alert")
+	e.ServerName = "wrong.invalid"
+	if r := evaluate(t, target, options); r.ExitCode() != 2 || len(r.Findings) != 0 {
+		t.Fatal(r)
+	}
+}
+
+// RFC 9112 section 9.8. A missing alert is independent of HTTP framing.
+func TestTLSWithoutAlert(t *testing.T) {
+	s := httptest.NewTLSServer(closeCoded(withoutTLSAlert(t)))
+	defer s.Close()
+	for _, path := range []string{"/length", "/chunked", "/uncertain"} {
+		t.Run(path, func(t *testing.T) {
+			target := fixture(t, s, path)
+			opt := trustServer(t, s, &target.Endpoints[0], "http/1.1")
+			r := evaluate(t, target, opt)
+			expectCoverageGap(t, r, "R9112-9.8-02.01", "unobservable")
+			expectRule(t, r, "R9112-9.6-02.01", "get", "pass")
+			expectRule(t, r, "R9110-9.3.2-01.01", "head", "pass")
+			expectRule(t, r, "R9110-15.4.5-01.02", "not-modified", "pass")
+			if path == "/uncertain" {
+				expectCoverageGap(t, r, "R9112-9.6-02.01", "unobservable")
+			}
+			if !r.Complete {
+				t.Error("independently framed file should complete")
+			}
+			for _, f := range r.Findings {
+				if f.Rule == "R9112-9.8-02.01" {
+					t.Fatal("bare TCP EOF cannot prove an alert")
+				}
+			}
+		})
+	}
+}
+
+func withoutTLSAlert(t *testing.T) http.HandlerFunc {
+	t.Helper()
+	return func(w http.ResponseWriter, q *http.Request) {
+		c, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		tcp := c.(*tls.Conn).NetConn().(*net.TCPConn)
+		defer closeFixture(t, tcp)
+		writeFixture(t, c, tlsReply(q))
+		// Send TCP FIN without close_notify. Drain outstanding writes
+		// to prevent a TCP reset from masking the missing alert.
+		if tcp.CloseWrite() == nil {
+			waitForClientClose(t, tcp)
 		}
 	}
-	if bare.Complete {
-		t.Fatal("missing TLS closure evidence")
-	}
-	e.ServerName = "wrong.invalid"
-	if r := evaluate(t, target, Options{CADir: d}); r.ExitCode() != 2 || len(r.Findings) != 0 {
-		t.Fatal(r)
+}
+
+func tlsReply(q *http.Request) string {
+	const ok = "HTTP/1.1 200 OK\r\nConnection: close\r\n"
+	switch {
+	case q.Method == "HEAD":
+		return ok + "Content-Length: 10\r\n\r\n"
+	case q.Header.Get("If-None-Match") == "*":
+		return "HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n"
+	case q.URL.Path == "/uncertain" && q.Method == "OPTIONS":
+		return ok + "\r\npartial"
+	case q.URL.Path == "/chunked":
+		return ok + "Transfer-Encoding: chunked\r\n\r\na\r\n" + identity + "\r\n0\r\n\r\n"
+	default:
+		return ok + "Content-Length: 10\r\n\r\n" + identity
 	}
 }
 
