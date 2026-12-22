@@ -651,12 +651,14 @@ func TestUnimplementedFramingCoverage(t *testing.T) {
 		}
 		w.Write(data)
 	})
-	want := map[string]bool{
-		"R9112-6.1-09.01": true, "R9112-6.1-09.02": true, "R9112-6.1-10.02": true,
-		"R9112-6.3-03.01": true, "R9112-6.3-05.01": true, "R9112-6.3-05.02": true,
+	// Only the two partial rules also have findings outside echo.
+	want := map[string]string{
+		"R9112-6.3-07.01": "echo", "R9112-7.1-01.01": "echo",
+		"R9112-6.1-09.01": "all", "R9112-6.1-09.02": "all", "R9112-6.1-10.02": "all",
+		"R9112-6.3-03.01": "all", "R9112-6.3-05.01": "all", "R9112-6.3-05.02": "all",
 	}
 	for _, f := range r.Findings {
-		if want[f.Rule] {
+		if mode, ok := want[f.Rule]; ok && (mode == "all" || mode == r.Scopes[f.Scope].Mode) {
 			t.Fatalf("unimplemented rule produced a verdict: %v", f)
 		}
 	}
@@ -664,7 +666,7 @@ func TestUnimplementedFramingCoverage(t *testing.T) {
 		if g.State != "unimplemented" {
 			continue
 		}
-		if r.Scopes[g.Scope].Mode != "echo" || !want[g.Rule] {
+		if r.Scopes[g.Scope].Mode != "echo" || want[g.Rule] == "" {
 			t.Fatalf("unexpected coverage gap: %v", g)
 		}
 		delete(want, g.Rule)

@@ -2,14 +2,19 @@
 package verify
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strconv"
+	"time"
 
+	"github.com/SuppieRK/rfc-tests"
 	"github.com/SuppieRK/rfc-tests/contracts"
 )
 
 type Report struct {
+	FailOn            string         `json:"failOn"`
+	Code              int            `json:"exitCode"`
 	Revision          string         `json:"revision"`
 	Synthetic         bool           `json:"synthetic"`
 	Container         string         `json:"container"`
@@ -35,6 +40,7 @@ type Scope struct {
 	Evidence []string `json:"evidence"`
 }
 type Finding struct {
+	rfctests.RuleDetails
 	Scope    int      `json:"scope"`
 	Standard string   `json:"standard"`
 	Rule     string   `json:"rule"`
@@ -55,23 +61,34 @@ type Gap struct {
 	Reason string `json:"reason"`
 }
 
+// Exit policy never changes a verdict or the completeness of the evidence.
 func (r Report) ExitCode() int {
+	if r.FailOn == "none" || r.FailOn == "" {
+		return 0
+	}
+	if r.FailOn == "warning" {
+		for _, f := range r.Findings {
+			if f.Outcome == "warning" {
+				return 1
+			}
+		}
+	}
 	if r.Violations["RFC"]+r.Violations["WHATWG-HTML"] > 0 {
 		return 1
 	}
-	if !r.Complete && r.Selection != "empty" {
+	if r.FailOn == "incomplete" && !r.Complete && r.Selection != "empty" {
 		return 2
 	}
 	return 0
 }
 
-const inventoryRevision = "origin-wire-8"
+const inventoryRevision = "origin-wire-9"
 const statusLine = "R9112-4-01.01"
 const noBody = "R9110-9.3.2-01.01"
 const headLength = "R9110-8.6-03.02"
 
 func Run(ctx context.Context, t contracts.Target, jobs []contracts.Job, opt Options) Report {
-	r := Report{Revision: "report-1", Container: t.Container, TargetRevision: t.TargetRevision,
+	r := Report{Revision: "report-2", FailOn: cmp.Or(opt.FailOn, "none"), Container: t.Container, TargetRevision: t.TargetRevision,
 		InventoryRevision: inventoryRevision, Selection: "empty", Scopes: []Scope{}, Findings: []Finding{}, Gaps: []Gap{},
 		Violations: map[string]int{"RFC": 0, "WHATWG-HTML": 0}}
 	if len(jobs) == 0 {
@@ -80,9 +97,19 @@ func Run(ctx context.Context, t contracts.Target, jobs []contracts.Job, opt Opti
 	r.Selection = "selected"
 	r.Complete = true
 	// Finish readiness for every selected scope before any RFC assertion.
+	until := time.Now().Add(opt.Wait)
 	samples := make([]exchange, len(jobs))
 	for i, j := range jobs {
 		s := opt.readiness(ctx, j, &samples[i])
+		for s.Gate == "blocked" && time.Until(until) > 250*time.Millisecond && ctx.Err() == nil {
+			select {
+			case <-ctx.Done():
+				continue
+			case <-time.After(250 * time.Millisecond):
+				samples[i] = exchange{}
+				s = opt.readiness(ctx, j, &samples[i])
+			}
+		}
 		if s.Gate == "blocked" {
 			r.Complete = false
 		}
@@ -91,6 +118,8 @@ func Run(ctx context.Context, t contracts.Target, jobs []contracts.Job, opt Opti
 	for i, j := range jobs {
 		// RFC 9112 sections 6.1 and 6.3. These are inventory gaps, never verdicts.
 		if j.Category == "http1" && j.Fixture.Mode == "echo" {
+			r.gap(i, "R9112-6.3-07.01", "unimplemented", "Differing request Content-Length values are not checked")
+			r.gap(i, "R9112-7.1-01.01", "unimplemented", "Invalid request chunk sizes are not checked")
 			for _, id := range []string{
 				"R9112-6.1-09.01", "R9112-6.1-09.02", "R9112-6.1-10.02",
 				"R9112-6.3-03.01", "R9112-6.3-05.01", "R9112-6.3-05.02",
@@ -130,7 +159,12 @@ func Run(ctx context.Context, t contracts.Target, jobs []contracts.Job, opt Opti
 			r.checkRequests(ctx, opt, i, j)
 		}
 	}
+	for i := range r.Findings {
+		f := &r.Findings[i]
+		f.RuleDetails = rfctests.LookupRule(f.Rule)
+	}
 	r.summarize(jobs)
+	r.Code = r.ExitCode()
 	return r
 }
 func (r *Report) gap(i int, rule, state, reason string) {

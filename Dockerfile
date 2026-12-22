@@ -10,6 +10,7 @@ WORKDIR /src
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 COPY go.mod go.sum ./
 RUN go mod download
+COPY rules.go RULES.md ./
 COPY contracts/ contracts/
 COPY cmd/ cmd/
 COPY internal/ internal/
@@ -27,6 +28,7 @@ ENTRYPOINT ["/origin"]
 
 # HTTP and EventSource runs do not need the upstream WebSocket runtime.
 FROM scratch AS http-only
+COPY testdata/*-only.json /targets/
 COPY LICENSE /licenses/rfc-tests/LICENSE
 COPY third_party/autobahn/LICENSE /licenses/autobahn/LICENSE
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
@@ -37,6 +39,8 @@ CMD ["--help"]
 
 # Pinned Autobahn Testsuite 25.10.1 for the three WebSocket cases.
 FROM crossbario/autobahn-testsuite@sha256:519915fb568b04c9383f70a1c405ae3ff44ab9e35835b085239c258b6fac3074 AS validator
+LABEL org.opencontainers.image.source="https://github.com/SuppieRK/rfc-tests"
+COPY --from=http-only /targets/ /targets/
 COPY --from=http-only /licenses/ /licenses/
 COPY --from=http-only /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=http-only /rfc-tests /rfc-tests

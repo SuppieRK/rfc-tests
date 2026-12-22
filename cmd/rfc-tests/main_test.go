@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/SuppieRK/rfc-tests/internal/verify"
@@ -18,6 +19,7 @@ import (
 
 func TestVerifyCommand(t *testing.T) {
 	t.Setenv("RFC_TESTS_FORMAT", "")
+	t.Setenv("RFC_TESTS_FAIL_ON", "")
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("If-None-Match") == "*" {
 			w.WriteHeader(304)
@@ -57,10 +59,16 @@ func TestVerifyCommand(t *testing.T) {
 		flags      []string
 		code       int
 	}{
-		{"violation", input, []string{"--report", result}, 1},
+		{"violation", input, []string{"--report", result, "--fail-on", "violation"}, 1},
+		{"default violation", input, nil, 0},
+		{"warning includes violations", input, []string{"--fail-on", "warning"}, 1},
+		{"incomplete includes violations", input, []string{"--fail-on", "incomplete"}, 1},
+		{"invalid policy", input, []string{"--fail-on", "all"}, 3},
+		{"default blocked", blocked, []string{"--only", "websocket"}, 0},
+		{"violation allows blocked", blocked, []string{"--only", "websocket", "--fail-on", "violation"}, 0},
 		{"omitted", input, []string{"--only", "sse"}, 0},
 		{"empty filter", input, []string{"--only="}, 0},
-		{"blocked", blocked, []string{"--only", "websocket"}, 2},
+		{"blocked", blocked, []string{"--only", "websocket", "--fail-on", "incomplete"}, 2},
 		{"invalid filter", input, []string{"--only", "http6"}, 3},
 		{"external evidence rejected", input, []string{"--only=", "--observations", input}, 3},
 		{"report alias", input, []string{"--report", input}, 3},
@@ -95,7 +103,20 @@ func TestVerifyCommand(t *testing.T) {
 			if r.Synthetic || r.ExitCode() != tc.code {
 				t.Fatal(r)
 			}
-			if tc.code == 0 && (r.Selection != "empty" || len(r.Scopes) != 0) {
+			var resultFields struct {
+				FailOn   string
+				ExitCode *int
+			}
+			if err = json.Unmarshal(raw, &resultFields); err != nil || resultFields.ExitCode == nil || *resultFields.ExitCode != tc.code || resultFields.FailOn == "" {
+				t.Error("wrong policy in JSON")
+			}
+			if tc.name == "default violation" && r.Violations["RFC"] != 1 {
+				t.Error("default hid violation")
+			}
+			if tc.name == "default blocked" && r.Complete {
+				t.Error("default hid blocked work")
+			}
+			if (tc.name == "empty filter" || tc.name == "omitted") && (r.Selection != "empty" || len(r.Scopes) != 0) {
 				t.Fatal(r)
 			}
 			if tc.code == 1 && (r.Violations["RFC"] != 1 || len(r.Findings) < 3) {
@@ -128,12 +149,27 @@ func TestOutputFormats(t *testing.T) {
 	}
 	// An explicit CLI choice wins over the Docker environment.
 	t.Setenv("RFC_TESTS_FORMAT", "text")
+	t.Setenv("RFC_TESTS_FAIL_ON", "violation")
 	for _, format := range []string{"json", "csv", "markdown", "text"} {
 		t.Run(format, func(t *testing.T) {
 			var out, diagnostics bytes.Buffer
 			exit := run(context.Background(), []string{"verify", "--target", input, "--format", format}, &out, &diagnostics)
 			if exit != 1 || diagnostics.Len() != 0 {
 				t.Fatalf("exit %d %s", exit, diagnostics.String())
+			}
+			if format == "markdown" || format == "text" {
+				body := out.String()
+				start, v, w := strings.Index(body, "Not checked"), strings.Index(body, "R9110-8.6-03.02"), strings.Index(body, "R9112-2.2-05.01")
+				if !strings.Contains(body, "HEAD response") || start < 0 || v <= start || w <= v || strings.Contains(body, "R9112-3.2-04.01") || !strings.Contains(body, "MUST NOT") || !strings.Contains(body, "Do not send Content-Length unless equal") {
+					t.Error("expected summary, violations and warnings without passes")
+				}
+				out.Reset()
+				if code := run(t.Context(), []string{"verify", "--target", input, "--format", format, "--verbose"}, &out, &diagnostics); code != 1 || !strings.Contains(out.String(), "R9112-3.2-04.01") {
+					t.Error("missing verbose results")
+				}
+				if !strings.Contains(out.String(), "http1/http") || !strings.Contains(out.String(), "observed HTTP/1.1") {
+					t.Error("missing scope mode or observed protocol")
+				}
 			}
 			for _, needle := range []string{"R9110-8.6-03.02", "R9112-3.2-04.01", "R9112-2.2-05.01", "warning", "fail", "ready", "inventoryComplete"} {
 				if !strings.Contains(strings.ReplaceAll(strings.ToLower(out.String()), " ", ""), strings.ToLower(needle)) {
@@ -142,11 +178,17 @@ func TestOutputFormats(t *testing.T) {
 			}
 			switch format {
 			case "csv":
-				rec, err := csv.NewReader(&out).ReadAll()
+				rec, err := csv.NewReader(bytes.NewReader(out.Bytes())).ReadAll()
+				if !strings.Contains(out.String(), "MUST NOT") || !strings.Contains(out.String(), "Do not send Content-Length unless equal") {
+					t.Error("missing CSV rule metadata")
+				}
 				if err != nil || len(rec) < 3 || rec[0][19] != "rule" {
 					t.Fatalf("invalid CSV %v", err)
 				}
 			case "json":
+				if !strings.Contains(out.String(), `"level": "MUST NOT"`) || !strings.Contains(out.String(), `"requirement": "Do not send Content-Length unless equal`) {
+					t.Error("missing level or requirement")
+				}
 				if !json.Valid(out.Bytes()) {
 					t.Fatal("invalid JSON")
 				}
@@ -258,7 +300,7 @@ func TestPackagedValidator(t *testing.T) {
 	if err = json.Unmarshal(raw, &r); err != nil {
 		t.Fatal(err)
 	}
-	if !r.Complete || r.ExitCode() != 0 || len(r.Scopes) != 15 {
+	if r.FailOn != "incomplete" || !r.Complete || r.ExitCode() != 0 || len(r.Scopes) != 15 {
 		t.Fatalf("incomplete packaged run: %+v", r.Gaps)
 	}
 	rules, err := os.ReadFile("../../RULES.md")
@@ -323,5 +365,92 @@ func TestPublishedRules(t *testing.T) {
 	}
 	if !bytes.Contains(data, []byte("R9112-6.3-07.04")) {
 		t.Fatal("missing invalid length closure rule")
+	}
+}
+
+func TestWarningPolicy(t *testing.T) {
+	t.Setenv("RFC_TESTS_FAIL_ON", "warning")
+	t.Setenv("RFC_TESTS_FORMAT", "json")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		w.Header().Set("X-Example-Capacity", "exhausted")
+		w.WriteHeader(429)
+	}))
+	defer server.Close()
+	data := fmt.Sprintf(`{"revision":"origin-1","container":"origin","targetRevision":"sample","endpoints":[{"id":"clear","protocol":"HTTP/1.1","transport":"tcp","destination":"%s","authority":"app.example.test"}],"suites":{"sse":[{"endpoint":"clear","path":"/events","sample":"capacity"}]}}`, server.Listener.Addr())
+	input := filepath.Join(t.TempDir(), "target.json")
+	if err := os.WriteFile(input, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		flag string
+		code int
+	}{{"", 1}, {"warning", 1}, {"violation", 0}, {"incomplete", 0}, {"none", 0}} {
+		args := []string{"verify", "--target", input}
+		if tc.flag != "" {
+			args = append(args, "--fail-on", tc.flag)
+		}
+		var out, diag bytes.Buffer
+		got := run(t.Context(), args, &out, &diag)
+		if got != tc.code || !strings.Contains(out.String(), `"outcome": "warning"`) {
+			t.Errorf("%s got %d: %s", tc.flag, got, diag.String())
+		}
+	}
+}
+
+func TestStarters(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	t.Setenv("RFC_TESTS_FORMAT", "json")
+	t.Setenv("RFC_TESTS_FAIL_ON", "")
+	for _, name := range []string{"http1", "http2", "http3", "websocket", "sse"} {
+		var out, diag bytes.Buffer
+		data, err := os.ReadFile("../../testdata/" + name + "-only.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(t.TempDir(), "target.json")
+		for _, address := range []string{"origin:8080", "origin:8443"} {
+			data = bytes.ReplaceAll(data, []byte(address), []byte(server.Listener.Addr().String()))
+		}
+		if err = os.WriteFile(file, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		args := []string{"verify", "--target", file, "--timeout", "1ms"}
+		if run(t.Context(), args, &out, &diag) != 0 {
+			t.Errorf("%s: %s", name, diag.String())
+			continue
+		}
+		var r verify.Report
+		if err := json.Unmarshal(out.Bytes(), &r); err != nil || len(r.Scopes) != 1 || r.Scopes[0].Category != name {
+			t.Error(name, "expected one scope")
+		}
+	}
+}
+
+func TestWaitForOrigin(t *testing.T) {
+	t.Setenv("RFC_TESTS_FORMAT", "json")
+	t.Setenv("RFC_TESTS_FAIL_ON", "incomplete")
+	var ready atomic.Bool
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		if !ready.Swap(true) {
+			w.WriteHeader(503)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: ready\n\n")
+	}))
+	defer s.Close()
+	data, err := os.ReadFile("../../testdata/sse-only.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := filepath.Join(t.TempDir(), "target.json")
+	data = bytes.ReplaceAll(data, []byte("origin:8080"), []byte(s.Listener.Addr().String()))
+	if err = os.WriteFile(input, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out, diag bytes.Buffer
+	if code := run(t.Context(), []string{"verify", "--target", input, "--wait", "2s"}, &out, &diag); code != 0 || !strings.Contains(out.String(), `"gate": "ready"`) {
+		t.Fatal(code, diag.String())
 	}
 }

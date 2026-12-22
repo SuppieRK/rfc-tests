@@ -306,6 +306,9 @@
           "type": "integer",
           "minimum": 0
         },
+        "level": {"type": "string", "minLength": 1},
+        "condition": {"type": "string"},
+        "requirement": {"type": "string", "minLength": 1},
         "standard": {
           "enum": [
             "RFC",
@@ -366,6 +369,8 @@
         "scope",
         "standard",
         "rule",
+        "level",
+        "requirement",
         "source",
         "scenario",
         "expected",
@@ -510,8 +515,10 @@
   "additionalProperties": false,
   "properties": {
     "revision": {
-      "const": "report-1"
+      "const": "report-2"
     },
+    "failOn": {"enum": ["none", "violation", "warning", "incomplete"]},
+    "exitCode": {"enum": [0, 1, 2]},
     "synthetic": {
       "type": "boolean"
     },
@@ -582,6 +589,8 @@
   },
   "required": [
     "revision",
+    "failOn",
+    "exitCode",
     "synthetic",
     "container",
     "targetRevision",

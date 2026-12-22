@@ -1,0 +1,23 @@
+{
+  "revision": "origin-1",
+  "container": "origin",
+  "targetRevision": "server-1",
+  "endpoints": [
+    {
+      "id": "clear",
+      "protocol": "HTTP/1.1",
+      "transport": "tcp",
+      "destination": "origin:8080",
+      "authority": "app.example.test:8080"
+    }
+  ],
+  "suites": {
+    "websocket": [
+      {
+        "endpoint": "clear",
+        "path": "/websocket",
+        "mode": "upgrade"
+      }
+    ]
+  }
+}

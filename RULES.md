@@ -2,9 +2,9 @@
 
 [Coverage and exit codes](README.md#coverage-and-evidence)
 
-The identifier belongs to this project. The linked section supplies the source. Levels include normative keywords and descriptive labels for grammar or protocol mappings. Each row describes the requirement under its stated condition. The validator exercises selected scenarios. A blank coverage result never implies that every condition passed.
+The identifier belongs to this project. The linked section supplies the source. Levels include normative keywords and descriptive labels for grammar or protocol mappings. Each row describes the requirement under its stated condition. The validator exercises selected scenarios. The [exit policy](USAGE.md#selection-and-outcomes) uses each finding's outcome. Mandatory grammar and protocol violations count as failures even when the source has no literal MUST keyword. A blank coverage result never implies that every condition passed.
 
-The **Gap** rows have no live check. Other rows can produce findings or gaps depending on the selected endpoint and available evidence. The list covers the current report vocabulary, including the named gaps. It does not enumerate every requirement in the underlying standards.
+The **Gap** rows have no live check. **Partial** marks rules with additional unimplemented request scenarios on the echo route. These include differing Content-Length values and invalid request chunk sizes. Other rows can produce findings or gaps depending on the selected endpoint and available evidence. The list covers the current report vocabulary, including the named gaps. It does not enumerate every requirement in the underlying standards.
 
 | Rule | Section | Level | Condition and requirement | Plan |
 |---|---|---|---|---|
@@ -120,7 +120,7 @@ The **Gap** rows have no live check. Other rows can produce findings or gaps dep
 | R9112-6.3-05.01 | [RFC 9112 6.3](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3) | MUST | Request Transfer-Encoding without chunked in final position &mdash; Respond with 400. | **Gap** |
 | R9112-6.3-05.02 | [RFC 9112 6.3](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3) | MUST | Request Transfer-Encoding without chunked in final position &mdash; Close after the 400 response. | **Gap** |
 | R9112-6.3-06.01 | [RFC 9112 6.3](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3) | Rule 4 | Response Transfer-Encoding without final chunked &mdash; Closure delimits the body. | Live |
-| R9112-6.3-07.01 | [RFC 9112 6.3](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3) | MUST | Invalid Content-Length without Transfer-Encoding, except a parseable list of valid identical lengths &mdash; Treat framing as an unrecoverable error. | Live |
+| R9112-6.3-07.01 | [RFC 9112 6.3](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3) | MUST | Invalid Content-Length without Transfer-Encoding, except a parseable list of valid identical lengths &mdash; Treat framing as an unrecoverable error. | Partial |
 | R9112-6.3-07.02 | [RFC 9112 6.3](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3) | Rule | Parseable comma list of valid identical Content-Length values without Transfer-Encoding &mdash; Use a single length if accepted under RFC 9110 §8.6. | Live |
 | R9112-6.3-07.03 | [RFC 9112 6.3](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3) | MUST | Unrecoverable Content-Length error in a request &mdash; Respond with 400. | Live |
 | R9112-6.3-07.04 | [RFC 9112 6.3](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3) | MUST | Unrecoverable Content-Length error in a request &mdash; Close after responding. | Live |
@@ -131,7 +131,7 @@ The **Gap** rows have no live check. Other rows can produce findings or gaps dep
 | R9112-6.3-11.01 | [RFC 9112 6.3](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3) | Rule | Remaining responses &mdash; Closure determines the body length. | Live |
 | R9112-6.3-11.02 | [RFC 9112 6.3](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3) | SHOULD | Sending responses whenever possible &mdash; Use coding or explicit length to delimit the message. | Live |
 | R9112-7-01.01 | [RFC 9112 7](https://www.rfc-editor.org/rfc/rfc9112.html#section-7) | Rule | Transfer-Encoding and TE &mdash; Match transfer coding names case-insensitively. | Live |
-| R9112-7.1-01.01 | [RFC 9112 7.1](https://www.rfc-editor.org/rfc/rfc9112.html#section-7.1) | Grammar | Positive chunks &mdash; Read one or more hexadecimal digits giving the number of data octets, optional extensions and CRLF, then exactly that many octets and CRLF. | Live |
+| R9112-7.1-01.01 | [RFC 9112 7.1](https://www.rfc-editor.org/rfc/rfc9112.html#section-7.1) | Grammar | Positive chunks &mdash; Read one or more hexadecimal digits giving the number of data octets, optional extensions and CRLF, then exactly that many octets and CRLF. | Partial |
 | R9112-7.1-02.01 | [RFC 9112 7.1](https://www.rfc-editor.org/rfc/rfc9112.html#section-7.1) | Grammar | Ending chunked data &mdash; End the chunks with one or more zeroes, optional extensions and CRLF, then the trailer section terminated by an empty line. | Live |
 | R9112-7.1-03.01 | [RFC 9112 7.1](https://www.rfc-editor.org/rfc/rfc9112.html#section-7.1) | MUST | Chunked reception &mdash; Support parsing and decoding chunked bodies as required here and in §6.1. | Live |
 | R9112-7.1-04.01 | [RFC 9112 7.1](https://www.rfc-editor.org/rfc/rfc9112.html#section-7.1) | SHOULD | Parameters on the chunked coding itself &mdash; Treat them as an error. Per-chunk extensions are separately defined. | Live |

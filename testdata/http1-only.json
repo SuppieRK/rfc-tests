@@ -1,7 +1,7 @@
 {
   "revision": "origin-1",
   "container": "origin",
-  "targetRevision": "fixture-1",
+  "targetRevision": "server-1",
   "endpoints": [
     {
       "id": "clear",

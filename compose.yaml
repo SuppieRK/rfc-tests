@@ -20,6 +20,7 @@ services:
       origin:
         condition: service_healthy
     environment:
+      RFC_TESTS_FAIL_ON: ${RFC_TESTS_FAIL_ON:-none}
       RFC_TESTS_FORMAT: ${RFC_TESTS_FORMAT:-json}
     volumes:
       - ./testdata/target.json:/input/target.json:ro

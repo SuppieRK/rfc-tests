@@ -19,6 +19,8 @@ import (
 )
 
 type Options struct {
+	FailOn  string
+	Wait    time.Duration
 	Timeout time.Duration
 	CADir   string
 }

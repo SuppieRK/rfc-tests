@@ -1,0 +1,27 @@
+services:
+  origin:
+    image: ${SERVER_IMAGE:?Set SERVER_IMAGE to your origin image}
+  validator:
+    image: ${VALIDATOR_IMAGE:-ghcr.io/suppierk/rfc-tests:latest}
+    depends_on:
+      - origin
+    environment:
+      RFC_TESTS_FORMAT: ${RFC_TESTS_FORMAT:-text}
+      RFC_TESTS_FAIL_ON: ${RFC_TESTS_FAIL_ON:-none}
+    volumes:
+      - type: bind
+        source: ${TARGET_FILE:-./testdata/http1-only.json}
+        target: /input/target.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${CA_DIR:-./testdata/trust}
+        target: /trust
+        read_only: true
+        bind:
+          create_host_path: false
+    command: ["verify", "--target", "/input/target.json", "--ca-dir", "/trust", "--wait", "15s"]
+networks:
+  default:
+    internal: true

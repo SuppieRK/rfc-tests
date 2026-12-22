@@ -1,0 +1,26 @@
+{
+  "revision": "origin-1",
+  "container": "origin",
+  "targetRevision": "server-1",
+  "endpoints": [
+    {
+      "id": "quic",
+      "protocol": "HTTP/3",
+      "transport": "quic/udp",
+      "destination": "origin:8443",
+      "authority": "app.example.test:8443",
+      "serverName": "app.example.test",
+      "trust": "origin-ca",
+      "alpn": "h3"
+    }
+  ],
+  "suites": {
+    "http3": [
+      {
+        "endpoint": "quic",
+        "path": "/static/file",
+        "identityHex": "30313233343536373839"
+      }
+    ]
+  }
+}

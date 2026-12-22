@@ -39,6 +39,8 @@ func evaluate(t *testing.T, target contracts.Target, o Options) Report {
 	if o.Timeout == 0 {
 		o.Timeout = 2 * time.Second
 	}
+	// Exercise the strict incomplete-work gate in protocol tests.
+	o.FailOn = "incomplete"
 	result := Run(context.Background(), target, jobs, o)
 	b, err := json.Marshal(result)
 	if err != nil {

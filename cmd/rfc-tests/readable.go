@@ -1,0 +1,191 @@
+package main
+
+import (
+	"fmt"
+	"html"
+	"strings"
+	"unicode"
+
+	"github.com/SuppieRK/rfc-tests/internal/verify"
+)
+
+type totals struct {
+	protocol                                string
+	passed, violations, warnings, unchecked int
+}
+
+// Count each scope and rule once, using its strongest observed outcome.
+// Informational results and inapplicable conditions are outside the totals.
+func summarize(r verify.Report) []totals {
+	type key struct {
+		scope int
+		rule  string
+	}
+	outcomes := make(map[key]string)
+	for _, gap := range r.Gaps {
+		if gap.State != "inapplicable" {
+			outcomes[key{gap.Scope, gap.Rule}] = "unchecked"
+		}
+	}
+	for _, f := range r.Findings {
+		k := key{f.Scope, f.Rule}
+		switch f.Outcome {
+		case "fail":
+			outcomes[k] = "fail"
+		case "warning":
+			if outcomes[k] != "fail" {
+				outcomes[k] = "warning"
+			}
+		case "pass":
+			if outcomes[k] != "warning" && outcomes[k] != "fail" {
+				outcomes[k] = "pass"
+			}
+		}
+	}
+	var rows []totals
+	index := map[string]int{}
+	groups := make([]int, len(r.Scopes))
+	for i, s := range r.Scopes {
+		name := s.Protocol
+		switch s.Category {
+		case "websocket":
+			name = "WebSocket / " + name
+		case "sse":
+			name = "SSE / " + name
+		}
+		if _, ok := index[name]; !ok {
+			index[name] = len(rows)
+			rows = append(rows, totals{protocol: name})
+		}
+		groups[i] = index[name]
+	}
+	for k, outcome := range outcomes {
+		t := &rows[groups[k.scope]]
+		switch outcome {
+		case "fail":
+			t.violations++
+		case "warning":
+			t.warnings++
+		case "pass":
+			t.passed++
+		case "unchecked":
+			t.unchecked++
+		}
+	}
+	return rows
+}
+
+func readable(r verify.Report, md, verbose bool) []byte {
+	var b strings.Builder
+	clean := func(v string) string {
+		v = strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return ' '
+			}
+			return r
+		}, v)
+		if md {
+			v = html.EscapeString(v)
+			v = strings.NewReplacer("\\", "&#92;", "|", "&#124;", "[", "&#91;", "]", "&#93;", "`", "&#96;", "*", "&#42;", "_", "&#95;").Replace(v)
+		}
+		return v
+	}
+	heading := func(title string) {
+		b.WriteString("\n")
+		if md {
+			b.WriteString("## ")
+		}
+		b.WriteString(title + "\n\n")
+	}
+	if md {
+		b.WriteString("# ")
+	}
+	fmt.Fprintf(&b, "HTTP conformance · %s · %s\n\n", clean(r.Container), clean(r.TargetRevision))
+	if r.Selection == "empty" {
+		b.WriteString("No work selected.\n")
+		return []byte(b.String())
+	}
+	if md {
+		b.WriteString("| Protocol | Passed | Violations | Warnings | Not checked |\n|---|---:|---:|---:|---:|\n")
+	} else {
+		fmt.Fprintf(&b, "%-23s %7s %11s %9s %12s\n", "Protocol", "Passed", "Violations", "Warnings", "Not checked")
+	}
+	for _, t := range summarize(r) {
+		if md {
+			fmt.Fprintf(&b, "| %s | %d | %d | %d | %d |\n", t.protocol, t.passed, t.violations, t.warnings, t.unchecked)
+		} else {
+			fmt.Fprintf(&b, "%-23s %7d %11d %9d %12d\n", t.protocol, t.passed, t.violations, t.warnings, t.unchecked)
+		}
+	}
+	fmt.Fprintf(&b, "\nPlan complete %t · Inventory complete %t · Fail on %s · Exit %d\n", r.Complete, r.InventoryComplete, r.FailOn, r.Code)
+	rows := rowsOf(r)
+	for _, section := range []struct{ outcome, title string }{
+		{"fail", "Violations"}, {"warning", "Warnings"}, {"blocked", "Blocked work"}, {"unimplemented", "Unimplemented checks"},
+		{"other", "Other gaps"}, {"ready", "Readiness"}, {"info", "Information"}, {"pass", "Passed checks"},
+	} {
+		shown := false
+		for _, a := range rows {
+			s := r.Scopes[a.scope]
+			match := a.outcome == section.outcome
+			if section.outcome == "other" {
+				match = a.kind == "gap" && a.outcome != "blocked" && a.outcome != "unimplemented"
+			}
+			if !match {
+				continue
+			}
+			if !verbose {
+				if section.outcome == "other" || a.outcome == "pass" || a.outcome == "info" || a.outcome == "ready" {
+					continue
+				}
+				if s.Gate == "blocked" && a.kind == "gap" && a.outcome == "blocked" {
+					continue
+				}
+			}
+			if !shown {
+				heading(section.title)
+				shown = true
+			}
+			label := clean(a.id)
+			if label == "" {
+				label = a.kind
+			}
+			if md && a.source != "" {
+				label = "[" + label + "](" + a.source + ")"
+			}
+			if a.level != "" {
+				label += " · " + clean(a.level)
+			}
+			if md {
+				b.WriteString("- ")
+			}
+			fmt.Fprintf(&b, "%s · %s %s %s", label, clean(s.Endpoint), s.Protocol, clean(s.Path))
+			if verbose {
+				observed := "unknown"
+				if s.Observed != nil {
+					observed = clean(*s.Observed)
+				}
+				fmt.Fprintf(&b, " · %s/%s · observed %s", clean(s.Category), clean(s.Mode), observed)
+			}
+			if a.kind == "finding" {
+				fmt.Fprintf(&b, " · %s\n  ", clean(a.scenario))
+				if a.condition != "" {
+					fmt.Fprintf(&b, "%s — ", clean(a.condition))
+				}
+				fmt.Fprintf(&b, "%s Expected %s. Observed %s.\n", clean(a.requirement), clean(a.expected), clean(a.observed))
+				if !md {
+					fmt.Fprintf(&b, "  %s\n", a.source)
+				}
+			} else {
+				fmt.Fprintf(&b, " · %s · %s\n", a.outcome, clean(a.reason))
+			}
+			if verbose && a.evidence != "" {
+				fmt.Fprintf(&b, "  Evidence %s\n", clean(a.evidence))
+			}
+			b.WriteString("\n")
+		}
+	}
+	if !verbose {
+		b.WriteString("Use --verbose for all observations and gaps.\n")
+	}
+	return []byte(b.String())
+}

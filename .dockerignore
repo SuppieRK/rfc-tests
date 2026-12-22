@@ -1,5 +1,7 @@
 **
 !LICENSE
+!rules.go
+!RULES.md
 !go.mod
 !go.sum
 !cmd/
@@ -9,6 +11,7 @@
 !contracts/
 !contracts/**
 !testdata/
+!testdata/*-only.json
 !testdata/origin/
 !testdata/origin/**
 !testdata/static/

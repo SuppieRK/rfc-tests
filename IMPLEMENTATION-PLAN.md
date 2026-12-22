@@ -24,7 +24,7 @@ A selected scope whose client is unavailable stays blocked. A missing rule imple
 
 Use **Go** for the CLI and transport adapters. The [contract tests](contracts/contract_test.go) exercise the production selector. The CLI embeds the schemas and validates them using the pinned JSON Schema dependency in [go.mod](go.mod). Docker pins the builder image by digest. No integration library is required in the target.
 
-Run `go test ./...` from the repository root. Tests use local fixtures. The [Compose workflow](README.md#run-the-two-container-example) exercises the actual packaged CLI.
+Run `go test ./...` from the repository root. Tests use local fixtures. The [Compose workflow](USAGE.md#run-the-two-container-example) exercises the actual packaged CLI.
 
 | Need | First choice | Qualification gate |
 |---|---|---|
@@ -51,7 +51,7 @@ The CLI accepts a target, an optional set of suite names and an output path and 
 3. Build the candidate set from the [Go plan](internal/verify/plan.go). Filter by carrier, actor, feature and condition before planning cases. Resolve aliases and imported rules once. Plan only the named checks for an incremental run. Report the plan revision and gaps. Never label that report full coverage.
 4. Finish all basic sanity checks before assigning verdicts. Share connection evidence only where endpoint and negotiated protocol are identical. A shared connection failure blocks all dependent scopes. A missing echo route or missing Autobahn affects only its WebSocket scope. Finite and prefix SSE scopes require a 200 text/event-stream opening. A capacity sample only needs an HTTP response. Stream bytes are assessed after readiness.
 5. Produce [report.schema.json](contracts/report.schema.json) with scope indices referring to the ordered scopes array. Validate source ID, category, actual carrier, target revision, scenario and client evidence before admitting any finding. Preserve upstream case ID and revision. Only a ready scope can contribute findings. Keep unimplemented, blocked, unobservable, pending and inapplicable states separate. A missing branch cannot be counted as a pass. Aggregate RFC and WHATWG HTML violations independently. An observation can have several sources. Count each contradicted rule once per distinct scope, retaining every scenario.
-6. CLI outcomes are 0 for an empty selection or complete requested work without failures, 1 for a conformance failure, 2 for incomplete work without a failure and 3 for invalid configuration or an unusable report. A failure takes precedence over incomplete work in a usable report. Keep both facts in JSON. Strict mode may affect the exit code while preserving warning severity.
+6. A usable report exits 0 by default. The [exit policy](USAGE.md#selection-and-outcomes) can promote violations or warnings to exit 1, or blocked work to exit 2 when no violation occurred. Keep the verdicts and completeness independent of the exit policy. Invalid configuration or an unusable report exits 3.
 
 Report fixtures in local documentation are synthetic.
 

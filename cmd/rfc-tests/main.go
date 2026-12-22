@@ -35,6 +35,8 @@ func run(ctx context.Context, args []string, out, diagnostics io.Writer) int {
 	input := fs.String("target", "", "origin-1 JSON configuration (required)")
 	report := fs.String("report", "-", "report path, or - for stdout")
 	format := fs.String("format", cmp.Or(os.Getenv("RFC_TESTS_FORMAT"), "json"), "json, csv, markdown or text (default from RFC_TESTS_FORMAT)")
+	verbose := fs.Bool("verbose", false, "include passes, readiness, evidence and all gaps in text and Markdown")
+	policy := fs.String("fail-on", cmp.Or(os.Getenv("RFC_TESTS_FAIL_ON"), "none"), "none, violation, warning or incomplete (default from RFC_TESTS_FAIL_ON)")
 	var filter []string
 	fs.Func("only", "comma-separated subset of http1,http2,http3,websocket,sse", func(s string) error {
 		filter = []string{}
@@ -46,6 +48,7 @@ func run(ctx context.Context, args []string, out, diagnostics io.Writer) int {
 		return nil
 	})
 	var opt verify.Options
+	fs.DurationVar(&opt.Wait, "wait", 0, "startup window for retrying blocked readiness checks")
 	fs.DurationVar(&opt.Timeout, "timeout", 5*time.Second, "deadline per exchange")
 	fs.StringVar(&opt.CADir, "ca-dir", "", "directory of named PEM trust bundles")
 	if len(args) == 0 || args[0] != "verify" {
@@ -61,9 +64,15 @@ func run(ctx context.Context, args []string, out, diagnostics io.Writer) int {
 		}
 		return 3
 	}
-	if *input == "" || *report == "" || fs.NArg() != 0 || opt.Timeout <= 0 {
+	if *input == "" || *report == "" || fs.NArg() != 0 || opt.Timeout <= 0 || opt.Wait < 0 {
 		fs.Usage()
 		return 3
+	}
+	switch *policy {
+	case "none", "violation", "warning", "incomplete":
+		opt.FailOn = *policy
+	default:
+		return fail(fmt.Errorf("unknown --fail-on %q (choose none, violation, warning or incomplete)", *policy))
 	}
 	name, err := formatName(*format)
 	if err != nil {
@@ -112,7 +121,7 @@ func run(ctx context.Context, args []string, out, diagnostics io.Writer) int {
 		}()
 	}
 	r := verify.Run(ctx, t, jobs, opt)
-	raw, err := render(r, name)
+	raw, err := render(r, name, *verbose)
 	if err != nil {
 		return fail(err)
 	}
