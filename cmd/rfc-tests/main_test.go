@@ -81,6 +81,7 @@ func TestVerifyCommand(t *testing.T) {
 		{"violation allows blocked", blocked, []string{"--only", "websocket", "--fail-on", "violation"}, 0},
 		{"omitted", input, []string{"--only", "sse"}, 0},
 		{"empty filter", input, []string{"--only="}, 0},
+		{"empty file report", input, []string{"--only=", "--report", result}, 0},
 		{"blocked", blocked, []string{"--only", "websocket", "--fail-on", "incomplete"}, 2},
 		{"invalid filter", input, []string{"--only", "http6"}, 3},
 		{"external evidence rejected", input, []string{"--only=", "--observations", input}, 3},
@@ -97,10 +98,7 @@ func TestVerifyCommand(t *testing.T) {
 				checkCommandError(t, out.String(), diagnostics.String())
 				return
 			}
-			raw := out.Bytes()
-			if slices.Contains(tc.flags, "--report") {
-				raw = readReportFile(t, result, out.Len())
-			}
+			raw := commandReport(t, tc.flags, result, &out)
 			r := decodeReport(t, raw, tc.code)
 			checkVerifyReport(t, tc.name, r)
 		})
@@ -114,9 +112,12 @@ func checkCommandError(t *testing.T, out, diagnostics string) {
 	}
 }
 
-func readReportFile(t *testing.T, path string, stdoutLen int) []byte {
+func commandReport(t *testing.T, flags []string, path string, stdout *bytes.Buffer) []byte {
 	t.Helper()
-	if stdoutLen != 0 {
+	if !slices.Contains(flags, "--report") {
+		return stdout.Bytes()
+	}
+	if stdout.Len() != 0 {
 		t.Fatal("unexpected stdout")
 	}
 	raw, err := os.ReadFile(path)
@@ -159,7 +160,7 @@ func checkVerifyReport(t *testing.T, name string, r verify.Report) {
 	if name == "default blocked" && r.Complete {
 		t.Error("default hid blocked work")
 	}
-	if (name == "empty filter" || name == "omitted") && (r.Selection != "empty" || len(r.Scopes) != 0) {
+	if slices.Contains([]string{"empty filter", "empty file report", "omitted"}, name) && (r.Selection != "empty" || len(r.Scopes) != 0) {
 		t.Fatal(r)
 	}
 }
