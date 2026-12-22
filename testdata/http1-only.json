@@ -1,0 +1,23 @@
+{
+  "revision": "origin-1",
+  "container": "origin",
+  "targetRevision": "fixture-1",
+  "endpoints": [
+    {
+      "id": "clear",
+      "protocol": "HTTP/1.1",
+      "transport": "tcp",
+      "destination": "origin:8080",
+      "authority": "app.example.test:8080"
+    }
+  ],
+  "suites": {
+    "http1": [
+      {
+        "endpoint": "clear",
+        "path": "/static/file",
+        "identityHex": "30313233343536373839"
+      }
+    ]
+  }
+}

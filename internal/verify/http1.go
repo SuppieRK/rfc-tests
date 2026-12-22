@@ -1,0 +1,121 @@
+package verify
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/SuppieRK/rfc-tests/contracts"
+)
+
+type Options struct {
+	Timeout time.Duration
+	CADir   string
+}
+
+// RFC 9112 section 9.8. Go's TLS reader accepts a bare TCP EOF on a
+// record boundary. Keep it distinct from a peer's TLS close_notify.
+var errTCPOnly = errors.New("TCP EOF without TLS closure alert")
+
+type tlsTransport struct{ net.Conn }
+
+func (c tlsTransport) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if err == io.EOF {
+		return n, errTCPOnly
+	}
+	return n, err
+}
+
+func (o Options) connect(ctx context.Context, b contracts.Binding) (net.Conn, error) {
+	d := &net.Dialer{}
+	if b.Transport == "tcp" {
+		return d.DialContext(ctx, "tcp", b.Destination)
+	}
+	config := &tls.Config{ServerName: b.ServerName, NextProtos: []string{"http/1.1"}}
+	if b.Trust != "system" {
+		if o.CADir == "" {
+			return nil, fmt.Errorf("missing --ca-dir for %s", b.Trust)
+		}
+		pem, err := os.ReadFile(filepath.Join(o.CADir, b.Trust+".pem"))
+		if err != nil {
+			return nil, err
+		}
+		config.RootCAs = x509.NewCertPool()
+		if !config.RootCAs.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("invalid CA bundle %s", b.Trust)
+		}
+	}
+	tcp, err := d.DialContext(ctx, "tcp", b.Destination)
+	if err != nil {
+		return nil, err
+	}
+	c := tls.Client(tlsTransport{tcp}, config)
+	if err = c.HandshakeContext(ctx); err != nil {
+		tcp.Close()
+		return nil, err
+	}
+	if c.ConnectionState().NegotiatedProtocol != "http/1.1" {
+		c.Close()
+		return nil, fmt.Errorf("expected ALPN http/1.1")
+	}
+	return c, nil
+}
+
+// Readiness identifies a stable public representation independently of HEAD.
+func (o Options) baseline(ctx context.Context, j contracts.Job) (observation, error) {
+	x := o.observe(ctx, j, requestLine(j, "GET", j.Fixture.Path, ""), false)
+	if x.err != nil {
+		return x, x.err
+	}
+	if x.version != "HTTP/1.1" {
+		return x, fmt.Errorf("expected HTTP/1.1, received %s", x.version)
+	}
+	if x.code != 200 {
+		return x, fmt.Errorf("baseline GET returned %d, expected 200", x.code)
+	}
+	if coding := x.fields.Get("Content-Encoding"); coding != "" && !strings.EqualFold(coding, "identity") {
+		return x, fmt.Errorf("expected identity representation")
+	}
+	if !x.echoesIdentity(j) {
+		return x, fmt.Errorf("GET differs from the %d-byte fixture", len(j.Fixture.IdentityHex)/2)
+	}
+	return x, nil
+}
+
+func comparable(get, head observation) bool {
+	if coding := head.fields.Get("Content-Encoding"); coding != "" && !strings.EqualFold(coding, "identity") {
+		return false
+	}
+	for _, k := range []string{"ETag", "Last-Modified", "Content-Type", "Content-Language", "Content-Location"} {
+		a, b := get.fields.Get(k), head.fields.Get(k)
+		if a != "" && b != "" && a != b {
+			return false
+		}
+	}
+	return true
+}
+
+// Check the sender grammar over octets so obs-text in the reason phrase
+// stays legal even when it is not valid UTF-8.
+func validStatus(line []byte, code int) bool {
+	prefix := []byte(fmt.Sprintf("HTTP/1.1 %03d ", code))
+	if !bytes.HasPrefix(line, prefix) || !bytes.HasSuffix(line, []byte("\r\n")) {
+		return false
+	}
+	for _, b := range line[len(prefix) : len(line)-2] {
+		if b != '\t' && b < 0x20 || b == 0x7f {
+			return false
+		}
+	}
+	return true
+}

@@ -1,0 +1,473 @@
+package verify
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/SuppieRK/rfc-tests/contracts"
+)
+
+// RFC 9112 section 3.2. Each case is a single, isolated request for the
+// public fixture. Never reuse an invalid request's connection.
+func (r *Report) checkRequests(ctx context.Context, o Options, i int, j contracts.Job) {
+	path := j.Fixture.Path
+	get, err := o.baseline(ctx, j)
+	control := audit{r, i, "get", "Isolated GET " + path}
+	if get.err != nil {
+		control.block("R9112-2.1-01.01", get.err.Error())
+	} else {
+		if j.Binding.Transport == "tls/tcp" {
+			switch {
+			case get.end == orderlyEOF:
+				control.check("R9112-9.8-02.01", "Initiate TLS closure", "Received TLS close_notify", true)
+			case get.end == bareTLS:
+				control.block("R9112-9.8-02.01", "TCP EOF without a TLS alert cannot prove whether an alert was attempted")
+			default:
+				control.block("R9112-9.8-02.01", "TLS shutdown was not observed")
+			}
+			control.check("R9112-9.7-01.01", "HTTP over TLS application data", "Received HTTP through the negotiated TLS stream", true)
+		}
+		control.response(get, "GET", false)
+	}
+	if err != nil {
+		r.blockHead(i, "fresh control GET: "+err.Error())
+		control.block("R9110-13.1.2-02.02", "fresh control GET: "+err.Error())
+	} else {
+		// Positive request grammar control only. Tolerance for other separators
+		// or methods cannot be inferred from acceptance of this line.
+		control.check("R9112-3-01.01", "Parse a request line with single SP separators", "GET returned the expected representation", true)
+		control.check("R9112-3.2-01.01", "Recognize the direct request target", "Known target returned expected content", true)
+		control.check("R9112-3.2.1-01.01", "Resolve this origin-form path and optional query", path, true)
+		control.check("R9110-9.1-05.01", "Demonstrate GET support", "GET 200 with matching content", true)
+		control.media(get)
+		r.checkHead(ctx, o, i, j, get)
+		r.checkTags(ctx, o, i, j, get)
+		r.checkConditional(ctx, o, i, j, get)
+		r.checkRange(ctx, o, i, j, get)
+	}
+	// RFC 9112 section 9.6. A complete GET followed by a TCP write shutdown.
+	if j.Binding.Transport == "tcp" {
+		a := audit{r, i, "half-close", "Client closed only its TCP write side after GET"}
+		x := o.observe(ctx, j, requestLine(j, "GET", path, ""), true)
+		if x.echoesIdentity(j) {
+			a.check("R9112-9.6-05.02", "Complete response despite half-close", "Identity content received", true)
+		} else {
+			a.block("R9112-9.6-05.02", "Could not establish whether the response was cancelled")
+		}
+	}
+	r.checkTransferPreferences(ctx, o, i, j)
+	r.pipeline(ctx, o, i, j)
+	host := "Host: " + j.Binding.Authority + "\r\n"
+	// RFC 9112 sections 6.1 and 9.3. Never open another protocol binding.
+	legacy := o.observe(ctx, j, "GET "+path+" HTTP/1.0\r\n"+host+"Accept-Encoding: identity\r\n\r\n", false)
+	old := audit{r, i, "http10", "HTTP/1.0 request without keep-alive"}
+	if legacy.err != nil {
+		old.block("R9112-6.1-07.01", legacy.err.Error())
+	} else {
+		old.response(legacy, "GET", true)
+	}
+	// RFC 9112 section 6.3, bodyless OPTIONS response when selected by the origin.
+	options := o.observe(ctx, j, requestLine(j, "OPTIONS", path, ""), false)
+	oa := audit{r, i, "options", "OPTIONS for the configured resource"}
+	if options.err != nil {
+		oa.block("R9112-2.1-01.01", options.err.Error())
+	} else {
+		oa.response(options, "OPTIONS", false)
+	}
+	// RFC 9112 section 3.2.4. This tests acceptance of the form only.
+	// A 2xx cannot establish the completeness of a list of capabilities.
+	star := audit{r, i, "server-options", "OPTIONS * on the configured binding"}
+	all := o.observe(ctx, j, requestLine(j, "OPTIONS", "*", ""), false)
+	switch {
+	case all.err != nil:
+		star.block("R9112-3.2.4-01.01", all.err.Error())
+	case all.code >= 200 && all.code < 300:
+		star.check("R9112-3.2.4-01.01", "Accept the asterisk form of OPTIONS", fmt.Sprint(all.code), true)
+	case all.code == 405 || all.code == 501:
+		r.gap(i, "R9112-3.2.4-01.01", "inapplicable", "Server-wide OPTIONS unavailable")
+	case all.code >= 400 && all.code < 500:
+		r.gap(i, "R9112-3.2.4-01.01", "unobservable", fmt.Sprintf("OPTIONS * returned %d, which does not establish server-wide handling", all.code))
+	default:
+		star.block("R9112-3.2.4-01.01", "No evidence of server-wide OPTIONS support")
+	}
+	scheme := "http"
+	if j.Binding.Transport == "tls/tcp" {
+		scheme = "https"
+	}
+	absolute := scheme + "://" + j.Binding.Authority + path
+	r.checkLimits(ctx, o, i, j)
+	r.checkTargets(ctx, o, i, j, absolute)
+	r.checkHost(ctx, o, i, j, host, absolute)
+	r.checkMalformedFields(ctx, o, i, j, host)
+}
+
+// RFC 9110 sections 13.1.2 and 15.4.5, RFC 9112 section 6.3.
+// An existing representation suffices. The wildcard needs
+// no client-side interpretation of opaque entity tags.
+func (r *Report) checkConditional(ctx context.Context, o Options, i int, j contracts.Job, get observation) {
+	x := o.observe(ctx, j, requestLine(j, "GET", j.Fixture.Path, "If-None-Match: *\r\n"), false)
+	a := audit{r, i, "not-modified", "Wildcard after matching identity GET"}
+	if x.err != nil {
+		a.block("R9110-13.1.2-02.02", x.err.Error())
+		return
+	}
+	if x.code != 200 && x.code != 304 {
+		a.block("R9110-13.1.2-02.02", "Could not establish an otherwise successful GET")
+		return
+	}
+	a.check("R9110-13.1.2-02.02", "304 for an existing representation", fmt.Sprint(x.code), x.code == 304)
+	if x.code != 304 {
+		return
+	}
+	a.response(x, "GET", false)
+	if !comparable(get, x) {
+		a.block("R9110-8.6-04.02", "GET and 304 representation metadata differ")
+		return
+	}
+	if cl := x.fields.Get("Content-Length"); digits(cl) {
+		expected := len(j.Fixture.IdentityHex) / 2
+		n, err := strconv.ParseUint(cl, 10, 64)
+		a.check("R9110-8.6-04.02", fmt.Sprintf("Corresponding GET length %d", expected), cl, err == nil && n == uint64(expected))
+	}
+	a.requiredMetadata(get, x)
+	// RFC 9110 section 14.2. First establish the 304 without Range.
+	b := audit{r, i, "conditional-range", "Repeat the established conditional GET with a byte range"}
+	y := o.observe(ctx, j, requestLine(j, "GET", j.Fixture.Path, "Range: bytes=0-0\r\nIf-None-Match: *\r\n"), false)
+	if y.err != nil || !comparable(get, y) || !slices.Contains([]int{200, 206, 304, 416}, y.code) {
+		b.block("R9110-14.2-04.01", "Could not compare conditional responses")
+		return
+	}
+	b.check("R9110-14.2-04.01", "Preserve 304 despite Range", fmt.Sprint(y.code), y.code == 304)
+}
+
+// RFC 9112 sections 9.3 and 9.3.2. Only two valid safe requests are
+// pipelined. The known GET body distinguishes its response from HEAD.
+func (r *Report) pipeline(ctx context.Context, o Options, i int, j contracts.Job) {
+	a := audit{r, i, "pipeline", "GET then HEAD on one connection"}
+	first := "GET " + j.Fixture.Path + " HTTP/1.1\r\nHost: " + j.Binding.Authority + "\r\nAccept-Encoding: identity\r\n\r\n"
+	// An explicitly nonpersistent listener gets a single ordinary GET.
+	// Verify actual shutdown before applying the profile's close obligation.
+	if j.Fixture.NonPersistent {
+		b := audit{r, i, "nonpersistent", "GET without a close option on a nonpersistent fixture"}
+		reply := o.observe(ctx, j, first, false)
+		if reply.end != orderlyEOF || !reply.echoesIdentity(j) {
+			b.block("R9112-9.3-03.01", "Could not confirm nonpersistent control exchange")
+			return
+		}
+		signals := slices.Contains(list(reply.fields, "Connection"), "close")
+		b.recommend("R9112-9.3-01.01", "Support persistence", "Nonpersistent profile and EOF", false)
+		b.check("R9112-9.3-03.01", "Include close in a nonpersistent final response", fmt.Sprint(reply.fields.Values("Connection")), signals)
+		b.recommend("R9112-9.6-01.01", "Announce intentional closure", fmt.Sprint(reply.fields.Values("Connection")), signals)
+		return
+	}
+	x := o.observe(ctx, j, first+requestLine(j, "HEAD", j.Fixture.Path, ""), false)
+	if x.err != nil {
+		a.block("R9112-9.3-01.01", x.err.Error())
+		return
+	}
+	closing := slices.Contains(list(x.fields, "Connection"), "close")
+	if closing {
+		a.recommend("R9112-9.3-01.01", "Support persistent connections", "First response signaled close", false)
+	}
+	framed := x.fields.Get("Content-Length") != "" || slices.Contains(list(x.fields, "Transfer-Encoding"), "chunked")
+	if closing && (!framed || x.code != 200) {
+		return
+	}
+	if !framed || x.code != 200 {
+		a.block("R9112-9.3.2-02.01", "No independently delimited ordinary first response")
+		return
+	}
+	reader := bufio.NewReader(bytes.NewReader(x.raw))
+	get, err := finalResponse(reader, "GET")
+	if err != nil {
+		a.block("R9112-9.3.2-02.01", err.Error())
+		return
+	}
+	want, _ := hex.DecodeString(j.Fixture.IdentityHex)
+	body, err := io.ReadAll(io.LimitReader(get.Body, int64(len(want))+1))
+	if err != nil || !bytes.Equal(body, want) {
+		a.block("R9112-9.3.2-02.01", "Cannot identify the first response as the known GET")
+		return
+	}
+	if closing {
+		// Both requests were already queued and may have been processed
+		// concurrently. Response order cannot establish processing time.
+		return
+	}
+	_, err = finalResponse(reader, "HEAD")
+	if err != nil {
+		a.block("R9112-9.3.2-02.01", "Missing second response")
+		return
+	}
+	// RFC 9112 sections 9 and 9.1. Both final messages were read from
+	// one ordered transport, without a retry or a second dial.
+	a.check("R9112-9.1-01.01", "One transport for both responses", "Two final responses on the same connection", true)
+	if x.end == orderlyEOF {
+		a.check("R9112-9-01.01", "Carry both responses through orderly termination", "Two final statuses and transport EOF", true)
+	} else {
+		a.block("R9112-9-01.01", "No clean boundary after second response")
+	}
+	a.check("R9112-9.3-04.01", "First response independently delimited", "Read next status after known bytes", true)
+	a.recommend("R9112-9.3-01.01", "Support persistent connections", "Two responses on one connection", true)
+	a.check("R9112-9.3-02.02", "Allow persistence by default", "Reused HTTP/1.1 connection", true)
+	a.check("R9112-9.3.2-02.01", "Known GET precedes final HEAD response", "GET bytes followed by a second final status", true)
+}
+
+// RFC 9112 section 9.2. A 1xx response does not complete the request.
+func finalResponse(reader *bufio.Reader, method string) (*http.Response, error) {
+	for {
+		res, err := http.ReadResponse(reader, &http.Request{Method: method})
+		if err != nil {
+			return nil, err
+		}
+		if res.StatusCode >= 200 {
+			return res, nil
+		}
+	}
+}
+
+func (x observation) content(limit int) ([]byte, error) {
+	if x.err != nil {
+		return nil, x.err
+	}
+	res, err := finalResponse(bufio.NewReader(bytes.NewReader(x.raw)), "GET")
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(io.LimitReader(res.Body, int64(limit)+1))
+}
+func (x observation) echoes(want string) bool {
+	if x.version != "HTTP/1.1" || x.code != 200 {
+		return false
+	}
+	body, err := x.content(len(want))
+	return err == nil && string(body) == want
+}
+
+func (r *Report) checkTransferPreferences(ctx context.Context, o Options, i int, j contracts.Job) {
+	path := j.Fixture.Path
+	// RFC 9112 section 7.4. TE is hop-specific. Nominate it in Connection.
+	pref := audit{r, i, "te-quality", "GET offering deflate and excluding gzip with uppercase Q"}
+	ranked := o.observe(ctx, j, requestLine(j, "GET", path, "TE: deflate, gzip;Q=0\r\nConnection: TE\r\n"), false)
+	if ranked.err != nil || ranked.code != 200 {
+		pref.block("R9112-7.4-02.02", "No ordinary negotiated response")
+	} else {
+		codings := list(ranked.fields, "Transfer-Encoding")
+		offered, excluded := true, false
+		for _, coding := range codings {
+			switch coding {
+			case "chunked", "deflate":
+			case "gzip", "x-gzip":
+				excluded = true
+			default:
+				offered = false
+			}
+		}
+		pref.check("R9112-7.4-02.01", "Only advertised codings or chunked", fmt.Sprint(codings), offered)
+		pref.check("R9112-7.4-02.02", "No gzip when Q=0", fmt.Sprint(codings), !excluded)
+	}
+}
+
+func (r *Report) checkTargets(ctx context.Context, o Options, i int, j contracts.Job, absolute string) {
+	path := j.Fixture.Path
+	// RFC 9112 section 3.2. A trailing bare percent is not a pct-encoded
+	// octet. Never follow a redirect or guess an equivalent target.
+	route, query, hasQuery := strings.Cut(path, "?")
+	suffix := ""
+	if hasQuery {
+		suffix = "?" + query
+	}
+	badPath := route + "%" + suffix
+	corrected := route + "%25" + suffix
+	invalid := audit{r, i, "invalid-target", "Unfinished percent escape in path"}
+	reply := o.observe(ctx, j, requestLine(j, "GET", badPath, ""), false)
+	if reply.err != nil {
+		invalid.block("R9112-3.2-02.01", reply.err.Error())
+	} else {
+		location := reply.fields.Get("Location")
+		if reply.code == 301 && location != "" && location != corrected && location != strings.TrimSuffix(absolute, path)+corrected {
+			invalid.block("R9112-3.2-02.01", "Cannot verify equivalence of the redirect target")
+		} else {
+			invalid.recommend("R9112-3.2-02.01", "400 or 301 with corrected location", fmt.Sprint(reply.code), reply.code == 400 || reply.code == 301 && location != "")
+		}
+		if reply.code == 400 || reply.code == 301 {
+			invalid.recommend("R9112-3.2-03.01", "Avoid silent repair", fmt.Sprint(reply.code), true)
+		} else {
+			invalid.block("R9112-3.2-03.01", "No external evidence of which path was processed")
+		}
+	}
+	// RFC 9112 section 3.2.2. Same authority as the ordinary GET.
+	abs := o.observe(ctx, j, requestLine(j, "GET", absolute, ""), false)
+	direct := audit{r, i, "absolute-form", "Absolute target with the same authority as the control"}
+	if !abs.echoesIdentity(j) {
+		direct.block("R9112-3.2.2-03.01", "Could not separate target-form handling from resource or authority rejection")
+	} else {
+		direct.check("R9112-3.2.2-03.01", "Accept absolute form", "GET returned the same identity content", true)
+	}
+	// RFC 9112 sections 2.2 and 3. Recommendations produce warnings.
+	blank := o.observe(ctx, j, "\r\n"+requestLine(j, "GET", path, ""), false)
+	lead := audit{r, i, "initial-empty-line", "One empty CRLF before the request line"}
+	if blank.err != nil {
+		lead.block("R9112-2.2-05.01", blank.err.Error())
+	} else {
+		lead.recommend("R9112-2.2-05.01", "Ignore one initial CRLF", fmt.Sprint(blank.code), blank.code == 200)
+	}
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	base := path + sep + "q="
+	if pad := 8000 - len("GET  HTTP/1.1\r\n") - len(base); pad >= 0 {
+		large := o.observe(ctx, j, requestLine(j, "GET", base+strings.Repeat("x", pad), ""), false)
+		capacity := audit{r, i, "request-line-8000", "8000 octets including CRLF"}
+		if large.err != nil {
+			capacity.block("R9112-3-05.01", large.err.Error())
+		} else if large.code == 200 || large.code == 414 {
+			capacity.recommend("R9112-3-05.01", "Support 8000 request-line octets", fmt.Sprint(large.code), large.code == 200)
+		} else {
+			capacity.block("R9112-3-05.01", "Query policy and line capacity indistinguishable")
+		}
+	}
+}
+
+func (r *Report) checkHost(ctx context.Context, o Options, i int, j contracts.Job, host, absolute string) {
+	path := j.Fixture.Path
+	cases := []struct{ name, id, target, fields string }{
+		{"missing-host", "R9112-3.2-04.01", path, ""},
+		{"absolute-no-host", "R9112-3.2-04.01", absolute, ""},
+		{"absolute-duplicate-host", "R9112-3.2-04.02", absolute, host + host},
+		{"absolute-invalid-host", "R9112-3.2-04.03", absolute, "Host: bad host\r\n"},
+		{"duplicate-host", "R9112-3.2-04.02", path, host + host},
+		{"invalid-host", "R9112-3.2-04.03", path, "Host: bad host\r\n"},
+		{"space-before-colon", "R9112-5.1-02.01", path, host + "X-Example : value\r\n"},
+	}
+	for _, c := range cases {
+		a := audit{r, i, c.name, "GET on a fresh HTTP/1.1 connection, " + c.name}
+		x := o.observe(ctx, j, "GET "+c.target+" HTTP/1.1\r\n"+c.fields+"Connection: close\r\n\r\n", false)
+		if x.err != nil {
+			a.block(c.id, x.err.Error())
+			continue
+		}
+		a.check(c.id, "400", fmt.Sprint(x.code), x.code == 400)
+	}
+}
+
+func (r *Report) checkMalformedFields(ctx context.Context, o Options, i int, j contracts.Job, host string) {
+	path := j.Fixture.Path
+	// RFC 9112 section 2.2. No field-specific error rule covers this line.
+	malformed := audit{r, i, "missing-colon", "Isolated field line without a colon"}
+	bad := o.observe(ctx, j, "GET "+path+" HTTP/1.1\r\n"+host+"X-Example\r\n\r\n", false)
+	if bad.err != nil {
+		malformed.block("R9112-2.2-08.01", bad.err.Error())
+	} else {
+		malformed.recommend("R9112-2.2-08.01", "Return 400", fmt.Sprint(bad.code), bad.code == 400)
+	}
+	// The closure recommendation has no RFC deadline. A complete reply
+	// with no observed close by our deadline warrants only a warning.
+	if bad.end == readTimeout && bad.delimited("GET") {
+		malformed.recommend("R9112-2.2-08.02", "Close after the response", "No closure observed before the client timeout", false)
+	} else {
+		malformed.closure("R9112-2.2-08.02", bad, "GET")
+	}
+
+	// RFC 9112 section 6.3, item 5. No body or follow-up request.
+	// Omit Connection: close so the receiver's closure decision is observable.
+	a := audit{r, i, "invalid-length", "Nonnumeric request Content-Length without Transfer-Encoding"}
+	x := o.observe(ctx, j, "GET "+path+" HTTP/1.1\r\n"+host+"Content-Length: invalid\r\n\r\n", false)
+	if x.err != nil {
+		a.block("R9112-6.3-07.03", x.err.Error())
+		return
+	}
+	a.check("R9112-6.3-07.03", "400", fmt.Sprint(x.code), x.code == 400)
+	a.closure("R9112-6.3-07.04", x, "GET")
+	switch {
+	case x.ended("GET") && x.code >= 400 && x.code < 500:
+		a.check("R9112-6.3-07.01", "Reject unrecoverable framing", fmt.Sprint(x.code)+" and "+string(x.end), true)
+	case x.code >= 200 && x.code < 300:
+		a.check("R9112-6.3-07.01", "Reject unrecoverable framing", fmt.Sprint(x.code), false)
+	default:
+		a.block("R9112-6.3-07.01", "Cannot establish rejection and closure")
+	}
+}
+
+// RFC 9110 sections 13.1.1 and 13.1.2. The same weak tag cannot satisfy
+// If-Match, but it does match for If-None-Match on this stable resource.
+func (r *Report) checkTags(ctx context.Context, o Options, i int, j contracts.Job, get observation) {
+	tags := get.fields.Values("ETag")
+	if len(tags) != 1 || !entityTag.MatchString(tags[0]) || len(tags[0]) > 4096 {
+		return
+	}
+	weak := "W/" + strings.TrimPrefix(tags[0], "W/")
+	for _, tc := range []struct {
+		name, id, field string
+		status          int
+	}{
+		{"weak-if-match", "R9110-13.1.1-01.03", "If-Match", 412},
+		{"weak-if-none-match", "R9110-13.1.2-01.03", "If-None-Match", 304},
+	} {
+		a := audit{r, i, tc.name, tc.field + " with weak form of the current entity tag"}
+		x := o.observe(ctx, j, requestLine(j, "GET", j.Fixture.Path, tc.field+": "+weak+"\r\n"), false)
+		if x.err != nil || !slices.Contains([]int{200, 304, 412}, x.code) || (x.code == 200 && !x.echoesIdentity(j)) || (x.fields.Get("ETag") != "" && x.fields.Get("ETag") != tags[0]) {
+			a.block(tc.id, "No comparable conditional response")
+			continue
+		}
+		a.check(tc.id, fmt.Sprint(tc.status), fmt.Sprint(x.code), x.code == tc.status)
+	}
+}
+
+// RFC 9112 sections 3 and 3.1. Use declared fixture boundaries only.
+// No size search. The request-target and whole request line differ.
+func (r *Report) checkLimits(ctx context.Context, o Options, i int, j contracts.Job) {
+	f := j.Fixture
+	if n := f.LongestMethodBytes; n >= 4 && n <= 63 {
+		a := audit{r, i, "long-method", fmt.Sprintf("Method of %d octets", n+1)}
+		x := o.observe(ctx, j, requestLine(j, strings.Repeat("X", n+1), f.Path, ""), false)
+		if x.err != nil || x.code < 400 {
+			a.block("R9112-3-03.01", "Unsupported method not established")
+		} else {
+			a.recommend("R9112-3-03.01", "501 for an unsupported longer method", fmt.Sprint(x.code), x.code == 501)
+		}
+	}
+	b := audit{r, i, "method-case", "Lowercase get compared with known GET"}
+	y := o.observe(ctx, j, requestLine(j, "get", f.Path, ""), false)
+	switch {
+	// RFC 9112 section 3.1. Compare behavior with the known GET, without inferring which layer rejected get.
+	case y.code == 400 || y.code == 405 || y.code == 501:
+		b.check("R9112-3.1-01.01", "Distinguish lowercase get from the successful GET", fmt.Sprint(y.code), true)
+	case y.code == 200:
+		r.gap(i, "R9112-3.1-01.01", "unobservable", "Acceptance cannot distinguish an extension method from case folding")
+	default:
+		b.block("R9112-3.1-01.01", "No attributable method dispatch response")
+	}
+	if n := f.TargetLimitBytes; n > 0 && n <= 32768 {
+		a := audit{r, i, "target-limit", fmt.Sprintf("Target lengths %d and %d", n, n+1)}
+		base := f.Path + "?q="
+		if strings.Contains(f.Path, "?") {
+			base = f.Path + "&q="
+		}
+		if n < len(base) {
+			a.block("R9112-3-04.01", "Fixture path cannot fit the control")
+			return
+		}
+		at := base + strings.Repeat("a", n-len(base))
+		control := o.observe(ctx, j, requestLine(j, "GET", at, ""), false)
+		if !control.echoesIdentity(j) {
+			a.block("R9112-3-04.01", "Boundary GET did not return the control content")
+			return
+		}
+		x := o.observe(ctx, j, requestLine(j, "GET", at+"a", ""), false)
+		if x.err != nil || x.code < 400 || x.code >= 500 {
+			a.block("R9112-3-04.01", "URI refusal beyond the declared parser limit not established")
+			return
+		}
+		a.check("R9112-3-04.01", "414 on target length refusal", fmt.Sprint(x.code), x.code == 414)
+	}
+}

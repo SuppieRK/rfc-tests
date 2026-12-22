@@ -1,0 +1,122 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/SuppieRK/rfc-tests/contracts"
+	"github.com/SuppieRK/rfc-tests/internal/verify"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
+}
+
+func run(ctx context.Context, args []string, out, diagnostics io.Writer) int {
+	fail := func(err error) int { fmt.Fprintln(diagnostics, "rfc-tests:", err); return 3 }
+	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
+	fs.SetOutput(diagnostics)
+	fs.Usage = func() {
+		fmt.Fprintln(diagnostics, "Usage: rfc-tests verify --target FILE [options]")
+		fs.PrintDefaults()
+	}
+	input := fs.String("target", "", "origin-1 JSON configuration (required)")
+	report := fs.String("report", "-", "report path, or - for stdout")
+	format := fs.String("format", cmp.Or(os.Getenv("RFC_TESTS_FORMAT"), "json"), "json, csv, markdown or text (default from RFC_TESTS_FORMAT)")
+	var filter []string
+	fs.Func("only", "comma-separated subset of http1,http2,http3,websocket,sse", func(s string) error {
+		filter = []string{}
+		if s != "" {
+			for _, part := range strings.Split(s, ",") {
+				filter = append(filter, strings.TrimSpace(part))
+			}
+		}
+		return nil
+	})
+	var opt verify.Options
+	fs.DurationVar(&opt.Timeout, "timeout", 5*time.Second, "deadline per exchange")
+	fs.StringVar(&opt.CADir, "ca-dir", "", "directory of named PEM trust bundles")
+	if len(args) == 0 || args[0] != "verify" {
+		fs.Usage()
+		if len(args) > 0 && (args[0] == "--help" || args[0] == "-h") {
+			return 0
+		}
+		return 3
+	}
+	if err := fs.Parse(args[1:]); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 3
+	}
+	if *input == "" || *report == "" || fs.NArg() != 0 || opt.Timeout <= 0 {
+		fs.Usage()
+		return 3
+	}
+	name, err := formatName(*format)
+	if err != nil {
+		return fail(err)
+	}
+	data, err := os.ReadFile(*input)
+	if err != nil {
+		return fail(err)
+	}
+	t, err := contracts.Parse(data)
+	if err != nil {
+		return fail(err)
+	}
+	jobs, err := t.Select(filter)
+	if err != nil {
+		return fail(err)
+	}
+	if *report != "-" {
+		source, err := os.Stat(*input)
+		if err != nil {
+			return fail(err)
+		}
+		if dest, err := os.Stat(*report); err == nil && os.SameFile(source, dest) {
+			return fail(fmt.Errorf("target and report must be different files"))
+		}
+	}
+	r := verify.Run(ctx, t, jobs, opt)
+	raw, err := render(r, name)
+	if err != nil {
+		return fail(err)
+	}
+	if *report == "-" {
+		_, err = out.Write(raw)
+	} else {
+		err = writeReport(*report, raw)
+	}
+	if err != nil {
+		return fail(err)
+	}
+	return r.ExitCode()
+}
+
+func writeReport(path string, raw []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".rfc-tests-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(raw)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
+}

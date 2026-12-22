@@ -1,0 +1,171 @@
+{
+  "synthetic": true,
+  "stage": "Representation bytes after HTTP decoding. Each hex string is a separate client read.",
+  "cases": [
+    {
+      "id": "empty",
+      "readsHex": [],
+      "end": "clean",
+      "expected": "valid",
+      "reason": "No events required"
+    },
+    {
+      "id": "single",
+      "readsHex": [
+        "646174613a780a0a"
+      ],
+      "end": "clean",
+      "expected": "valid",
+      "reason": "One block"
+    },
+    {
+      "id": "split-crlf",
+      "readsHex": [
+        "646174613a780d",
+        "0a0d",
+        "0a"
+      ],
+      "end": "clean",
+      "expected": "valid",
+      "reason": "CRLF is one ending"
+    },
+    {
+      "id": "lone-cr",
+      "readsHex": [
+        "646174613a780d0d"
+      ],
+      "end": "clean",
+      "expected": "valid",
+      "reason": "Two CR endings"
+    },
+    {
+      "id": "mixed",
+      "readsHex": [
+        "3a636f6d6d656e740d0a646174613a20616c7068610a646174613a626574610d0d"
+      ],
+      "end": "clean",
+      "expected": "valid",
+      "reason": "Mixed endings and multiple data lines"
+    },
+    {
+      "id": "bare",
+      "readsHex": [
+        "646174610a756e6b6e6f776e3a20706172743a74776f0a0a"
+      ],
+      "end": "clean",
+      "expected": "valid",
+      "reason": "Bare name and unknown field"
+    },
+    {
+      "id": "ignored",
+      "readsHex": [
+        "69643a6100620a72657472793a780a0a"
+      ],
+      "end": "clean",
+      "expected": "valid",
+      "reason": "Browser interpretation does not constrain syntax"
+    },
+    {
+      "id": "bom",
+      "readsHex": [
+        "ef",
+        "bbbf646174613a",
+        "e2",
+        "82ac0a0a"
+      ],
+      "end": "clean",
+      "expected": "valid",
+      "reason": "Split leading BOM and euro sign"
+    },
+    {
+      "id": "unicode-separator",
+      "readsHex": [
+        "646174613a78e280a8790a0a"
+      ],
+      "end": "clean",
+      "expected": "valid",
+      "reason": "U+2028 remains field content"
+    },
+    {
+      "id": "comment",
+      "readsHex": [
+        "3a70696e670a0a"
+      ],
+      "end": "clean",
+      "expected": "valid",
+      "reason": "Comment-only block"
+    },
+    {
+      "id": "incomplete-block",
+      "readsHex": [
+        "646174613a780a"
+      ],
+      "end": "clean",
+      "expected": "SSE-06",
+      "reason": "Missing final blank line"
+    },
+    {
+      "id": "incomplete-line",
+      "readsHex": [
+        "646174613a78"
+      ],
+      "end": "clean",
+      "expected": "SSE-06",
+      "reason": "Missing line and block ending"
+    },
+    {
+      "id": "open-block",
+      "readsHex": [
+        "646174613a780a"
+      ],
+      "end": "cut",
+      "expected": "inconclusive",
+      "reason": "Same bytes as incomplete-block, no final end"
+    },
+    {
+      "id": "invalid-utf8",
+      "readsHex": [
+        "646174613aff0a0a"
+      ],
+      "end": "clean",
+      "expected": "SSE-04",
+      "reason": "No silent replacement"
+    },
+    {
+      "id": "truncated-scalar",
+      "readsHex": [
+        "646174613ae2"
+      ],
+      "end": "clean",
+      "expected": "SSE-04",
+      "reason": "Confirmed end inside a scalar"
+    },
+    {
+      "id": "split-scalar",
+      "readsHex": [
+        "646174613ae2"
+      ],
+      "end": "cut",
+      "expected": "inconclusive",
+      "reason": "Reader stopped before completion"
+    },
+    {
+      "id": "invalid-prefix",
+      "readsHex": [
+        "646174613aff"
+      ],
+      "end": "cut",
+      "expected": "SSE-04",
+      "reason": "Already invalid before cut"
+    },
+    {
+      "id": "reset",
+      "readsHex": [
+        "646174613a780a0a"
+      ],
+      "end": "reset",
+      "expected": "inconclusive",
+      "reason": "No complete stream claim after a transport error"
+    }
+  ]
+}

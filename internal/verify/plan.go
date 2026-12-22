@@ -1,0 +1,133 @@
+package verify
+
+import (
+	"strings"
+
+	"github.com/SuppieRK/rfc-tests/contracts"
+)
+
+// A selected rule must have a finding or an explicit coverage gap.
+// Keep this list aligned with the inventory and the assertion sites.
+var plannedRules = map[string][]string{
+	"http": strings.Fields(`
+    R9110-6.6.1-01.01 R9110-6.6.1-02.01
+    R9110-10.2.1-01.01 R9110-13.1.1-01.03 R9110-13.1.2-01.03 R9110-13.1.2-02.02
+    R9110-14.2-04.01 R9110-14.2-07.01 R9110-14.4-02.01 R9110-14.4-02.02
+    R9110-14.4-02.03 R9110-14.4-03.02 R9110-15-01.01 R9110-15.2-01.01
+    R9110-15.2-01.02 R9110-15.3.5-01.02 R9110-15.3.6-01.02 R9110-15.3.7-01.01
+    R9110-15.3.7-01.02 R9110-15.3.7-01.03 R9110-15.3.7-01.04 R9110-15.3.7-01.05
+    R9110-15.3.7-01.06 R9110-15.3.7-03.01 R9110-15.3.7.1-01.01 R9110-15.3.7.1-01.02
+    R9110-15.4.5-01.02 R9110-15.4.5-04.01 R9110-15.4.5-05.01 R9110-15.4.5-06.01
+    R9110-15.4.5-07.01 R9110-15.4.5-08.01 R9110-15.4.5-09.01 R9110-5.6.7-01.01
+    R9110-5.6.7-01.02 R9110-6.1-01.02 R9110-7.6.1-01.01 R9110-7.6.1-02.01
+    R9110-8.6-01.01 R9110-8.6-03.02 R9110-8.6-04.02 R9110-8.6-08.01
+    R9110-8.6-09.01 R9110-8.8.3-01.01 R9110-9.1-05.01 R9110-9.1-06.01
+    R9110-9.3.2-01.01 R9112-10.1-01.01 R9112-10.1-01.02 R9112-10.2-01.01
+    R9112-2.1-01.01 R9112-2.2-03.01 R9112-2.2-05.01 R9112-2.2-06.01
+    R9112-2.2-08.01 R9112-2.2-08.02 R9112-2.3-01.01 R9112-3-01.01
+    R9112-3-03.01 R9112-3-04.01 R9112-3-05.01 R9112-3.1-01.01
+    R9112-3.2-01.01 R9112-3.2-02.01 R9112-3.2-03.01 R9112-3.2-04.01
+    R9112-3.2-04.02 R9112-3.2-04.03 R9112-3.2.1-01.01 R9112-3.2.2-03.01
+    R9112-3.2.4-01.01 R9112-4-01.01 R9112-4-02.01 R9112-5-01.01
+    R9112-5.1-02.01 R9112-5.2-01.01 R9112-6-01.02 R9112-6.1-01.01
+    R9112-6.1-02.01 R9112-6.1-03.01 R9112-6.1-06.01 R9112-6.1-06.02
+    R9112-6.1-07.01 R9112-6.2-01.01 R9112-6.3-01.01 R9112-6.3-01.02
+    R9112-6.3-01.03 R9112-6.3-01.04 R9112-6.3-04.01 R9112-6.3-06.01
+    R9112-6.3-07.01 R9112-6.3-07.03 R9112-6.3-07.04 R9112-6.3-08.01
+    R9112-6.3-11.01 R9112-6.3-11.02 R9112-7.1-01.01 R9112-7.1-02.01
+    R9112-7.1.1-01.01 R9112-7.4-01.01 R9112-7.4-01.02 R9112-7.4-01.03
+    R9112-7.4-02.01 R9112-7.4-02.02 R9112-9-01.01 R9112-9.1-01.01
+    R9112-9.2-01.01 R9112-9.3-01.01 R9112-9.3-02.01 R9112-9.3-02.02
+    R9112-9.3-02.03 R9112-9.3-02.04 R9112-9.3-03.01 R9112-9.3-04.01
+    R9112-9.3.2-02.01 R9112-9.5-02.01 R9112-9.6-01.01 R9112-9.6-02.01
+    R9112-9.6-03.01 R9112-9.6-04.01 R9112-9.6-05.02 R9112-9.7-01.01
+    R9112-9.8-02.01 R9112-B.1-01.02 R9112-B.6-01.01
+`),
+	"uri": strings.Fields(`
+    R9112-3.3-02.01 R9112-3.3-03.01 R9112-3.3-04.01 R9112-3.3-05.01
+    R9112-3.3-05.03
+`),
+	"alternate": strings.Fields(`
+    R9112-3.2.2-02.01 R9112-3.3-01.01
+`),
+	"busy": strings.Fields(`
+    R9112-9.5-04.01
+`),
+	"message": strings.Fields(`
+    R9112-10.1-01.03
+`),
+	"echo": strings.Fields(`
+    R9110-10.1.1-01.02 R9110-10.1.1-04.01 R9110-10.1.1-04.02 R9110-10.1.1-06.01
+    R9112-6-01.01 R9112-6.1-08.01 R9112-6.3-07.02 R9112-6.3-08.01
+    R9112-6.3-09.01 R9112-6.3-09.02 R9112-6.3-10.01 R9112-7-01.01
+    R9112-7.1-03.01 R9112-7.1-04.01 R9112-7.1.1-02.01 R9112-7.2-01.01
+    R9112-7.2-01.02 R9112-8-01.01 R9112-9.3-04.02 R9112-9.6-05.01
+    R9112-B.5-01.01
+`),
+	"field": strings.Fields(`
+    R9110-5.1-01.01 R9112-1.2-02.01 R9112-2.2-04.01 R9112-2.2-07.01
+    R9112-5.1-01.02 R9112-5.2-02.01
+`),
+}
+
+// Apply fixture and transport choices before accounting for coverage.
+func selectedRule(j contracts.Job, id string) bool {
+	switch id {
+	case "R9110-6.6.1-01.01":
+		return j.Fixture.HasClock != nil && *j.Fixture.HasClock
+	case "R9110-6.6.1-02.01":
+		return j.Fixture.HasClock != nil && !*j.Fixture.HasClock
+	case "R9112-9.7-01.01", "R9112-9.8-02.01":
+		return j.Binding.Transport == "tls/tcp"
+	case "R9112-9.6-05.02", "R9112-9.6-05.01", "R9112-6.3-09.01", "R9112-6.3-09.02", "R9112-8-01.01":
+		return j.Binding.Transport == "tcp"
+	case "R9112-3-03.01":
+		return j.Fixture.LongestMethodBytes > 0
+	case "R9112-3-04.01":
+		return j.Fixture.TargetLimitBytes > 0
+	case "R9112-3.2.2-02.01", "R9112-3.3-01.01":
+		return j.Fixture.AlternateAuthority != ""
+	case "R9112-9.3-03.01":
+		return j.Fixture.NonPersistent
+	case "R9112-9-01.01", "R9112-9.1-01.01", "R9112-9.3-02.02", "R9112-9.3-04.01", "R9112-9.3.2-02.01":
+		return !j.Fixture.NonPersistent
+	}
+	return true
+}
+
+// Track coverage separately from failure counts. A passing observation
+// and a failing one for the same rule still count as one violation.
+func (r *Report) summarize(jobs []contracts.Job) {
+	type key struct {
+		scope int
+		rule  string
+	}
+	covered, failed := map[key]bool{}, map[key]bool{}
+	for _, f := range r.Findings {
+		k := key{f.Scope, f.Rule}
+		covered[k] = true
+		if f.Outcome == "fail" && !failed[k] {
+			r.Violations[f.Standard]++
+			failed[k] = true
+		}
+	}
+	for _, g := range r.Gaps {
+		covered[key{g.Scope, g.Rule}] = true
+	}
+	for i, j := range jobs {
+		if j.Category != "http1" {
+			continue
+		}
+		scope := r.Scopes[i]
+		for _, id := range plannedRules[scope.Mode] {
+			if !selectedRule(j, id) || covered[key{i, id}] {
+				continue
+			}
+			if scope.Gate == "blocked" {
+				r.gap(i, id, "blocked", scope.Reason)
+			} else {
+				r.gap(i, id, "not-exercised", "No observation exercised this rule in the selected scope")
+			}
+		}
+	}
+}

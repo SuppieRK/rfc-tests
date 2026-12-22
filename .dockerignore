@@ -1,0 +1,14 @@
+**
+!go.mod
+!go.sum
+!cmd/
+!cmd/**
+!internal/
+!internal/**
+!contracts/
+!contracts/**
+!testdata/
+!testdata/origin/
+!testdata/origin/**
+!testdata/static/
+!testdata/static/file

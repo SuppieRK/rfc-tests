@@ -1,0 +1,321 @@
+package verify
+
+import (
+	"bytes"
+	"fmt"
+	"net/http"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+var entityTag = regexp.MustCompile(`^(W/)?"[^\x00-\x20\x22\x7f]*"$`)
+
+func (a audit) headers(m message, hasClock *bool) {
+	line := strconv.QuoteToASCII(m.line)
+	a.check("R9110-15-01.01", "Three digits in 100-599", fmt.Sprint(m.code), m.code >= 100 && m.code <= 599)
+	a.check("R9112-2.1-01.01", "All response head lines terminated with CRLF", fmt.Sprintf("CRLF %t", m.crlf), m.crlf)
+	a.check("R9112-2.2-03.01", "No bare CR outside content", fmt.Sprintf("Bare CR %t", m.bareCR), !m.bareCR)
+	a.check("R9112-2.2-06.01", "No whitespace before first field", fmt.Sprintf("Leading space %t", m.firstSpace), !m.firstSpace)
+	a.check("R9112-2.3-01.01", "HTTP/ and one decimal digit each side of the period", m.version, len(m.version) == 8 && strings.HasPrefix(m.version, "HTTP/") && m.version[6] == '.' && digits(m.version[5:6]+m.version[7:]))
+	if m.version == "HTTP/1.1" || m.version == "HTTP/1.0" {
+		normalized := "HTTP/1.1" + m.line[len("HTTP/1.1"):] + "\r\n"
+		a.check(statusLine, "Version SP status SP optional phrase and CRLF", line, m.statusCRLF && validStatus([]byte(normalized), m.code))
+		if len(m.line) == 12 || len(m.line) == 13 && m.line[12] == ' ' {
+			a.check("R9112-4-02.01", "Space after code when reason is absent", line, len(m.line) == 13)
+		}
+	}
+	a.check("R9112-5-01.01", "Token field names, colon and permitted value octets", fmt.Sprintf("Field grammar valid %t", m.goodFields), m.goodFields)
+	a.check("R9112-5.2-01.01", "No obsolete folding", fmt.Sprintf("Folded %t", m.folded), !m.folded)
+	// RFC 9110 section 8.8.3. Preserve case and opaque high octets.
+	if tags := m.fields.Values("ETag"); len(tags) > 0 {
+		a.check("R9110-8.8.3-01.01", "One quoted opaque tag with optional W/ prefix", strconv.QuoteToASCII(tags[0]), len(tags) == 1 && entityTag.MatchString(tags[0]))
+	}
+	// RFC 9110 section 6.6.1. The clock prerequisite comes from the
+	// target configuration. Date syntax alone cannot establish it.
+	if hasClock != nil {
+		present := len(m.fields.Values("Date")) != 0
+		seen := fmt.Sprintf("Status %d, Date present %t", m.code, present)
+		if !*hasClock {
+			a.check("R9110-6.6.1-02.01", "Omit Date without a clock", seen, !present)
+		} else if m.code >= 200 && m.code < 500 {
+			a.check("R9110-6.6.1-01.01", "Include Date with a clock", seen, present)
+		}
+	}
+	if d := m.fields.Get("Date"); len(m.fields.Values("Date")) > 0 {
+		parsed, err := time.Parse(http.TimeFormat, d)
+		a.check("R9110-5.6.7-01.01", "IMF-fixdate", d, err == nil && parsed.Format(http.TimeFormat) == d)
+		a.check("R9110-5.6.7-01.02", "No additional whitespace in date", d, strings.Count(d, " ") == 5 && !strings.Contains(d, "\t"))
+	}
+	if m.code == 405 {
+		var allow []string
+		for _, v := range m.fields.Values("Allow") {
+			for _, method := range strings.Split(v, ",") {
+				allow = append(allow, strings.TrimSpace(method))
+			}
+		}
+		a.check("R9110-10.2.1-01.01", "Allow on 405 includes the known GET method", fmt.Sprint(allow), slices.Contains(allow, "GET"))
+	}
+	cl := m.fields.Values("Content-Length")
+	te := list(m.fields, "Transfer-Encoding")
+	if len(cl) > 0 {
+		a.check("R9110-8.6-01.01", "One nonnegative decimal length", fmt.Sprint(cl), len(cl) == 1 && digits(cl[0]))
+	}
+	if len(te) > 0 {
+		a.check("R9112-6.2-01.01", "No Content-Length with Transfer-Encoding", fmt.Sprint(cl), len(cl) == 0)
+		chunkCount := 0
+		for _, coding := range te {
+			if coding == "chunked" {
+				chunkCount++
+			}
+		}
+		a.check("R9112-6.1-02.01", "No repeated chunked transfer coding", fmt.Sprint(te), chunkCount <= 1)
+	}
+	if m.code < 200 {
+		a.check("R9112-6.1-06.01", "No Transfer-Encoding in 1xx", fmt.Sprint(te), len(te) == 0)
+		a.check("R9110-8.6-08.01", "No Content-Length in 1xx", fmt.Sprint(cl), len(cl) == 0)
+	}
+	if m.code == 204 {
+		a.check("R9112-6.1-06.02", "No Transfer-Encoding in 204", fmt.Sprint(te), len(te) == 0)
+		a.check("R9110-8.6-09.01", "No Content-Length in 204", fmt.Sprint(cl), len(cl) == 0)
+	}
+	for _, name := range []string{"Keep-Alive", "Upgrade", "TE"} {
+		if m.fields.Values(name) != nil {
+			a.check("R9110-7.6.1-01.01", "Nominate "+name+" in Connection", fmt.Sprint(list(m.fields, "Connection")), slices.Contains(list(m.fields, "Connection"), strings.ToLower(name)))
+		}
+	}
+	if options := list(m.fields, "Connection"); len(options) > 0 {
+		ok := true
+		for _, v := range options {
+			if slices.Contains([]string{"content-type", "content-encoding", "content-language", "content-location", "content-range", "cache-control", "etag"}, v) {
+				ok = false
+			}
+		}
+		a.check("R9110-7.6.1-02.01", "No end-to-end representation metadata as connection options", fmt.Sprint(options), ok)
+	}
+}
+
+func (a audit) response(x observation, method string, legacy bool) {
+	for n, m := range x.interim {
+		sub := a
+		sub.scenario += fmt.Sprintf("-interim-%d", n+1)
+		sub.headers(m, x.hasClock)
+		sub.check("R9112-6.3-01.02", "Next response immediately follows interim headers", "Next status line parsed", true)
+		sub.check("R9110-15.2-01.02", "No content before the next response", "Next status line parsed", true)
+	}
+	a.headers(x.message, x.hasClock)
+	if len(x.interim) > 0 {
+		a.check("R9112-9.2-01.01", "Interim responses precede final status", x.line, x.code >= 200)
+	}
+	if legacy {
+		// RFC 9112 section 9.3, final alternative. No HTTP/1.0 keep-alive was requested.
+		a.closure("R9112-9.3-02.04", x, method)
+		a.check("R9110-15.2-01.01", "No 1xx response to HTTP/1.0", fmt.Sprint(len(x.interim)), len(x.interim) == 0 && x.code >= 200)
+		a.check("R9112-6.1-07.01", "No transfer coding sent to HTTP/1.0", fmt.Sprint(x.fields.Values("Transfer-Encoding")), x.fields.Values("Transfer-Encoding") == nil)
+	}
+	if x.code == 101 {
+		return
+	}
+	// RFC 9112 section 9.5. Only a peer-reported timeout is evidence.
+	// A local deadline says nothing about a server timeout.
+	if x.code == 408 {
+		if x.end == orderlyEOF {
+			a.recommend("R9112-9.5-02.01", "Gracefully close on timeout", "408 and orderly EOF", true)
+		} else {
+			a.block("R9112-9.5-02.01", "No graceful end established after 408")
+		}
+	}
+	signals := slices.Contains(list(x.fields, "Connection"), "close")
+	if x.nonPersistent && x.code >= 200 {
+		a.check("R9112-9.3-03.01", "Include close in a nonpersistent final response", fmt.Sprint(x.fields.Values("Connection")), signals)
+	}
+	if !legacy {
+		a.closure("R9112-9.6-02.01", x, method)
+		a.recommend("R9112-9.6-03.01", "Repeat close in final Connection", fmt.Sprint(x.fields.Values("Connection")), signals)
+	}
+	// RFC 9112 section 9.6. A close option directly signals intent.
+	// Without a signal, EOF alone cannot establish that closure was planned.
+	if signals {
+		a.recommend("R9112-9.6-01.01", "Signal planned closure", "Connection includes close", true)
+		a.closure("R9112-9.6-04.01", x, method)
+	}
+	if x.ended(method) {
+		if !legacy {
+			a.check("R9112-9.3-02.01", "Disable persistence after close", "Connection ended", true)
+		}
+		if legacy {
+			a.check("R9112-9.3-02.03", "No persistence without HTTP/1.0 keep-alive", "Connection ended", true)
+		}
+	}
+	te := list(x.fields, "Transfer-Encoding")
+	if !legacy {
+		if len(te) == 0 {
+			a.check("R9112-7.4-01.01", "No coding is acceptable", "Uncoded response", true)
+		} else if len(te) == 1 && te[0] == "chunked" {
+			a.check("R9112-7.4-01.02", "Chunked is acceptable on HTTP/1.1", "Chunked response", true)
+		}
+		a.check("R9112-7.4-01.03", "Absent TE permits only chunked or no coding", fmt.Sprint(te), len(te) == 0 || len(te) == 1 && te[0] == "chunked")
+	}
+	empty := ""
+	switch {
+	case method == "HEAD":
+		empty = "R9112-6.3-01.01"
+	case x.code == 204:
+		empty = "R9112-6.3-01.03"
+	case x.code == 304:
+		empty = "R9112-6.3-01.04"
+	}
+	if empty != "" {
+		if !x.ended(method) && len(x.body) == 0 {
+			a.block(empty, "no final boundary")
+			return
+		}
+		seen := fmt.Sprintf("%d octets after headers", len(x.body))
+		a.check(empty, "End at header terminator", seen, len(x.body) == 0)
+		a.check("R9112-6-01.02", "Honor bodyless method or status", seen, len(x.body) == 0)
+		if x.code == 204 {
+			a.check("R9110-15.3.5-01.02", "No content in 204", seen, len(x.body) == 0)
+		}
+		if x.code == 304 {
+			a.check("R9110-15.4.5-01.02", "No content in 304", seen, len(x.body) == 0)
+		}
+		return
+	}
+	// An early EOF can disprove a declared length or chunk boundary.
+	if x.end != orderlyEOF && !x.ended(method) {
+		return
+	}
+	// RFC 9110 section 15.3.6 prohibits content, while a zero-length
+	// chunked body still has framing octets on the wire.
+	if x.code == 205 {
+		body, err := x.content(1)
+		if err != nil {
+			a.block("R9110-15.3.6-01.02", err.Error())
+		} else {
+			a.check("R9110-15.3.6-01.02", "No decoded content", fmt.Sprintf("Content present %t", len(body) > 0), len(body) == 0)
+		}
+	}
+	if len(te) > 0 {
+		if te[len(te)-1] == "chunked" {
+			chunks := checkChunks(x.body)
+			if len(te) == 1 {
+				a.check("R9112-6.1-01.01", "Single declared chunked coding matches message", chunks.detail, chunks.dataOK && chunks.endOK)
+			}
+			if chunks.dataOK && chunks.endOK {
+				a.recommend("R9112-6.3-11.02", "Use explicit length or coding", "Delimited by chunked coding", true)
+			}
+			if chunks.extension {
+				a.check("R9112-7.1.1-01.01", "Named chunk extensions with optional token or quoted values", fmt.Sprintf("Extension syntax valid %t", !chunks.badExt), !chunks.badExt)
+			}
+			if chunks.positive {
+				a.check("R9112-7.1-01.01", "Valid chunk sizes, data and CRLF", chunks.detail, chunks.dataOK)
+			}
+			if chunks.dataOK {
+				a.check("R9112-7.1-02.01", "Zero chunk, trailer section and final CRLF", chunks.detail, chunks.endOK)
+			}
+			a.check("R9112-6.3-04.01", "Complete chunked body", chunks.detail, chunks.endOK && chunks.dataOK)
+		} else {
+			a.check("R9112-6.1-03.01", "Final chunked coding or close", "Connection closed", true)
+			a.check("R9112-6.3-06.01", "Non-chunked final coding delimited by closure", "EOF", true)
+		}
+		return
+	}
+	if x.fields.Values("Content-Length") == nil {
+		a.check("R9112-6.3-11.01", "Connection closure delimits response", "Clean EOF", true)
+		a.check("R9110-6.1-01.02", "Complete at clean connection close", "Clean EOF", true)
+	} else if cl := x.fields.Get("Content-Length"); digits(cl) {
+		n, err := strconv.ParseUint(cl, 10, 64)
+		if err == nil && n == uint64(len(x.body)) {
+			a.recommend("R9112-6.3-11.02", "Use explicit length or coding", "Delimited by Content-Length", true)
+		}
+		a.check("R9112-6.3-08.01", "Content-Length "+cl, fmt.Sprintf("%d body octets", len(x.body)), err == nil && n == uint64(len(x.body)))
+	}
+}
+
+type chunkResult struct {
+	positive, dataOK, endOK bool
+	extension, badExt       bool
+	detail                  string
+}
+
+// RFC 9112 section 7.1.1. BWS may surround the delimiters. A quoted
+// semicolon is part of the value, not the next extension.
+const tokenPattern = "[!#$%&'*+.^_" + string(rune(96)) + "|~0-9A-Za-z-]+"
+const quotedPattern = "\"(?:[^\"\\\\\\x00-\\x08\\x0a-\\x1f\\x7f]|\\\\[^\\x00-\\x08\\x0a-\\x1f\\x7f])*\""
+
+var extensions = regexp.MustCompile("^([ \t]*;[ \t]*" + tokenPattern + "([ \t]*=[ \t]*(" + tokenPattern + "|" + quotedPattern + "))?)+$")
+
+func checkChunks(body []byte) chunkResult {
+	c := chunkResult{dataOK: true, detail: "Missing terminal chunk"}
+	for len(body) > 0 {
+		line, tail, ok := bytes.Cut(body, []byte("\r\n"))
+		size, _, ext := strings.Cut(string(line), ";")
+		if ext {
+			c.extension = true
+			size = strings.TrimRight(size, " \t")
+			if !extensions.Match(line[len(size):]) {
+				c.badExt = true
+			}
+		}
+		n, err := strconv.ParseUint(size, 16, 64)
+		if !ok || err != nil {
+			c.dataOK = false
+			c.detail = "Invalid chunk size line"
+			return c
+		}
+		if n == 0 {
+			// Trailer fields terminate at the first empty line.
+			for {
+				field, rest, found := bytes.Cut(tail, []byte("\r\n"))
+				if !found {
+					c.detail = "Missing trailer terminator"
+					return c
+				}
+				if len(field) == 0 {
+					c.endOK = len(rest) == 0
+					c.detail = fmt.Sprintf("Terminal chunk, %d excess octets", len(rest))
+					return c
+				}
+				name, _, ok := strings.Cut(string(field), ":")
+				if !ok || !token(name) {
+					c.detail = "Invalid trailer name"
+					return c
+				}
+				tail = rest
+			}
+		}
+		c.positive = true
+		if n > uint64(len(tail)) || !bytes.HasPrefix(tail[n:], []byte("\r\n")) {
+			c.dataOK = false
+			c.detail = "Chunk length or terminator mismatch"
+			return c
+		}
+		body = tail[n+2:]
+	}
+	return c
+}
+
+// RFC 9110 sections 15.3.7 and 15.4.5 require the same six fields
+// when they would have been included in the corresponding 200.
+func (a audit) requiredMetadata(get, x observation) {
+	for _, h := range []struct{ name, partial, unchanged string }{
+		{"Date", "R9110-15.3.7-01.01", "R9110-15.4.5-05.01"},
+		{"Cache-Control", "R9110-15.3.7-01.02", "R9110-15.4.5-08.01"},
+		{"ETag", "R9110-15.3.7-01.03", "R9110-15.4.5-06.01"},
+		{"Expires", "R9110-15.3.7-01.04", "R9110-15.4.5-09.01"},
+		{"Content-Location", "R9110-15.3.7-01.05", "R9110-15.4.5-04.01"},
+		{"Vary", "R9110-15.3.7-01.06", "R9110-15.4.5-07.01"},
+	} {
+		if get.fields.Values(h.name) == nil {
+			continue
+		}
+		id := h.partial
+		if x.code == 304 {
+			id = h.unchanged
+		}
+		present := x.fields.Values(h.name) != nil
+		a.check(id, "Include "+h.name, fmt.Sprintf("Present %t", present), present)
+	}
+}

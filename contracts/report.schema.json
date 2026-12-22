@@ -1,0 +1,681 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Origin conformance report",
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]*$"
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "category": {
+          "enum": [
+            "http1",
+            "http2",
+            "http3",
+            "websocket",
+            "sse"
+          ]
+        },
+        "endpoint": {
+          "$ref": "#/$defs/id"
+        },
+        "path": {
+          "$ref": "#/$defs/path"
+        },
+        "protocol": {
+          "enum": [
+            "HTTP/1.1",
+            "HTTP/2",
+            "HTTP/3"
+          ]
+        },
+        "gate": {
+          "enum": [
+            "ready",
+            "blocked"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "mode": {
+          "enum": [
+            "upgrade",
+            "extended-connect",
+            "finite",
+            "prefix",
+            "capacity",
+            "http",
+            "echo",
+            "field",
+            "uri",
+            "alternate",
+            "busy",
+            "message"
+          ]
+        },
+        "observedProtocol": {
+          "enum": [
+            "HTTP/1.1",
+            "HTTP/2",
+            "HTTP/3",
+            null
+          ]
+        }
+      },
+      "required": [
+        "category",
+        "endpoint",
+        "path",
+        "protocol",
+        "gate",
+        "reason",
+        "evidence",
+        "mode",
+        "observedProtocol"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "category": {
+                "const": "http1"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "protocol": {
+                "const": "HTTP/1.1"
+              },
+              "mode": {
+                "enum": [
+                  "http",
+                  "echo",
+                  "field",
+            "uri",
+            "alternate",
+            "busy",
+            "message"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "category": {
+                "const": "http2"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "protocol": {
+                "const": "HTTP/2"
+              },
+              "mode": {
+                "const": "http"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "category": {
+                "const": "http3"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "protocol": {
+                "const": "HTTP/3"
+              },
+              "mode": {
+                "const": "http"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "category": {
+                "const": "sse"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "mode": {
+                "enum": [
+                  "finite",
+                  "prefix",
+                  "capacity"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "category": {
+                "const": "websocket"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "mode": {
+                "enum": [
+                  "upgrade",
+                  "extended-connect"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "upgrade"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "protocol": {
+                "const": "HTTP/1.1"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "extended-connect"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "protocol": {
+                "enum": [
+                  "HTTP/2",
+                  "HTTP/3"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "gate": {
+                "const": "ready"
+              },
+              "protocol": {
+                "const": "HTTP/1.1"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "observedProtocol": {
+                "const": "HTTP/1.1"
+              },
+              "evidence": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "gate": {
+                "const": "ready"
+              },
+              "protocol": {
+                "const": "HTTP/2"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "observedProtocol": {
+                "const": "HTTP/2"
+              },
+              "evidence": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "gate": {
+                "const": "ready"
+              },
+              "protocol": {
+                "const": "HTTP/3"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "observedProtocol": {
+                "const": "HTTP/3"
+              },
+              "evidence": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "path": {
+      "type": "string",
+      "pattern": "^/([^/#\\s][^#\\s]*)?$"
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scope": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "standard": {
+          "enum": [
+            "RFC",
+            "WHATWG-HTML"
+          ]
+        },
+        "rule": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scenario": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expected": {
+          "type": "string",
+          "minLength": 1
+        },
+        "observed": {
+          "type": "string",
+          "minLength": 1
+        },
+        "producer": {
+          "type": "string",
+          "minLength": 1
+        },
+        "case": {
+          "type": "string",
+          "minLength": 1
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true,
+          "minItems": 1
+        },
+        "outcome": {
+          "enum": [
+            "pass",
+            "fail",
+            "warning",
+            "info"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "scope",
+        "standard",
+        "rule",
+        "source",
+        "scenario",
+        "expected",
+        "observed",
+        "producer",
+        "case",
+        "evidence",
+        "outcome",
+        "reason"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "standard": {
+                "const": "RFC"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "rule": {
+                "pattern": "^[RU][0-9]+-"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "standard": {
+                "const": "WHATWG-HTML"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "rule": {
+                "enum": [
+                  "SSE-01",
+                  "SSE-02",
+                  "SSE-03",
+                  "SSE-04",
+                  "SSE-05",
+                  "SSE-06",
+                  "SSE-07"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "rule": {
+                "const": "SSE-01"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "outcome": {
+                "const": "info"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "rule": {
+                "const": "SSE-02"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "outcome": {
+                "const": "info"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "rule": {
+                "const": "SSE-07"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "pass",
+                  "info",
+                  "warning"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "gap": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scope": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rule": {
+          "type": "string",
+          "minLength": 1
+        },
+        "state": {
+          "enum": [
+            "blocked",
+            "unobservable",
+            "unimplemented",
+            "not-exercised",
+            "inapplicable",
+            "pending"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "scope",
+        "rule",
+        "state",
+        "reason"
+      ]
+    }
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "revision": {
+      "const": "report-1"
+    },
+    "synthetic": {
+      "type": "boolean"
+    },
+    "container": {
+      "$ref": "#/$defs/id"
+    },
+    "targetRevision": {
+      "type": "string",
+      "minLength": 1
+    },
+    "inventoryRevision": {
+      "type": "string",
+      "minLength": 1
+    },
+    "selection": {
+      "enum": [
+        "empty",
+        "selected"
+      ]
+    },
+    "scopes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/scope"
+      },
+      "uniqueItems": true
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/finding"
+      },
+      "uniqueItems": true
+    },
+    "gaps": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/gap"
+      },
+      "uniqueItems": true
+    },
+    "inventoryComplete": {
+      "description": "Whether the implementation covers the entire inventory. Independent of execution of the selected plan.",
+      "type": "boolean"
+    },
+    "complete": {
+      "description": "Whether the selected implemented plan finished without blocked work.",
+      "type": "boolean"
+    },
+    "violations": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "RFC": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "WHATWG-HTML": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "RFC",
+        "WHATWG-HTML"
+      ]
+    }
+  },
+  "required": [
+    "revision",
+    "synthetic",
+    "container",
+    "targetRevision",
+    "inventoryRevision",
+    "selection",
+    "scopes",
+    "findings",
+    "gaps",
+    "complete",
+    "violations"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "selection": {
+            "const": "empty"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "scopes": {
+            "maxItems": 0
+          },
+          "findings": {
+            "maxItems": 0
+          },
+          "gaps": {
+            "maxItems": 0
+          },
+          "complete": {
+            "const": false
+          },
+          "violations": {
+            "const": {
+              "RFC": 0,
+              "WHATWG-HTML": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "selection": {
+            "const": "selected"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "scopes": {
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "complete": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "scopes": {
+            "items": {
+              "properties": {
+                "gate": {
+                  "const": "ready"
+                }
+              }
+            }
+          },
+          "gaps": {
+            "items": {
+              "properties": {
+                "state": {
+                  "enum": [
+                    "unobservable",
+                    "unimplemented",
+                    "not-exercised",
+                    "inapplicable"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

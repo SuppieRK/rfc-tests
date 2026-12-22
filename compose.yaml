@@ -1,0 +1,25 @@
+services:
+  origin:
+    build:
+      context: .
+      target: fixture
+    healthcheck:
+      test: ["CMD", "/origin", "health"]
+      interval: 1s
+      timeout: 2s
+      retries: 10
+  validator:
+    build:
+      context: .
+      target: validator
+    depends_on:
+      origin:
+        condition: service_healthy
+    environment:
+      RFC_TESTS_FORMAT: ${RFC_TESTS_FORMAT:-json}
+    volumes:
+      - ./testdata/http1.json:/input/target.json:ro
+    command: ["verify", "--target", "/input/target.json"]
+networks:
+  default:
+    internal: true
