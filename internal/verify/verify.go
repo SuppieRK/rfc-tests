@@ -55,6 +55,7 @@ type Finding struct {
 	Reason   string   `json:"reason"`
 }
 type Gap struct {
+	Coverage       string   `json:"coverage"`
 	RelatedSources []string `json:"relatedSources,omitempty"`
 	Source         string   `json:"source"`
 	Scope          int      `json:"scope"`
@@ -84,13 +85,13 @@ func (r Report) ExitCode() int {
 	return 0
 }
 
-const inventoryRevision = "origin-wire-10"
+const inventoryRevision = "origin-wire-11"
 const statusLine = "R9112-4-01.01"
 const noBody = "R9110-9.3.2-01.01"
 const headLength = "R9110-8.6-03.02"
 
 func Run(ctx context.Context, t contracts.Target, jobs []contracts.Job, opt Options) Report {
-	r := Report{Revision: "report-3", FailOn: cmp.Or(opt.FailOn, "none"), Container: t.Container, TargetRevision: t.TargetRevision,
+	r := Report{Revision: "report-4", FailOn: cmp.Or(opt.FailOn, "none"), Container: t.Container, TargetRevision: t.TargetRevision,
 		InventoryRevision: inventoryRevision, Selection: "empty", Scopes: []Scope{}, Findings: []Finding{}, Gaps: []Gap{},
 		Violations: map[string]int{"RFC": 0, "WHATWG-HTML": 0}}
 	if len(jobs) == 0 {
@@ -139,9 +140,10 @@ func (r *Report) gap(i int, rule, state, reason string) {
 	details := rfctests.LookupRule(rule)
 	// A client failure describes the tool, never a protocol requirement.
 	if rule == "Autobahn" || strings.HasPrefix(rule, "Autobahn ") {
+		details.Coverage = "tool"
 		details.Source = "https://github.com/crossbario/autobahn-testsuite"
 	}
-	r.Gaps = append(r.Gaps, Gap{Scope: i, Rule: rule, State: state, Reason: reason, Source: details.Source, RelatedSources: details.RelatedSources})
+	r.Gaps = append(r.Gaps, Gap{Scope: i, Rule: rule, Coverage: details.Coverage, State: state, Reason: reason, Source: details.Source, RelatedSources: details.RelatedSources})
 	if state == "blocked" || state == "pending" {
 		r.Complete = false
 	}
@@ -169,11 +171,7 @@ func (r *Report) checkHead(ctx context.Context, opt Options, i int, j contracts.
 	} else {
 		a.check(noBody, "No response content", fmt.Sprintf("%d octets after the header section", len(head.body)), len(head.body) == 0)
 	}
-	// RFC 9110 section 9.1 concerns capability. A restriction on a single
-	// resource cannot disprove general HEAD support.
-	if head.code == 200 && head.ended("HEAD") && len(head.body) == 0 {
-		a.check("R9110-9.1-06.01", "Demonstrate HEAD support", "HEAD 200 without content", true)
-	}
+	a.headSupport(head.code, head.ended("HEAD") && len(head.body) == 0)
 	// RFC 9110 section 8.6, compare with the current public GET representation.
 	length := head.fields.Get(contentLength)
 	switch {
@@ -188,6 +186,18 @@ func (r *Report) checkHead(ctx context.Context, opt Options, i int, j contracts.
 			return
 		}
 		a.check(headLength, fmt.Sprintf("Content-Length equals %d", len(j.Fixture.IdentityHex)/2), "Content-Length "+length, n == uint64(len(j.Fixture.IdentityHex)/2))
+	}
+}
+
+// RFC 9110 sections 9.1 and 15.6.2. The control GET established the
+// representation. A resource-specific refusal cannot disprove support.
+func (a audit) headSupport(status int, empty bool) {
+	const rule = "R9110-9.1-06.01"
+	switch {
+	case status == 501:
+		a.check(rule, "Support HEAD", "HEAD returned 501 Not Implemented", false)
+	case status == 200 && empty:
+		a.check(rule, "Support HEAD", "HEAD 200 without content", true)
 	}
 }
 

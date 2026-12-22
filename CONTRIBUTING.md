@@ -7,7 +7,7 @@ Start with the [server requirements](README.md#server-image-checklist). Keep the
 ## Change a conformance check
 
 1. Link the requirement to its specification section in [RULES.md](RULES.md). Keep the rule ID stable, list each applicable suite and number the rows in order. The validator reads this file to build reports.
-2. Add a test that reproduces the expected verdict through the public verifier. Check the rule ID, scenario and outcome.
+2. Add a test that reproduces the expected verdict through the public verifier. Check the rule ID, scenario and outcome. Every Live or Partial rule needs a response that produces a failure or warning. Use Pass only when the evidence can only confirm behavior.
 3. Label the check with the RFC and section. Update the [plan](internal/verify/plan.go) when you add a rule. Report missing evidence as a gap.
 
 ## Validate changes
@@ -18,7 +18,7 @@ Run the following command from the repository root with Bash, Git, Go 1.27.5 or 
 bash scripts/validate.sh
 ```
 
-The [script](scripts/validate.sh) checks formatting, modules, Go vet and [lint rules](.golangci.yml). It runs race tests and requires at least 80% statement coverage per internal package. The complexity limit is 15. The coverage profile is `coverage.out`.
+The [script](scripts/validate.sh) checks formatting, modules, Go vet and [lint rules](.golangci.yml). It runs race tests, requires at least 80% statement coverage per internal package and checks that every Live or Partial rule produced a failure or warning in the verifier tests. The complexity limit is 15. The coverage profile is `coverage.out`.
 
 ## Run the Go CLI
 
@@ -81,12 +81,13 @@ The [Build workflow](.github/workflows/build.yml) repeats these checks and tests
 
 The [compatibility matrix](testdata/servers/Dockerfile) checks readiness, protocol, HEAD behavior and report fields. CI fails if the observed failures differ from the [reviewed list](testdata/servers/violations.json). These results apply only to the pinned samples.
 
-CI runs the four HTTP/1.1 samples below. Two additional jobs use the [nginx TLS configuration](testdata/servers/nginx.conf) with a temporary certificate. HTTP/2 must return a matching PING ACK. HTTP/3 must start its control stream with SETTINGS and send each setting ID at most once. Both jobs expect zero violations.
+CI runs the four HTTP/1.1 samples below. Two additional jobs use the [nginx TLS configuration](testdata/servers/nginx.conf) with a temporary certificate. HTTP/2 must return a matching PING ACK. HTTP/3 must start its control stream with SETTINGS and send each setting ID at most once. Both jobs require date, If-Range and multipart checks to pass and expect zero violations.
 
 | Sample | Observed behavior | Requirement |
 |---|---|---|
 | nginx | OPTIONS returned 405 without listing GET in Allow. | [RFC 9110 section 10.2.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.1) |
 | Node sample app and Jetty | A wildcard If-None-Match GET returned 200 for an existing file. The [Node sample app](testdata/servers/origin.mjs) omits conditional request handling. | [RFC 9110 section 13.1.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.2) requires 304. |
+| Jetty | GET returned 10 bytes. A GET with If-Modified-Since equal to Last-Modified returned 304 with Content-Length 0. | [RFC 9110 section 8.6](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.6) permits omission of Content-Length on 304. If present, it must equal the corresponding 200 length. |
 | Apache and Node | Duplicate or invalid Host fields received 200 with absolute-form targets. Node also returned 200 for origin-form. | [RFC 9112 section 3.2](https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2) requires 400. [Section 3.2.2](https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2.2) selects the authority from the absolute URI. We interpret that routing rule as independent of Host validation. |
 
 ## Publish a release

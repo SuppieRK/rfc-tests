@@ -42,6 +42,7 @@ func evaluate(t *testing.T, target contracts.Target, o Options) Report {
 	// Exercise the strict incomplete-work gate in protocol tests.
 	o.FailOn = "incomplete"
 	result := Run(context.Background(), target, jobs, o)
+	recordNegativeExamples(t, result)
 	b, err := json.Marshal(result)
 	if err != nil {
 		t.Fatal(err)

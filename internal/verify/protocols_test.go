@@ -226,18 +226,7 @@ func TestHTTP2(t *testing.T) {
 	for _, secure := range []bool{false, true} {
 		var calls atomic.Int32
 		target, opt := http2Fixture(t, "http2", secure, func(w http.ResponseWriter, q *http.Request) {
-			calls.Add(1)
-			if q.UserAgent() != "rfc-tests" {
-				t.Error("inconsistent selection", q.Method, q.UserAgent())
-			}
-			if q.ProtoMajor != 2 || q.Host != "app.example.test" {
-				t.Error(q.Proto, q.Host)
-			}
-			if q.Method == "HEAD" {
-				w.Header().Set("Content-Length", "9")
-				return
-			}
-			writeFixture(t, w, identity)
+			serveHTTP2File(t, w, q, &calls)
 		})
 		r := evaluate(t, target, opt)
 		if r.ExitCode() != 1 || calls.Load() != 3 {
@@ -248,6 +237,28 @@ func TestHTTP2(t *testing.T) {
 		expectRule(t, r, "R9113-3.4-02.01", "head", "pass")
 		expectRule(t, r, "R9113-6.7-02.01", "ping", "pass")
 	}
+}
+
+func serveHTTP2File(t *testing.T, w http.ResponseWriter, q *http.Request, calls *atomic.Int32) {
+	t.Helper()
+	if q.Header.Get("If-None-Match") == "" && q.Header.Get("Range") == "" {
+		calls.Add(1)
+	}
+	if q.UserAgent() != "rfc-tests" {
+		t.Error("inconsistent selection", q.Method, q.UserAgent())
+	}
+	if q.ProtoMajor != 2 || q.Host != "app.example.test" {
+		t.Error(q.Proto, q.Host)
+	}
+	if q.Header.Get("If-None-Match") == "*" {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	if q.Method == "HEAD" {
+		w.Header().Set("Content-Length", "9")
+		return
+	}
+	writeFixture(t, w, identity)
 }
 
 // RFC 9113 section 6.7. A peer PING is not an acknowledgement.
@@ -376,6 +387,10 @@ func TestHTTP3AndSSE(t *testing.T) {
 			w.WriteHeader(503)
 			return
 		}
+		if q.Header.Get("If-None-Match") == "*" {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
 		w.Header().Set("Content-Length", "10")
 		if q.Method == "GET" {
 			writeFixture(t, w, identity)
@@ -444,7 +459,7 @@ func TestWebSocket(t *testing.T) {
 		if tcp, ok := c.(*net.TCPConn); ok {
 			// The client can finish the close handshake before this half-close.
 			if err := tcp.CloseWrite(); err != nil {
-				if !errors.Is(err, syscall.ENOTCONN) {
+				if !errors.Is(err, syscall.ENOTCONN) && !connectionReset(err) {
 					t.Error(err)
 				}
 				return
@@ -501,14 +516,20 @@ func TestWebSocketHTTP3(t *testing.T) {
 // RFC 8441 section 5, mapped to HTTP/3 by RFC 9220 section 3.
 func TestWebSocketHTTP3OpeningFields(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	for _, name := range []string{"connection", "upgrade"} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct{ name, id string }{
+		{"connection", "R8441-5-02.01"},
+		{"upgrade", "R8441-5-02.01"},
+		{"sec-websocket-accept", "R8441-5-02.03"},
+		{"sec-websocket-protocol", "R6455-4.2.2-06.02"},
+		{"sec-websocket-extensions", "R6455-4.2.2-07.02"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			target, opt := rawHTTP3Fixture(t, "websocket", func(t *testing.T, conn *quic.Conn) {
-				serveConnect3(t, conn, name, nil)
+				serveConnect3(t, conn, tc.name, nil)
 			})
 			target.Suites["websocket"][0].Mode = "extended-connect"
 			r := evaluate(t, target, opt)
-			expectRule(t, r, "R8441-5-02.01", "ping", "fail")
+			expectRule(t, r, tc.id, "ping", "fail")
 		})
 	}
 }
@@ -648,11 +669,33 @@ func TestWebSocketBadAccept(t *testing.T) {
 
 // An HTTP/2 fixture writes its own response so no server library can
 // discard a forbidden field or rewrite its name before it reaches Run.
+func TestFramedStatusRules(t *testing.T) {
+	for _, tc := range []struct{ name, id string }{
+		{"103", "R9110-8.6-08.01"},
+		{"204", "R9110-8.6-09.01"},
+		{"204", "R9110-15.3.5-01.02"},
+		{"205", "R9110-15.3.6-01.02"},
+		{"600", "R9110-15-01.01"},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			s := wireRuleServer(t, tc.name)
+			defer s.Close()
+			expectRule(t, evaluate(t, protocolTarget(t, s, "http2", "HTTP/2"), Options{}), tc.id, "get", "fail")
+			target, opt := rawHTTP3Fixture(t, "http3", func(t *testing.T, c *quic.Conn) { serveWireFields3(t, c, tc.name) })
+			expectRule(t, evaluate(t, target, opt), tc.id, "get", "fail")
+		})
+	}
+}
+
 func TestHTTP2WireRules(t *testing.T) {
 	for _, tc := range []struct{ name, id string }{
 		{"connection", "R9113-8.2.2-01.01"},
 		{"uppercase", "R9113-8.2-01.01"},
+		{"unknown", "R9113-8.3-01.01"},
+		{"request", "R9113-8.3-01.02"},
+		{"trailer", "R9113-8.3-01.03"},
 		{"order", "R9113-8.3-01.04"},
+		{"status", "R9113-8.3.2-01.01"},
 		{"preface", "R9113-3.4-02.01"},
 		{"size", "R9113-4.1-02.01"},
 		{"first-size", "R9113-4.1-02.01"},
@@ -785,6 +828,9 @@ func writeWireResponse(f *http2.Framer, name string) error {
 	if err := f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndHeaders: true, BlockFragment: buf.Bytes()}); err != nil {
 		return err
 	}
+	if name == "trailer" {
+		return f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndHeaders: true, EndStream: true, BlockFragment: []byte{0x88}})
+	}
 	if name == "wrong-file" {
 		return f.WriteData(1, true, []byte("other"))
 	}
@@ -792,12 +838,24 @@ func writeWireResponse(f *http2.Framer, name string) error {
 }
 
 func wireResponseFields(name string) []hpack.HeaderField {
+	switch name {
+	case "103", "204":
+		return []hpack.HeaderField{{Name: ":status", Value: name}, {Name: "content-length", Value: "0"}}
+	case "205", "600":
+		return []hpack.HeaderField{{Name: ":status", Value: name}}
+	}
 	var fields []hpack.HeaderField
 	if name == "order" {
 		fields = append(fields, hpack.HeaderField{Name: "x-before", Value: "1"})
 	}
 	fields = append(fields, hpack.HeaderField{Name: ":status", Value: "200"})
 	switch name {
+	case "unknown":
+		fields = append(fields, hpack.HeaderField{Name: ":unknown", Value: "1"})
+	case "request":
+		fields = append(fields, hpack.HeaderField{Name: ":method", Value: "GET"})
+	case "status":
+		fields = append(fields, hpack.HeaderField{Name: ":status", Value: "200"})
 	case "connection", "wrong-file":
 		fields = append(fields, hpack.HeaderField{Name: "connection", Value: "close"})
 	case "uppercase":
@@ -985,13 +1043,16 @@ func serveHTTP3HeadData(t *testing.T, conn *quic.Conn) {
 }
 
 func writeHeaders3(stream io.Writer, name, value string) error {
+	return writeFields3(stream, []hpack.HeaderField{{Name: ":status", Value: "200"}, {Name: name, Value: value}})
+}
+
+func writeFields3(stream io.Writer, fields []hpack.HeaderField) error {
 	var buf bytes.Buffer
 	enc := qpack.NewEncoder(&buf)
-	if err := enc.WriteField(qpack.HeaderField{Name: ":status", Value: "200"}); err != nil {
-		return err
-	}
-	if err := enc.WriteField(qpack.HeaderField{Name: name, Value: value}); err != nil {
-		return err
+	for _, field := range fields {
+		if err := enc.WriteField(qpack.HeaderField{Name: field.Name, Value: field.Value}); err != nil {
+			return err
+		}
 	}
 	if err := enc.Close(); err != nil {
 		return err
@@ -1027,28 +1088,60 @@ func TestWebSocketHTTP3PeerCancel(t *testing.T) {
 	expectRule(t, r, "R6455-8.1-01.01", "6.3.1", "pass")
 }
 
-func TestForbiddenCloseCode(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
-		c, _, _, err := ws.UpgradeHTTP(q, w)
-		if err != nil {
+// RFC 6455 sections 5.2, 5.5 and 7.4.1. Script only server replies.
+func TestWebSocketFrameRules(t *testing.T) {
+	for _, tc := range []struct {
+		id    string
+		frame ws.Frame
+	}{
+		{"R6455-5.2-02.01", ws.Frame{Header: ws.Header{Fin: true, OpCode: ws.OpPong, Rsv: 1}}},
+		{"R6455-5.5-01.01", ws.NewFrame(ws.OpPong, true, make([]byte, 126))},
+		{"R6455-5.5-01.02", ws.NewFrame(ws.OpPong, false, nil)},
+		{"R6455-5.5.1-01.02", ws.NewCloseFrame([]byte{3})},
+		{"R6455-5.5.1-01.03", ws.NewCloseFrame([]byte{3, 232, 0xff})},
+		{"R6455-7.4.1-03.02", ws.NewCloseFrame([]byte{3, 237})}, // 1005
+		{"R6455-7.4.1-03.03", ws.NewCloseFrame([]byte{3, 238})}, // 1006
+		{"R6455-7.4.1-03.04", ws.NewCloseFrame([]byte{3, 247})}, // 1015
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			r := websocketReply(t, func(c net.Conn) {
+				if h, err := ws.ReadHeader(c); err == nil && h.OpCode == ws.OpPing {
+					if _, err = io.CopyN(io.Discard, c, h.Length); err == nil {
+						_ = ws.WriteFrame(c, tc.frame)
+					}
+				}
+			})
+			expectRule(t, r, tc.id, "ping", "fail")
+		})
+	}
+}
+
+// RFC 6455 sections 5.5.1 and 5.6. Decoding the echo precedes closure.
+func TestWebSocketEchoAndClose(t *testing.T) {
+	r := websocketReply(t, func(c net.Conn) {
+		text, fragmented := readFixtureMessage(c)
+		if string(text) != validText {
 			return
 		}
-		defer closeFixture(t, c)
-		header, err := ws.ReadHeader(c)
-		if err != nil {
+		if fragmented {
+			_ = wsutil.WriteServerText(c, []byte{0xff})
 			return
 		}
-		if _, err := io.CopyN(io.Discard, c, header.Length); err != nil {
-			return
+		_ = wsutil.WriteServerText(c, text)
+		_, _ = readFixtureMessage(c) // Deliberately omit the server's closing reply.
+	})
+	expectRule(t, r, "R6455-5.6-01.01", "6.2.3", "fail")
+	expectRule(t, r, "R6455-5.5.1-03.01", "unfragmented", "fail")
+}
+
+// RFC 6455 section 8.1. A fixed receipt is not a rejection of bad text.
+func TestWebSocketReceiptInsteadOfRejection(t *testing.T) {
+	r := websocketReply(t, func(c net.Conn) {
+		if data, _ := readFixtureMessage(c); len(data) > 0 {
+			_ = wsutil.WriteServerText(c, []byte("received"))
 		}
-		if err := ws.WriteFrame(c, ws.NewCloseFrame([]byte{3, 237})); err != nil {
-			t.Error(err)
-		}
-	}))
-	defer s.Close()
-	r := evaluate(t, protocolTarget(t, s, "websocket", "HTTP/1.1"), Options{})
-	expectRule(t, r, "R6455-7.4.1-03.02", "ping", "fail")
+	})
+	expectRule(t, r, "R6455-8.1-01.01", "6.3.1", "fail")
 }
 
 func expectCoverageGap(t *testing.T, r Report, id, state string) {
@@ -1064,11 +1157,12 @@ func expectCoverageGap(t *testing.T, r Report, id, state string) {
 func TestWebSocketMissingUpgrade(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
-		raw(t, w, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n\r\n")
+		raw(t, w, "HTTP/1.1 101 Switching Protocols\r\n\r\n")
 	}))
 	defer s.Close()
 	r := evaluate(t, protocolTarget(t, s, "websocket", "HTTP/1.1"), Options{})
 	expectRule(t, r, "R6455-4.2.2-08.02", "upgrade", "fail")
+	expectRule(t, r, "R6455-4.2.2-08.03", "upgrade", "fail")
 }
 
 // RFC 8441 section 5. The 2xx opening and the end of its specific stream
@@ -1135,4 +1229,159 @@ func endConnectStream(f *http2.Framer, c net.Conn, streamID uint32) error {
 	// Avoid a TCP reset while the verifier reads the stream reset.
 	_, _ = io.Copy(io.Discard, c)
 	return nil
+}
+
+// RFC 6455 sections 5.4 and 7.3. Only a protocol rejection after the
+// identical single-frame control distinguishes a fragmentation failure.
+func TestFragmentedMessageRejection(t *testing.T) {
+	for _, tc := range []struct {
+		status        ws.StatusCode
+		control, fail bool
+	}{
+		{ws.StatusProtocolError, true, true},
+		{ws.StatusInvalidFramePayloadData, true, true},
+		{ws.StatusNormalClosure, true, false},
+		{ws.StatusProtocolError, false, false},
+	} {
+		t.Run(fmt.Sprintf("%d-control-%t", tc.status, tc.control), func(t *testing.T) {
+			r := websocketReply(t, func(c net.Conn) {
+				text, fragmented := readFixtureMessage(c)
+				if string(text) != validText {
+					return
+				}
+				if !fragmented && tc.control {
+					_ = wsutil.WriteServerText(c, text)
+					echoMessages(c)
+					return
+				}
+				_ = ws.WriteFrame(c, ws.NewCloseFrame(ws.NewCloseFrameBody(tc.status, "")))
+			})
+			const id = "R6455-5.4-01.02"
+			if tc.fail {
+				expectRule(t, r, id, "6.2.3", "fail")
+			} else {
+				expectCoverageGap(t, r, id, "blocked")
+				expectFragmentGap(t, r, tc.control)
+			}
+		})
+	}
+}
+
+func expectFragmentGap(t *testing.T, r Report, matched bool) {
+	t.Helper()
+	for _, g := range r.Gaps {
+		if g.Rule == "R6455-5.4-01.02" && !strings.Contains(g.Reason, fmt.Sprintf("single-frame echo matched %t", matched)) {
+			t.Fatalf("missing control result: %v", g)
+		}
+	}
+}
+
+func websocketReply(t *testing.T, reply func(net.Conn)) Report {
+	t.Helper()
+	t.Setenv("PATH", t.TempDir())
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		c, _, _, err := ws.UpgradeHTTP(q, w)
+		if err != nil {
+			return
+		}
+		defer closeFixture(t, c)
+		reply(c)
+	}))
+	defer s.Close()
+	return evaluate(t, protocolTarget(t, s, "websocket", "HTTP/1.1"), Options{})
+}
+
+func readFixtureFrame(c net.Conn) (ws.Frame, bool) {
+	h, err := ws.ReadHeader(c)
+	if err != nil || h.Length < 0 || h.Length > 64 {
+		return ws.Frame{}, false
+	}
+	buf := make([]byte, h.Length)
+	if _, err = io.ReadFull(c, buf); err != nil {
+		return ws.Frame{}, false
+	}
+	ws.Cipher(buf, h.Mask, 0)
+	return ws.Frame{Header: h, Payload: buf}, true
+}
+
+func readFixtureMessage(c net.Conn) ([]byte, bool) {
+	var data []byte
+	for range 64 {
+		f, ok := readFixtureFrame(c)
+		if !ok {
+			return nil, false
+		}
+		data = append(data, f.Payload...)
+		if f.Header.Fin {
+			return data, f.Header.OpCode == ws.OpContinuation
+		}
+	}
+	return nil, false
+}
+
+// RFC 9114 sections 4.2 and 4.3. Use the same ordered field lists as
+// the HTTP/2 tests, encoded directly with QPACK.
+func TestHTTP3WireRules(t *testing.T) {
+	for _, tc := range []struct{ name, id string }{
+		{"uppercase", "R9114-4.2-01.01"},
+		{"unknown", "R9114-4.3-01.01"},
+		{"request", "R9114-4.3-01.02"},
+		{"trailer", "R9114-4.3-01.03"},
+		{"order", "R9114-4.3-02.01"},
+		{"status", "R9114-4.3.2-01.01"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target, opt := rawHTTP3Fixture(t, "http3", func(t *testing.T, c *quic.Conn) {
+				serveWireFields3(t, c, tc.name)
+			})
+			expectRule(t, evaluate(t, target, opt), tc.id, "get", "fail")
+		})
+	}
+}
+
+func serveWireFields3(t *testing.T, c *quic.Conn, name string) {
+	t.Helper()
+	s, err := c.AcceptStream(t.Context())
+	if err != nil {
+		return
+	}
+	defer closeFixture(t, s)
+	if _, err = io.Copy(io.Discard, s); err != nil {
+		return
+	}
+	fields := wireResponseFields(name)
+	if err = writeFields3(s, fields); err != nil {
+		t.Error(err)
+		return
+	}
+	if name == "204" || name == "205" {
+		writeFixture(t, s, "\x00\x01x")
+	}
+	if name == "trailer" {
+		if err = writeFields3(s, fields); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// RFC 6455 sections 5.4 and 7.4.1. The peer may signal a protocol error
+// on the first fragment before the rest of the text has arrived.
+func TestEarlyFragmentClose(t *testing.T) {
+	r := websocketReply(t, func(c net.Conn) {
+		f, ok := readFixtureFrame(c)
+		if !ok || f.Header.OpCode != ws.OpText {
+			return
+		}
+		if len(f.Payload) == 0 || f.Payload[0] != validText[0] {
+			return
+		}
+		if f.Header.Fin {
+			_ = wsutil.WriteServerText(c, f.Payload)
+			echoMessages(c)
+			return
+		}
+		_ = ws.WriteFrame(c, ws.NewCloseFrame(ws.NewCloseFrameBody(ws.StatusProtocolError, "")))
+		_, _ = io.Copy(io.Discard, c)
+	})
+	expectRule(t, r, "R6455-5.4-01.02", "6.2.3", "fail")
 }

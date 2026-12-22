@@ -43,7 +43,17 @@ func (x *exchange) addSection(fields []wireField) error {
 }
 
 // RFC 9113 sections 8.2 and 8.3, RFC 9114 sections 4.2 and 4.3.
-func (a audit) responseFrames(x exchange) {
+func (a audit) responseFrames(x exchange, err error) {
+	if len(x.data) > 0 || err == nil {
+		// RFC 9110 sections 15.3.5 and 15.3.6. A DATA payload is direct
+		// evidence even when the stream subsequently ends in error.
+		switch x.status {
+		case 204:
+			a.check("R9110-15.3.5-01.02", "No content in 204", fmt.Sprintf("%d observed bytes", len(x.data)), len(x.data) == 0)
+		case 205:
+			a.check("R9110-15.3.6-01.02", "No content in 205", fmt.Sprintf("%d observed bytes", len(x.data)), len(x.data) == 0)
+		}
+	}
 	prefix, order, connectionID := "R9113-8", "R9113-8.3-01.04", "R9113-8.2.2-01.01"
 	if x.protocol == protocolHTTP3 {
 		prefix, order, connectionID = "R9114-4", "R9114-4.3-02.01", "R9114-4.2-02.01"
@@ -101,7 +111,31 @@ func (a audit) responseSection(section fieldSection, prefix, order, connectionID
 	a.check(order, "Send pseudo-fields before regular fields", fmt.Sprintf("Late fields %q", late), len(late) == 0)
 	a.check(prefix+".3-01.01", "Only defined pseudo-fields", fmt.Sprintf("Unknown pseudo-fields %q", other), len(other) == 0)
 	a.check(prefix+".3-01.02", "Omit request pseudo-fields from responses", fmt.Sprintf("Request pseudo-fields %q", requestOnly), len(requestOnly) == 0)
-	a.check(prefix+".3.2-01.01", "Exactly one three-digit :status", fmt.Sprintf("%q", status), len(status) == 1 && len(status[0]) == 3 && digits(status[0]) && status[0] >= "100" && status[0] <= "599")
+	valid := len(status) == 1 && len(status[0]) == 3 && digits(status[0]) && status[0] >= "100" && status[0] <= "599"
+	a.check(prefix+".3.2-01.01", "Exactly one three-digit :status", fmt.Sprintf("%q", status), valid)
+	if len(status) == 1 {
+		a.statusFields(status[0], valid, section.fields)
+	}
+}
+
+// RFC 9110 sections 8.6 and 15 apply even when a stream lacks a usable
+// final response. A missing or duplicate :status has its own mapping rule.
+func (a audit) statusFields(status string, valid bool, fields []wireField) {
+	a.check("R9110-15-01.01", "Three digits in 100-599", strconv.Quote(status), valid)
+	if !valid || (status[0] != '1' && status != "204") {
+		return
+	}
+	id := "R9110-8.6-08.01"
+	if status == "204" {
+		id = "R9110-8.6-09.01"
+	}
+	present := false
+	for _, f := range fields {
+		if strings.EqualFold(f.name, contentLength) {
+			present = true
+		}
+	}
+	a.check(id, "Omit Content-Length in "+status, fmt.Sprintf("Present %t", present), !present)
 }
 
 func requestFields(req *http.Request) []wireField {

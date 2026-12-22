@@ -9,9 +9,11 @@ import (
 	"github.com/SuppieRK/rfc-tests/internal/verify"
 )
 
+const passOnlyCoverage = "pass-only"
+
 type totals struct {
-	protocol, source                        string
-	passed, violations, warnings, unchecked int
+	protocol, source                                  string
+	passed, passOnly, violations, warnings, unchecked int
 }
 
 // Count each scope and rule once, using its strongest observed outcome.
@@ -27,11 +29,14 @@ func summarize(r verify.Report) []totals {
 			outcomes[key{gap.Scope, gap.Rule}] = "unchecked"
 		}
 	}
-	priority := map[string]int{"pass": 1, "warning": 2, "fail": 3}
+	priority := map[string]int{"pass": 1, passOnlyCoverage: 1, "warning": 2, "fail": 3}
 	for _, f := range r.Findings {
 		k := key{f.Scope, f.Rule}
 		if priority[f.Outcome] > priority[outcomes[k]] {
 			outcomes[k] = f.Outcome
+			if f.Coverage == passOnlyCoverage && f.Outcome == "pass" {
+				outcomes[k] = passOnlyCoverage
+			}
 		}
 	}
 	var rows []totals
@@ -47,18 +52,24 @@ func summarize(r verify.Report) []totals {
 	}
 	for k, outcome := range outcomes {
 		t := &rows[groups[k.scope]]
-		switch outcome {
-		case "fail":
-			t.violations++
-		case "warning":
-			t.warnings++
-		case "pass":
-			t.passed++
-		case "unchecked":
-			t.unchecked++
-		}
+		t.count(outcome)
 	}
 	return rows
+}
+
+func (t *totals) count(outcome string) {
+	switch outcome {
+	case "fail":
+		t.violations++
+	case "warning":
+		t.warnings++
+	case passOnlyCoverage:
+		t.passOnly++
+	case "pass":
+		t.passed++
+	case "unchecked":
+		t.unchecked++
+	}
 }
 
 // Each summary row names a protocol or a mapping. Individual checks
@@ -164,15 +175,15 @@ func (w *reportWriter) heading(title string) {
 
 func (w *reportWriter) summary(r verify.Report) {
 	if w.md {
-		w.b.WriteString("| Protocol | Passed | Violations | Warnings | Not checked |\n|---|---:|---:|---:|---:|\n")
+		w.b.WriteString("| Protocol | Passed | Pass only | Violations | Warnings | Not checked |\n|---|---:|---:|---:|---:|---:|\n")
 	} else {
-		fmt.Fprintf(&w.b, "%-23s %7s %11s %9s %12s\n", "Protocol", "Passed", "Violations", "Warnings", "Not checked")
+		fmt.Fprintf(&w.b, "%-23s %7s %10s %11s %9s %12s\n", "Protocol", "Passed", "Pass only", "Violations", "Warnings", "Not checked")
 	}
 	for _, t := range summarize(r) {
 		if w.md {
-			fmt.Fprintf(&w.b, "| [%s](%s) | %d | %d | %d | %d |\n", t.protocol, t.source, t.passed, t.violations, t.warnings, t.unchecked)
+			fmt.Fprintf(&w.b, "| [%s](%s) | %d | %d | %d | %d | %d |\n", t.protocol, t.source, t.passed, t.passOnly, t.violations, t.warnings, t.unchecked)
 		} else {
-			fmt.Fprintf(&w.b, "%-23s %7d %11d %9d %12d\n", t.protocol, t.passed, t.violations, t.warnings, t.unchecked)
+			fmt.Fprintf(&w.b, "%-23s %7d %10d %11d %9d %12d\n", t.protocol, t.passed, t.passOnly, t.violations, t.warnings, t.unchecked)
 		}
 	}
 	fmt.Fprintf(&w.b, "\nPlan complete %t · Inventory complete %t · Fail on %s · Exit %d\n", r.Complete, r.InventoryComplete, r.FailOn, r.Code)
@@ -203,6 +214,14 @@ func (w *reportWriter) label(a row, s verify.Scope) {
 	}
 	if w.md && a.source != "" {
 		label = "[" + label + "](" + a.source + ")"
+	}
+	switch a.coverage {
+	case passOnlyCoverage:
+		label += " · Pass only"
+	case "info-only":
+		label += " · Info only"
+	case "partial":
+		label += " · Partial"
 	}
 	if a.level != "" {
 		label += " · " + w.clean(a.level)

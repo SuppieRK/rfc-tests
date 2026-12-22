@@ -319,6 +319,7 @@
           "type": "integer",
           "minimum": 0
         },
+        "coverage": {"enum": ["live", "partial", "pass-only", "info-only"]},
         "level": {"type": "string", "minLength": 1},
         "condition": {"type": "string"},
         "requirement": {"type": "string", "minLength": 1},
@@ -380,6 +381,7 @@
         "scope",
         "standard",
         "rule",
+        "coverage",
         "level",
         "requirement",
         "source",
@@ -495,6 +497,7 @@
           "type": "integer",
           "minimum": 0
         },
+        "coverage": {"enum": ["live", "partial", "pass-only", "info-only", "gap", "tool"]},
         "rule": {
           "type": "string",
           "minLength": 1
@@ -523,6 +526,7 @@
       },
       "required": [
         "scope",
+        "coverage",
         "rule",
         "source",
         "state",
@@ -534,7 +538,7 @@
   "additionalProperties": false,
   "properties": {
     "revision": {
-      "const": "report-3"
+      "const": "report-4"
     },
     "failOn": {"enum": ["none", "violation", "warning", "incomplete"]},
     "exitCode": {"enum": [0, 1, 2]},

@@ -27,6 +27,7 @@ import (
 const (
 	webSocketAccept   = "Sec-WebSocket-Accept"
 	rejectInvalidUTF8 = "R6455-8.1-01.01"
+	fragmentReception = "R6455-5.4-01.02"
 	terminateStream   = "R6455-7.1.7-01.01"
 )
 
@@ -110,7 +111,7 @@ func (c socket) send(op ws.OpCode, final bool, data []byte) error {
 	return ws.WriteFrame(c.Writer, ws.MaskFrameInPlaceWith(ws.NewFrame(op, final, data), mask))
 }
 
-func (c socket) text(tc textCase) error {
+func (c socket) text(tc textCase) (sent int, err error) {
 	send := c.send
 	if c.upstream != nil {
 		send = func(op ws.OpCode, final bool, data []byte) error {
@@ -118,7 +119,7 @@ func (c socket) text(tc textCase) error {
 		}
 	}
 	if !tc.fragmented {
-		return send(ws.OpText, true, []byte(tc.payload))
+		return 0, send(ws.OpText, true, []byte(tc.payload))
 	}
 	op := ws.OpText
 	for n := 0; n < len(tc.payload); n++ {
@@ -126,18 +127,18 @@ func (c socket) text(tc textCase) error {
 			// Case 6.3.2 may end as soon as the peer has seen the invalid
 			// scalar. A partial write before that point proves nothing.
 			if tc.reject && strings.Contains(tc.payload[:n], invalidScalar) && peerStoppedReading(err) {
-				return nil
+				return n, nil
 			}
-			return err
+			return n, err
 		}
 		op = ws.OpContinuation
 	}
 	// Autobahn 25.10.1 ends exact-size fragments with an empty continuation.
-	err := send(op, true, nil)
+	err = send(op, true, nil)
 	if tc.reject && peerStoppedReading(err) {
-		return nil
+		return len(tc.payload), nil
 	}
-	return err
+	return len(tc.payload), err
 }
 
 // A remote QUIC STOP_SENDING ends writes only. The read side still
@@ -332,8 +333,35 @@ func (a audit) connectFields(fields http.Header) {
 	a.check("R8441-5-02.01", "Omit Connection and Upgrade", fmt.Sprintf("Present %q", present), len(present) == 0)
 }
 
+// RFC 6455 section 5.4. Compare the same message on a fresh opening before
+// Autobahn starts, keeping control traffic outside the upstream case stream.
+func (a audit) unfragmentedEcho(ctx context.Context, o Options, j contracts.Job) bool {
+	err := o.withSocket(ctx, j, func(c socket) error {
+		if !a.opening(c) {
+			return errors.New("opening failed")
+		}
+		if err := c.send(ws.OpText, true, []byte(validText)); err != nil {
+			return err
+		}
+		op, data, err := c.receive(a, "")
+		if err != nil {
+			return err
+		}
+		if op != ws.OpText || string(data) != validText {
+			return errors.New("unfragmented echo unavailable")
+		}
+		// Wait for the peer's reply before releasing the control stream.
+		// Cleanup cannot invalidate the echo already observed.
+		_ = a.closeHandshake(c)
+		return nil
+	})
+	return err == nil
+}
+
 func (r *Report) webSocket(ctx context.Context, o Options, i int, j contracts.Job) {
 	r.ping(ctx, o, i, j)
+	control := audit{r, i, "unfragmented", j.Binding.Protocol + " " + j.Fixture.Path + " single-frame text control"}
+	matched := control.unfragmentedEcho(ctx, o, j)
 	client, err := startCases(ctx, o.Timeout)
 	if err != nil {
 		r.gap(i, "Autobahn", "blocked", "Autobahn client unavailable, local observations only: "+err.Error())
@@ -351,11 +379,11 @@ func (r *Report) webSocket(ctx context.Context, o Options, i int, j contracts.Jo
 				return
 			}
 		}
-		a.runTextCase(ctx, o, j, tc, peer)
+		a.runTextCase(ctx, o, j, tc, peer, matched)
 	}
 }
 
-func (a audit) runTextCase(ctx context.Context, o Options, j contracts.Job, tc textCase, peer io.ReadWriteCloser) {
+func (a audit) runTextCase(ctx context.Context, o Options, j contracts.Job, tc textCase, peer io.ReadWriteCloser, matched bool) {
 	r := a.r
 	start := len(r.Findings)
 	if peer != nil {
@@ -366,14 +394,14 @@ func (a audit) runTextCase(ctx context.Context, o Options, j contracts.Job, tc t
 			c.upstream = peer
 			c.Reader = io.TeeReader(c.Reader, peer)
 		}
-		return a.textCase(c, tc)
+		return a.textCase(c, tc, matched)
 	})
 	for n := start; n < len(r.Findings); n++ {
 		r.Findings[n].Evidence = append(r.Findings[n].Evidence, autobahnRevision+" case definition "+tc.id)
 		r.Findings[n].Case = tc.id
 	}
 	if err != nil {
-		id := "R6455-5.4-01.02"
+		id := fragmentReception
 		if tc.reject {
 			id = rejectInvalidUTF8
 		}
@@ -381,15 +409,17 @@ func (a audit) runTextCase(ctx context.Context, o Options, j contracts.Job, tc t
 	}
 }
 
-func (a audit) textCase(c socket, tc textCase) error {
+func (a audit) textCase(c socket, tc textCase, matched bool) error {
 	opening := a
 	opening.scenario = a.r.Scopes[a.i].Mode
 	if !opening.opening(c) {
 		return errors.New("opening failed")
 	}
-	// A transport error before the decisive bytes is inconclusive.
-	if err := c.text(tc); err != nil {
-		return err
+	// The peer can send Close after the first valid fragment and stop
+	// reading. A later write failure must not discard that reply.
+	sent, sendErr := c.text(tc)
+	if sendErr != nil && (sent == 0 || tc.reject) {
+		return sendErr
 	}
 	if tc.reject {
 		return a.invalidTextResponse(c)
@@ -398,6 +428,13 @@ func (a audit) textCase(c socket, tc textCase) error {
 	if err != nil {
 		return err
 	}
+	if op == ws.OpClose {
+		_ = c.send(ws.OpClose, true, nil)
+		return a.fragmentClose(data, matched)
+	}
+	if sendErr != nil {
+		return sendErr
+	}
 	if op != ws.OpText {
 		return errors.New("no complete text echo")
 	}
@@ -405,8 +442,23 @@ func (a audit) textCase(c socket, tc textCase) error {
 	if !bytes.Equal(data, []byte(tc.payload)) {
 		return errors.New("echo content changed")
 	}
-	a.check("R6455-5.4-01.02", "Receive fragmented text", "Complete matching text echo", true)
+	a.check(fragmentReception, "Receive fragmented text", "Complete matching text echo", true)
 	return a.closeHandshake(c)
+}
+
+// RFC 6455 sections 7.3 and 7.4.1. Normal closure or a policy
+// refusal does not establish a fragmentation error.
+func (a audit) fragmentClose(data []byte, matched bool) error {
+	if len(data) < 2 {
+		return errors.New("no close status for fragmented text")
+	}
+	code := ws.StatusCode(binary.BigEndian.Uint16(data))
+	if !matched || (code != ws.StatusProtocolError && code != ws.StatusInvalidFramePayloadData) {
+		return fmt.Errorf("inconclusive Close %d, single-frame echo matched %t", code, matched)
+	}
+	a.evidence += ", identical text echoed on a separate unfragmented stream"
+	a.check(fragmentReception, "Receive fragmented text", fmt.Sprintf("Close %d for valid fragments", code), false)
+	return nil
 }
 
 func (a audit) invalidTextResponse(c socket) error {

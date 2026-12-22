@@ -105,10 +105,12 @@ Choose `json`, `csv`, `markdown` or `text` with `--format` or `RFC_TESTS_FORMAT`
 
 Each finding links to its source. Use `outcome` to judge the result. A `fail` breaks a mandatory rule, including grammar. A `warning` flags a missed recommendation. A `pass` or `info` never fails the run.
 
+**Pass only** means the client can confirm behavior but cannot prove a violation. Summaries count these passes separately. In JSON and CSV, `coverage` is `live`, `partial`, `pass-only`, `info-only`, `gap` or `tool`. See [rule coverage](RULES.md) for the limits of each check. A tool gap means an external client was unavailable or failed.
+
 <details>
 <summary>Report fields, counts and file output</summary>
 
-[Report revision 3](contracts/report.schema.json) requires `source` on findings and gaps. Update revision 2 readers. Each finding includes `level`, `requirement` and any applicable `condition`. The report includes `failOn` and `exitCode`.
+[Report revision 4](contracts/report.schema.json) adds `coverage` to findings and gaps in JSON and CSV. The published 0.1.3 images still write [revision 3](https://github.com/SuppieRK/rfc-tests/blob/0.1.3/contracts/report.schema.json). Each finding includes `level`, `requirement` and any applicable `condition`. The report includes `failOn` and `exitCode`.
 
 `relatedSources` lists extra clauses or errata as a JSON array or space-separated CSV field. Markdown links each rule. Text prints the URLs below it. Autobahn errors cite the tool. Readiness has no standards verdict.
 
@@ -205,7 +207,7 @@ Declare `longestMethodBytes` (4–63) or `targetLimitBytes` (8–32768) only for
 
 ## Coverage and evidence
 
-**A zero exit code does not prove full conformance.** See the [rule reference](RULES.md) and [implemented plan](internal/verify/plan.go) (`origin-wire-10`). It uses only network exchanges, never follows redirects and performs no benchmarks. The published `0.1.3` images use the [previous plan](https://github.com/SuppieRK/rfc-tests/blob/0.1.3/RULES.md). [Build locally](CONTRIBUTING.md#test-a-local-build-with-your-server) to use the new control checks.
+**A zero exit code does not prove full conformance.** See the [rule reference](RULES.md) and [implemented plan](internal/verify/plan.go) (`origin-wire-11`). It uses only network exchanges, never follows redirects and performs no benchmarks. The published `0.1.3` images use the [previous plan](https://github.com/SuppieRK/rfc-tests/blob/0.1.3/RULES.md). [Build locally](CONTRIBUTING.md#test-a-local-build-with-your-server) to use the current checks and report format.
 
 - `complete` is true when all selected checks finish. A failed readiness check blocks only the checks that depend on it. Check the bind address, port, authority, status and exact file bytes first.
 - `inventoryComplete` remains false. A `not-exercised` rule lacked an applicable observation. An `unimplemented` gap has no check.
@@ -214,9 +216,13 @@ Declare `longestMethodBytes` (4–63) or `targetLimitBytes` (8–32768) only for
 <details>
 <summary>Protocol checks and limits</summary>
 
+### File checks across HTTP/1.1, HTTP/2 and HTTP/3
+
+The client compares HEAD and [conditional requests](https://www.rfc-editor.org/rfc/rfc9110.html#section-13) with a fresh GET. Date checks need a valid `Last-Modified`. Tag comparisons need an `ETag`. A server can ignore [Range](https://www.rfc-editor.org/rfc/rfc9110.html#section-14.2). After a single-range 206, the client tries an unsatisfiable range, a stale `If-Range` with a known tag and [multiple ranges](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.3.7.2) on files of at least three bytes.
+
 ### HTTP/1.1 checks
 
-The file checks cover HTTP/1.0 compatibility, response syntax, conditional requests, ranges and connection handling. The server may ignore a range. A changed ETag prevents a stale length comparison. The echo route covers fixed and chunked bodies, incomplete TCP uploads, transfer coding, extensions and 100 Continue.
+The file checks also cover HTTP/1.0 compatibility, response syntax and connection handling. The echo route covers fixed and chunked bodies, incomplete TCP uploads, transfer coding, extensions and 100 Continue.
 
 The client uses a fresh connection for each malformed request. Only valid requests share a pipeline. The validator checks MIME line limits where applicable and reads `message/http` and `application/http` bodies in memory without replay. It limits each header section to 64 KiB, interim replies to 32 and captured data to the expected size plus 256 KiB.
 
@@ -228,8 +234,8 @@ A reset counts as closure only after a response with a known boundary. It cannot
 
 ### Other protocols
 
-- [HTTP/2](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.2) and [HTTP/3](https://www.rfc-editor.org/rfc/rfc9114.html#section-4.2) are experimental. The client reads raw GET and HEAD frames and checks field names, connection fields, pseudo-field order and status. The current source also checks the [HTTP/2 PING acknowledgement](https://www.rfc-editor.org/rfc/rfc9113.html#section-6.7) and the [first HTTP/3 control frame](https://www.rfc-editor.org/rfc/rfc9114.html#section-6.2.1) for SETTINGS and [duplicate IDs](https://www.rfc-editor.org/rfc/rfc9114.html#section-7.2.4) on the HEAD connection. A timeout blocks the check. Coverage of framing, compression and QUIC remains partial.
-- WebSocket uses [Autobahn Testsuite](https://github.com/crossbario/autobahn-testsuite) cases `6.2.3`, `6.3.1` and `6.3.2` for fragmented text and invalid UTF-8. Go handles [Upgrade](https://www.rfc-editor.org/rfc/rfc6455.html#section-4), [HTTP/2 CONNECT](https://www.rfc-editor.org/rfc/rfc8441.html#section-5) and [HTTP/3 CONNECT](https://www.rfc-editor.org/rfc/rfc9220.html#section-3). It reads the original HTTP/2 and HTTP/3 CONNECT response fields and checks the handshake, Ping/Pong, flags, control frames, selected Close codes and closure. Reports include the upstream case and result. Extensions are outside this plan.
+- [HTTP/2](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.2) and [HTTP/3](https://www.rfc-editor.org/rfc/rfc9114.html#section-4.2) are experimental. The client reads raw GET and HEAD frames and checks field names, connection fields, pseudo-field order and status. The current source also checks the [HTTP/2 PING acknowledgement](https://www.rfc-editor.org/rfc/rfc9113.html#section-6.7) and the [first HTTP/3 control frame](https://www.rfc-editor.org/rfc/rfc9114.html#section-6.2.1) for SETTINGS and [duplicate IDs](https://www.rfc-editor.org/rfc/rfc9114.html#section-7.2.4) on the HEAD connection. A timeout blocks the check. Reports list examples of unchecked stream, frame, compression and transport requirements even when the selected checks finish.
+- WebSocket uses [Autobahn Testsuite](https://github.com/crossbario/autobahn-testsuite) cases `6.2.3`, `6.3.1` and `6.3.2` for fragmented text and invalid UTF-8. Go handles [Upgrade](https://www.rfc-editor.org/rfc/rfc6455.html#section-4), [HTTP/2 CONNECT](https://www.rfc-editor.org/rfc/rfc8441.html#section-5) and [HTTP/3 CONNECT](https://www.rfc-editor.org/rfc/rfc9220.html#section-3). It reads the original HTTP/2 and HTTP/3 CONNECT response fields and checks the handshake, Ping/Pong, flags, control frames, selected Close codes and closure. Reports include the upstream case and result. For [fragmentation](https://www.rfc-editor.org/rfc/rfc6455.html#section-5.4), the client first checks the same text in a single frame. A [Close code](https://www.rfc-editor.org/rfc/rfc6455.html#section-7.4.1) of 1002 or 1007 after that control succeeds indicates rejection of valid fragmented text. A normal close is inconclusive. Extensions are outside this plan.
 - SSE checks opening status, media type, charset, UTF-8, lines and blocks. Browser dispatch, retry and replay are outside the sender checks.
 
 </details>

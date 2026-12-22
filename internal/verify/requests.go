@@ -33,6 +33,11 @@ const (
 // public fixture. Never reuse an invalid request's connection.
 func (r *Report) checkRequests(ctx context.Context, o Options, i int, j contracts.Job) {
 	path := j.Fixture.Path
+	scheme := "http"
+	if j.Binding.Transport == "tls/tcp" {
+		scheme = "https"
+	}
+	absolute := scheme + "://" + j.Binding.Authority + path
 	get, err := o.baseline(ctx, j)
 	control := audit{r, i, "get", "Isolated GET " + path}
 	if get.err != nil {
@@ -44,8 +49,10 @@ func (r *Report) checkRequests(ctx context.Context, o Options, i int, j contract
 		control.response(get, "GET", false)
 	}
 	if err != nil {
-		r.blockHead(i, "fresh control GET: "+err.Error())
-		control.block(ifNoneMatchRule, "fresh control GET: "+err.Error())
+		reason := "fresh control GET: " + err.Error()
+		r.blockHead(i, reason)
+		control.block(absoluteFormRule, reason)
+		control.block(ifNoneMatchRule, reason)
 	} else {
 		// Positive request grammar control only. Tolerance for other separators
 		// or methods cannot be inferred from acceptance of this line.
@@ -54,10 +61,9 @@ func (r *Report) checkRequests(ctx context.Context, o Options, i int, j contract
 		control.check("R9112-3.2.1-01.01", "Resolve this origin-form path and optional query", path, true)
 		control.check("R9110-9.1-05.01", "Demonstrate GET support", "GET 200 with matching content", true)
 		control.media(get)
+		r.checkAbsoluteForm(ctx, o, i, j, absolute)
 		r.checkHead(ctx, o, i, j, get)
-		r.checkTags(ctx, o, i, j, get)
-		r.checkConditional(ctx, o, i, j, get)
-		r.checkRange(ctx, o, i, j, get)
+		r.checkFile(ctx, o, i, j, get)
 	}
 	// RFC 9112 section 9.6. A complete GET followed by a TCP write shutdown.
 	if j.Binding.Transport == "tcp" {
@@ -82,11 +88,6 @@ func (r *Report) checkRequests(ctx context.Context, o Options, i int, j contract
 	}
 	// RFC 9112 section 6.3, bodyless OPTIONS response when selected by the origin.
 	r.checkOptions(ctx, o, i, j)
-	scheme := "http"
-	if j.Binding.Transport == "tls/tcp" {
-		scheme = "https"
-	}
-	absolute := scheme + "://" + j.Binding.Authority + path
 	r.checkLimits(ctx, o, i, j)
 	r.checkTargets(ctx, o, i, j, absolute)
 	r.checkHost(ctx, o, i, j, host, absolute)
@@ -97,8 +98,8 @@ func (r *Report) checkRequests(ctx context.Context, o Options, i int, j contract
 // An existing representation suffices. The wildcard needs
 // no client-side interpretation of opaque entity tags.
 func (r *Report) checkConditional(ctx context.Context, o Options, i int, j contracts.Job, get observation) {
-	x := o.observe(ctx, j, requestLine(j, "GET", j.Fixture.Path, "If-None-Match: *\r\n"), false)
 	a := audit{r, i, "not-modified", "Wildcard after matching identity GET"}
+	x := a.fileGET(ctx, o, j, wireField{"if-none-match", "*"})
 	if x.err != nil {
 		a.block(ifNoneMatchRule, x.err.Error())
 		return
@@ -111,23 +112,18 @@ func (r *Report) checkConditional(ctx context.Context, o Options, i int, j contr
 	if x.code != 304 {
 		return
 	}
-	a.response(x, "GET", false)
-	if !comparableRepresentation(get, x) {
-		a.block("R9110-8.6-04.02", "GET and 304 representation metadata differ")
+	if !a.notModified(j, get, x) {
 		return
 	}
-	if cl := x.fields.Get(contentLength); digits(cl) {
-		expected := len(j.Fixture.IdentityHex) / 2
-		n, err := strconv.ParseUint(cl, 10, 64)
-		a.check("R9110-8.6-04.02", fmt.Sprintf("Corresponding GET length %d", expected), cl, err == nil && n == uint64(expected))
-	}
-	a.requiredMetadata(get, x)
 	// RFC 9110 section 14.2. First establish the 304 without Range.
 	b := audit{r, i, "conditional-range", "Repeat the established conditional GET with a byte range"}
-	y := o.observe(ctx, j, requestLine(j, "GET", j.Fixture.Path, "Range: bytes=0-0\r\nIf-None-Match: *\r\n"), false)
+	y := b.fileGET(ctx, o, j, firstByte, wireField{"if-none-match", "*"})
 	if y.err != nil || !comparableRepresentation(get, y) || !slices.Contains([]int{200, 206, 304, 416}, y.code) {
 		b.block("R9110-14.2-04.01", "Could not compare conditional responses")
 		return
+	}
+	if y.code == 304 {
+		b.notModified(j, get, y)
 	}
 	b.check("R9110-14.2-04.01", "Preserve 304 despite Range", strconv.Itoa(y.code), y.code == 304)
 }
@@ -212,6 +208,9 @@ func (x observation) content(limit int) ([]byte, error) {
 	if x.err != nil {
 		return nil, x.err
 	}
+	if x.framedStream() {
+		return x.body, nil
+	}
 	res, err := finalResponse(bufio.NewReader(bytes.NewReader(x.raw)), "GET")
 	if err != nil {
 		return nil, err
@@ -220,7 +219,7 @@ func (x observation) content(limit int) ([]byte, error) {
 }
 
 func (x observation) echoes(want string) bool {
-	if x.version != http11 || x.code != 200 {
+	if (x.version != http11 && !x.framedStream()) || x.code != 200 {
 		return false
 	}
 	body, err := x.content(len(want))
@@ -251,17 +250,26 @@ func (r *Report) checkTransferPreferences(ctx context.Context, o Options, i int,
 	}
 }
 
+const absoluteFormRule = "R9112-3.2.2-03.01"
+
+// RFC 9112 section 3.2.2. Compare only after a successful origin-form
+// GET on the same connection binding, with the same Host and path.
+func (r *Report) checkAbsoluteForm(ctx context.Context, o Options, i int, j contracts.Job, absolute string) {
+	abs := o.observe(ctx, j, requestLine(j, "GET", absolute, ""), false)
+	direct := audit{r, i, "absolute-form", "Origin-form GET matched the file. Only the target form changed."}
+	switch {
+	case abs.err == nil && abs.code == 400:
+		direct.check(absoluteFormRule, "Accept absolute form", "GET returned 400 Bad Request", false)
+	case abs.echoesIdentity(j):
+		direct.check(absoluteFormRule, "Accept absolute form", "GET returned the same identity content", true)
+	default:
+		direct.block(absoluteFormRule, "Could not separate target-form handling from resource or authority rejection")
+	}
+}
+
 func (r *Report) checkTargets(ctx context.Context, o Options, i int, j contracts.Job, absolute string) {
 	path := j.Fixture.Path
 	r.checkTargetEscape(ctx, o, i, j, absolute)
-	// RFC 9112 section 3.2.2. Same authority as the ordinary GET.
-	abs := o.observe(ctx, j, requestLine(j, "GET", absolute, ""), false)
-	direct := audit{r, i, "absolute-form", "Absolute target with the same authority as the control"}
-	if !abs.echoesIdentity(j) {
-		direct.block("R9112-3.2.2-03.01", "Could not separate target-form handling from resource or authority rejection")
-	} else {
-		direct.check("R9112-3.2.2-03.01", "Accept absolute form", "GET returned the same identity content", true)
-	}
 	// RFC 9112 sections 2.2 and 3. Recommendations produce warnings.
 	blank := o.observe(ctx, j, "\r\n"+requestLine(j, "GET", path, ""), false)
 	lead := audit{r, i, "initial-empty-line", "One empty CRLF before the request line"}
@@ -364,10 +372,13 @@ func (r *Report) checkTags(ctx context.Context, o Options, i int, j contracts.Jo
 		{"weak-if-none-match", "R9110-13.1.2-01.03", "If-None-Match", 304},
 	} {
 		a := audit{r, i, tc.name, tc.field + " with weak form of the current entity tag"}
-		x := o.observe(ctx, j, requestLine(j, "GET", j.Fixture.Path, tc.field+": "+weak+"\r\n"), false)
+		x := a.fileGET(ctx, o, j, wireField{strings.ToLower(tc.field), weak})
 		if x.err != nil || !slices.Contains([]int{200, 304, 412}, x.code) || (x.code == 200 && !x.echoesIdentity(j)) || (x.fields.Get("ETag") != "" && x.fields.Get("ETag") != tags[0]) {
 			a.block(tc.id, "No comparable conditional response")
 			continue
+		}
+		if x.code == 304 {
+			a.notModified(j, get, x)
 		}
 		a.check(tc.id, strconv.Itoa(tc.status), strconv.Itoa(x.code), x.code == tc.status)
 	}

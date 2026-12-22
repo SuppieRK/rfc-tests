@@ -16,7 +16,7 @@ import (
 
 // RFC 9113 sections 3.4 and 8.1. Each exchange uses one fresh stream.
 // For extended CONNECT, use runs while the negotiated stream is open.
-func (o Options) frames2(ctx context.Context, j contracts.Job, method string, use func(socket) error) (exchange, error) {
+func (o Options) frames2(ctx context.Context, j contracts.Job, method string, use func(socket) error, extra ...wireField) (exchange, error) {
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
 	c, err := o.connect(ctx, j.Binding)
@@ -45,7 +45,7 @@ func (o Options) frames2(ctx context.Context, j contracts.Job, method string, us
 	if err = f.WriteSettings(http2.Setting{ID: http2.SettingEnablePush, Val: 0}); err != nil {
 		return exchange{}, err
 	}
-	headers, err := requestHeaders2(requestFields(req), use != nil)
+	headers, err := requestHeaders2(append(requestFields(req), extra...), use != nil)
 	if err != nil {
 		return exchange{}, err
 	}
@@ -56,7 +56,7 @@ func (o Options) frames2(ctx context.Context, j contracts.Job, method string, us
 	}
 	response := response2{
 		protocol: protocolHTTP2,
-		frames:   f, decoder: decoder, limit: contentLimit(j, method),
+		frames:   f, decoder: decoder, limit: contentLimit(j, method, extra),
 		request: headers, sent: use == nil, use: use,
 	}
 	err = response.read()

@@ -16,6 +16,7 @@
     "R9112-3.2-04.03 invalid-host"
   ],
   "jetty": [
-    "R9110-13.1.2-02.02 not-modified"
+    "R9110-13.1.2-02.02 not-modified",
+    "R9110-8.6-04.02 if-modified-since"
   ]
 }

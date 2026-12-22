@@ -1,0 +1,245 @@
+package verify
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+func staticRepresentation(w http.ResponseWriter, q *http.Request) {
+	w.Header().Set("ETag", "\"v1\"")
+	http.ServeContent(w, q, "f.txt", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), strings.NewReader(identity))
+}
+
+func TestConditionalFiles(t *testing.T) {
+	for _, proto := range []string{"http1", "http2", "http3"} {
+		t.Run(proto, func(t *testing.T) {
+			var r Report
+			switch proto {
+			case "http1":
+				r = publicOrigin(t, staticRepresentation)
+			case "http2":
+				target, opt := http2Fixture(t, proto, false, staticRepresentation)
+				r = evaluate(t, target, opt)
+			case "http3":
+				target, opt := http3Fixture(t, proto, staticRepresentation)
+				r = evaluate(t, target, opt)
+			}
+			expectRule(t, r, "R9110-13.1.1-01.03", "weak-if-match", "pass")
+			expectRule(t, r, "R9110-13.1.2-01.03", "weak-if-none-match", "pass")
+			expectRule(t, r, "R9110-13.1.2-02.02", "not-modified", "pass")
+			expectRule(t, r, "R9110-14.2-04.01", "conditional-range", "pass")
+			expectRule(t, r, "R9110-14.2-07.01", "unsatisfied-range", "pass")
+			expectRule(t, r, "R9110-15.3.7.1-01.02", "single-range", "pass")
+			expectRule(t, r, "R9110-15.4.5-01.02", "not-modified", "pass")
+			expectRule(t, r, "R9110-13.1.3-02.04", "if-modified-since", "pass")
+			expectRule(t, r, "R9110-13.2.2-06.02", "if-unmodified-since", "pass")
+			expectRule(t, r, "R9110-13.1.5-03.01", "if-range", "pass")
+			for _, id := range []string{"R9110-15.3.7.2-01.01", "R9110-15.3.7.2-01.02", "R9110-15.3.7.2-01.03", "R9110-15.3.7.2-01.04"} {
+				expectRule(t, r, id, "multi-range", "pass")
+			}
+			expectRule(t, r, "R9110-15.3.7.2-04.01", "single-range", "pass")
+		})
+	}
+}
+
+func TestIgnoredDateConditions(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		w.Header().Set("Last-Modified", "Thu, 01 Jan 2026 00:00:00 GMT")
+		serveIdentity(w, q)
+	})
+	expectRule(t, r, "R9110-13.1.3-02.04", "if-modified-since", "warning")
+	expectRule(t, r, "R9110-13.2.2-06.02", "if-unmodified-since", "fail")
+}
+
+func TestIgnoredIfRange(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		q.Header.Del("If-Range")
+		staticRepresentation(w, q)
+	})
+	expectRule(t, r, "R9110-13.1.5-03.01", "if-range", "fail")
+}
+
+func TestMultipartRanges(t *testing.T) {
+	const validType = "multipart/byteranges; boundary=test"
+	for _, tc := range []struct{ name, ctype, body, id string }{
+		{"no boundary", "multipart/byteranges", "", "R9110-15.3.7.2-01.02"},
+		{"truncated delimiter", validType, "--test\r\nContent-Range: bytes 0-0/10\r\n\r\n0\r\n--test", "R9110-15.3.7.2-01.01"},
+		{"broken body", validType, "unknown", "R9110-15.3.7.2-01.01"},
+		{"no part range", validType, "--test\r\n\r\n0\r\n--test--\r\n", "R9110-15.3.7.2-01.04"},
+		{"wrong part data", validType, "--test\r\nContent-Range: bytes 9-9/10\r\n\r\n0\r\n--test--\r\n", "R9110-15.3.7.2-01.04"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+				if q.Header.Get("Range") != "bytes=0-0,9-9" {
+					staticRepresentation(w, q)
+					return
+				}
+				w.Header().Set("Content-Type", tc.ctype)
+				w.Header().Set("Content-Range", "bytes 0-0/10")
+				w.WriteHeader(206)
+				writeFixture(t, w, tc.body)
+			})
+			expectRule(t, r, tc.id, "multi-range", "fail")
+			expectRule(t, r, "R9110-15.3.7.2-01.03", "multi-range", "fail")
+		})
+	}
+}
+
+func TestSingleRangeCannotUseMultipart(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.Header.Get("Range") == "" {
+			serveIdentity(w, q)
+			return
+		}
+		w.Header().Set("Content-Type", "multipart/byteranges; boundary=test")
+		w.WriteHeader(206)
+	})
+	expectRule(t, r, "R9110-15.3.7.2-04.01", "single-range", "fail")
+}
+
+// RFC 9110 sections 15.3.7 and 15.4.5 require fields the origin would
+// have sent on its 200. Only the ordinary GET carries these six fields.
+func TestConditionalMetadataOmissions(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		switch {
+		case q.Header.Get("If-None-Match") != "":
+			raw(t, w, "HTTP/1.1 304 Not Modified\r\nConnection: close\r\nContent-Length: 9\r\n\r\nX")
+		case q.Header.Get("Range") != "":
+			raw(t, w, "HTTP/1.1 206 Partial Content\r\nConnection: close\r\nContent-Range: bytes 0-0/10\r\nContent-Length: 1\r\n\r\n0")
+		default:
+			w.Header().Set("Cache-Control", "private")
+			w.Header().Set("Vary", "Accept-Encoding")
+			w.Header().Set("Content-Location", "/file")
+			w.Header().Set("ETag", "\"etag\"")
+			w.Header().Set("Expires", "Thu, 01 Jan 2026 00:00:00 GMT")
+			serveIdentity(w, q)
+		}
+	})
+	for _, id := range []string{"R9110-15.3.7-01.01", "R9110-15.3.7-01.02", "R9110-15.3.7-01.03", "R9110-15.3.7-01.04", "R9110-15.3.7-01.05", "R9110-15.3.7-01.06"} {
+		expectRule(t, r, id, "single-range", "fail")
+	}
+	for _, id := range []string{"R9110-15.4.5-04.01", "R9110-15.4.5-05.01", "R9110-15.4.5-06.01", "R9110-15.4.5-07.01", "R9110-15.4.5-08.01", "R9110-15.4.5-09.01", "R9110-15.4.5-01.02", "R9110-8.6-04.02", "R9112-6.3-01.04"} {
+		expectRule(t, r, id, "not-modified", "fail")
+	}
+	expectRule(t, r, "R9110-14.2-07.01", "unsatisfied-range", "warning")
+	expectRule(t, r, "R9110-13.1.1-01.03", "weak-if-match", "fail")
+}
+
+func TestConditionalResponsesIgnored(t *testing.T) {
+	handler := func(w http.ResponseWriter, q *http.Request) {
+		w.Header().Set("ETag", "\"v1\"")
+		serveIdentity(w, q)
+	}
+	target, opt := http2Fixture(t, "http2", false, handler)
+	r := evaluate(t, target, opt)
+	expectRule(t, r, "R9110-13.1.2-01.03", "weak-if-none-match", "fail")
+	expectRule(t, r, "R9110-13.1.2-02.02", "not-modified", "fail")
+}
+
+func TestContentRangeFailures(t *testing.T) {
+	for _, tc := range []struct{ value, id string }{
+		{"", "R9110-15.3.7.1-01.01"},
+		{"bytes bad", "R9110-14.4-02.01"},
+		{"bytes 2-1/10", "R9110-14.4-02.02"},
+		{"bytes 0-0/0", "R9110-14.4-02.03"},
+		{"bytes 1-1/10", "R9110-15.3.7.1-01.02"},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+				if q.Header.Get("Range") == "" {
+					serveIdentity(w, q)
+					return
+				}
+				if tc.value != "" {
+					w.Header().Set("Content-Range", tc.value)
+				}
+				w.WriteHeader(206)
+				writeFixture(t, w, "0")
+			})
+			expectRule(t, r, tc.id, "single-range", "fail")
+		})
+	}
+}
+
+func TestPartialContentLength(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.Header.Get("Range") == "" {
+			serveIdentity(w, q)
+			return
+		}
+		raw(t, w, "HTTP/1.1 206 Partial Content\r\nConnection: close\r\nContent-Range: bytes 0-0/10\r\nContent-Length: 2\r\n\r\n0")
+	})
+	expectRule(t, r, "R9110-15.3.7-03.01", "single-range", "fail")
+}
+
+func TestChangedFileEvidence(t *testing.T) {
+	target, opt := http3Fixture(t, "http3", func(w http.ResponseWriter, q *http.Request) {
+		switch {
+		case q.Header.Get("If-Unmodified-Since") != "" || q.Header.Get("If-Modified-Since") != "" || q.Header.Get("If-Range") != "":
+			w.Header().Set("ETag", "\"edited\"")
+			serveIdentity(w, q)
+		case strings.Contains(q.Header.Get("Range"), ","):
+			w.Header().Set("Content-Type", "multipart/byteranges; boundary=example")
+			w.Header().Set("Content-Encoding", "gzip")
+			w.WriteHeader(206)
+		default:
+			staticRepresentation(w, q)
+		}
+	})
+	r := evaluate(t, target, opt)
+	for _, id := range []string{"R9110-13.1.3-02.04", "R9110-13.2.2-06.02", "R9110-13.1.5-03.01", "R9110-15.3.7.2-01.01"} {
+		expectCoverageGap(t, r, id, "blocked")
+	}
+}
+
+func TestIncompleteMultipart(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		if !strings.Contains(q.Header.Get("Range"), ",") {
+			staticRepresentation(w, q)
+			return
+		}
+		c, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer closeFixture(t, c)
+		writeFixture(t, c, "HTTP/1.1 206 Partial Content\r\nContent-Type: multipart/byteranges; boundary=test\r\nConnection: close\r\n\r\n--test\r\n")
+		waitForClientClose(t, c)
+	}))
+	defer s.Close()
+	r := evaluate(t, fixture(t, s, "/file"), Options{Timeout: 300 * time.Millisecond})
+	expectCoverageGap(t, r, "R9110-15.3.7.2-01.01", "blocked")
+}
+
+// RFC 9110 sections 13.1.3, 13.1.4 and 15.4.5.
+func TestDatePreconditionStatus(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		switch {
+		case q.Header.Get("If-Unmodified-Since") != "":
+			w.WriteHeader(304)
+		case q.Header.Get("If-Modified-Since") != "":
+			w.WriteHeader(412)
+		default:
+			staticRepresentation(w, q)
+		}
+	})
+	expectRule(t, r, "R9110-13.2.2-06.02", "if-unmodified-since", "fail")
+	expectRule(t, r, "R9110-13.1.3-02.04", "if-modified-since", "warning")
+}
+
+func TestDateNotModifiedMetadata(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.Header.Get("If-Modified-Since") != "" {
+			raw(t, w, "HTTP/1.1 304 Not Modified\r\nConnection: close\r\nContent-Length: 9\r\n\r\nX")
+			return
+		}
+		staticRepresentation(w, q)
+	})
+	for _, id := range []string{"R9110-15.4.5-01.02", "R9110-15.4.5-06.01", "R9110-8.6-04.02"} {
+		expectRule(t, r, id, "if-modified-since", "fail")
+	}
+}

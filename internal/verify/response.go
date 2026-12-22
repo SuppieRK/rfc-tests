@@ -34,7 +34,7 @@ func (a audit) headers(m message, hasClock *bool) {
 	a.connectionFields(m)
 }
 
-func (a audit) response(x observation, method string, legacy bool) {
+func (a audit) interimResponses(x observation) {
 	for n, m := range x.interim {
 		sub := a
 		sub.scenario += fmt.Sprintf("-interim-%d", n+1)
@@ -42,10 +42,15 @@ func (a audit) response(x observation, method string, legacy bool) {
 		sub.check("R9112-6.3-01.02", "Next response immediately follows interim headers", "Next status line parsed", true)
 		sub.check("R9110-15.2-01.02", "No content before the next response", "Next status line parsed", true)
 	}
-	a.headers(x.message, x.hasClock)
-	if len(x.interim) > 0 {
-		a.check("R9112-9.2-01.01", "Interim responses precede final status", x.line, x.code >= 200)
+	// RFC 9112 section 9.2. A switch is not an ordinary final response.
+	if len(x.interim) > 0 && x.code >= 200 && x.code <= 599 {
+		a.check("R9112-9.2-01.01", "Interim responses precede final status", x.line, true)
 	}
+}
+
+func (a audit) response(x observation, method string, legacy bool) {
+	a.interimResponses(x)
+	a.headers(x.message, x.hasClock)
 	if legacy {
 		// RFC 9112 section 9.3, final alternative. No HTTP/1.0 keep-alive was requested.
 		a.closure("R9112-9.3-02.04", x, method)
