@@ -22,6 +22,8 @@ These are the defaults for the five starter files bundled under `/targets/` in t
 
 ## Run your image
 
+The published validator targets **Linux amd64**. Apple Silicon requires amd64 emulation for the bundled Autobahn runtime. Set `VALIDATOR_IMAGE=ghcr.io/suppierk/rfc-tests:0.1.0` to pin the version in Compose.
+
 From the repository root, replace `my-server:1.0` with your image. [check.yaml](check.yaml) creates an internal network and waits up to 15 seconds for startup retries. Run these examples in a POSIX shell.
 
 ```sh
@@ -36,6 +38,21 @@ For clean output, run the validator as a one-off service. Compose starts the ori
 TARGET_FILE=./testdata/sse-only.json RFC_TESTS_FORMAT=json \
   docker compose -f check.yaml run --rm -T validator > report.json
 docker compose -f check.yaml down
+```
+
+## GitHub Actions example
+
+Add these steps after checkout and building your server as `my-server:ci`. Keep [check.yaml](check.yaml), [the HTTP/1.1 target](testdata/http1-only.json) and the [trust directory](testdata/trust) in the same relative locations. The job fails on violations or blocked work.
+
+```yaml
+- name: Check HTTP/1.1 conformance
+  env:
+    SERVER_IMAGE: my-server:ci
+    VALIDATOR_IMAGE: ghcr.io/suppierk/rfc-tests:0.1.0
+    RFC_TESTS_FAIL_ON: incomplete
+  run: |
+    trap 'docker compose -f check.yaml down -v' EXIT
+    docker compose -f check.yaml run --rm -T validator
 ```
 
 ## TLS setup
@@ -62,7 +79,7 @@ With Compose, use `CA_DIR=./trust TARGET_FILE=./testdata/http2-only.json`. Custo
 
 ## Coverage and evidence
 
-An omitted protocol schedules no work. A selected endpoint that fails readiness is **blocked**. Other ready endpoints still run. Coverage is partial, and an exit of zero alone says nothing about full conformance.
+An omitted protocol schedules no work. A selected endpoint that fails readiness is **blocked**. Other ready endpoints still run. Coverage is partial, and an exit of zero alone says nothing about full conformance. HTTP/1.1 reports [unchecked request framing cases](RULES.md) even without an echo route.
 
 Choose `json`, `csv`, `markdown` or `text` with `--format` or `RFC_TESTS_FORMAT`. The CLI defaults to JSON and `check.yaml` to text. Every reported rule, including coverage gaps, links to its source section in all four formats. Add `--verbose` for passing checks and all evidence in human-readable reports.
 

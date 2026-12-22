@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gobwas/ws"
 	"github.com/gobwas/ws/wsutil"
@@ -208,6 +209,41 @@ func TestNoH2Fallback(t *testing.T) {
 	}
 }
 
+func TestHTTP2WaitForIdentity(t *testing.T) {
+	for _, ready := range []bool{true, false} {
+		var calls atomic.Int32
+		s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+			if calls.Add(1) == 1 {
+				w.WriteHeader(503)
+			} else if !ready {
+				w.WriteHeader(404)
+			} else {
+				w.Header().Set("Content-Length", "10")
+				if q.Method == "GET" {
+					io.WriteString(w, identity)
+				}
+			}
+		}))
+		defer s.Close()
+		s.Config.Protocols = new(http.Protocols)
+		s.Config.Protocols.SetUnencryptedHTTP2(true)
+		s.Start()
+		target := protocolTarget(t, s, "http2", "HTTP/2")
+		r := evaluate(t, target, Options{Wait: 200 * time.Millisecond})
+		if r.Complete != ready || calls.Load() < 2 || len(r.Findings) == 0 {
+			t.Fatalf("ready %t, calls %d, scopes %+v", ready, calls.Load(), r.Scopes)
+		}
+		if !strings.Contains(strings.Join(r.Scopes[0].Evidence, " "), "503") {
+			t.Error("startup response missing from readiness evidence")
+		}
+		if ready {
+			expectRule(t, r, noBody, "head", "pass")
+		} else if !strings.Contains(r.Scopes[0].Evidence[0], "404") {
+			t.Fatal("lost the final response", r.Scopes)
+		}
+	}
+}
+
 func TestHTTP3AndSSE(t *testing.T) {
 	cert := httptest.NewTLSServer(http.HandlerFunc(serveIdentity))
 	defer cert.Close()
@@ -216,7 +252,7 @@ func TestHTTP3AndSSE(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer socket.Close()
-	var streams atomic.Int32
+	var streams, attempts atomic.Int32
 	server := http3.Server{TLSConfig: cert.TLS.Clone(), Handler: http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
 		if q.ProtoMajor != 3 || q.Host != "app.example.test" {
 			t.Error(q.Proto, q.Host)
@@ -225,6 +261,10 @@ func TestHTTP3AndSSE(t *testing.T) {
 			streams.Add(1)
 			w.Header().Set("Content-Type", "text/event-stream")
 			io.WriteString(w, "data: ok\n\n")
+			return
+		}
+		if attempts.Add(1) == 1 {
+			w.WriteHeader(503)
 			return
 		}
 		w.Header().Set("Content-Length", "10")
@@ -241,6 +281,7 @@ func TestHTTP3AndSSE(t *testing.T) {
 	b.Destination = socket.LocalAddr().String()
 	b.Transport = "quic/udp"
 	target.Suites["sse"] = []contracts.Fixture{{Endpoint: b.ID, Path: "/events", Sample: "finite"}}
+	opt.Wait = 2 * time.Second
 	r := evaluate(t, target, opt)
 	if r.ExitCode() != 0 || streams.Load() != 1 || len(r.Scopes) != 2 {
 		t.Fatal(r.Scopes, r.Gaps)
@@ -478,6 +519,7 @@ func TestHTTP2WireRules(t *testing.T) {
 		{"connection", "R9113-8.2.2-01.01"}, {"uppercase", "R9113-8.2-01.01"}, {"order", "R9113-8.3-01.04"}, {"preface", "R9113-3.4-02.01"}, {"size", "R9113-4.1-02.01"}, {"first-size", "R9113-4.1-02.01"}, {"continuation", "R9113-4.1-02.01"}, {"wrong-file", "R9113-8.2.2-01.01"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var attempts atomic.Int32
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
 				c, b, err := w.(http.Hijacker).Hijack()
 				if err != nil {
@@ -498,7 +540,7 @@ func TestHTTP2WireRules(t *testing.T) {
 					f.WriteRawFrame(http2.FrameSettings, 0, 0, make([]byte, 16386))
 					return
 				}
-				if tc.name == "preface" {
+				if tc.name == "preface" || tc.name == "connection" && attempts.Add(1) == 1 {
 					f.WritePing(false, [8]byte{})
 					return
 				}
@@ -536,7 +578,14 @@ func TestHTTP2WireRules(t *testing.T) {
 				f.ReadFrame()
 			}))
 			defer s.Close()
-			r := evaluate(t, protocolTarget(t, s, "http2", "HTTP/2"), Options{})
+			var opt Options
+			if tc.name == "connection" {
+				opt.Wait = time.Second
+			}
+			r := evaluate(t, protocolTarget(t, s, "http2", "HTTP/2"), opt)
+			if tc.name == "connection" && !strings.Contains(strings.Join(r.Scopes[0].Evidence, " "), "no initial SETTINGS") {
+				t.Error("lost protocol diagnostics from the first attempt")
+			}
 			if r.ExitCode() != 1 {
 				t.Fatal(r.ExitCode(), r.Scopes)
 			}

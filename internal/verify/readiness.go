@@ -4,13 +4,50 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/SuppieRK/rfc-tests/contracts"
 )
 
-// Readiness identifies the public fixture. It never writes findings.
-func (opt Options) readiness(ctx context.Context, j contracts.Job, sample *exchange) Scope {
+// A response can provide protocol evidence before a file is available.
+// Keep the last attributable response if a later attempt cannot connect.
+func (opt Options) waitForReadiness(ctx context.Context, j contracts.Job, sample *exchange, until time.Time) Scope {
+	interval := min(250*time.Millisecond, time.Until(until)/2)
+	var last Scope
+	for {
+		var x exchange
+		s, retry := opt.readiness(ctx, j, &x)
+		if s.Gate == "ready" && last.Gate == "ready" {
+			// Keep earlier diagnostics after the current response, without
+			// counting startup attempts as conformance observations.
+			for _, detail := range last.Evidence {
+				if !slices.Contains(s.Evidence, detail) {
+					s.Evidence = append(s.Evidence, detail)
+				}
+			}
+		}
+		if s.Gate == "ready" || last.Gate != "ready" {
+			last, *sample = s, x
+		}
+		if !retry || interval <= 0 || time.Until(until) <= interval {
+			return last
+		}
+		select {
+		case <-ctx.Done():
+			return last
+		case <-time.After(interval):
+			if time.Until(until) <= 0 {
+				return last
+			}
+		}
+	}
+}
+
+// Readiness identifies the public fixture and reports whether to retry.
+// Protocol evidence can be ready for evaluation while the file is missing.
+func (opt Options) readiness(ctx context.Context, j contracts.Job, sample *exchange) (Scope, bool) {
 	s := Scope{Category: j.Category, Endpoint: j.Binding.ID, Path: j.Fixture.Path,
 		Mode: cmp.Or(j.Fixture.Mode, j.Fixture.Sample, "http"), Protocol: j.Binding.Protocol,
 		Gate: "blocked", Evidence: []string{}}
@@ -24,7 +61,7 @@ func (opt Options) readiness(ctx context.Context, j contracts.Job, sample *excha
 			s.Observed = &x.protocol
 			s.Evidence = []string{err.Error()}
 			sample.readErr = err
-			break
+			return s, true
 		}
 		if err != nil {
 			s.Reason = err.Error()
@@ -37,7 +74,7 @@ func (opt Options) readiness(ctx context.Context, j contracts.Job, sample *excha
 				s.Gate = "ready"
 			}
 			s.Reason = "Response fields available, expected identity representation unavailable"
-			break
+			return s, true
 		}
 		s.Gate = "ready"
 		s.Reason = "Matched the public identity representation"
@@ -144,5 +181,5 @@ func (opt Options) readiness(ctx context.Context, j contracts.Job, sample *excha
 			s.Reason = fmt.Sprintf("GET matched the known %d-byte representation", len(j.Fixture.IdentityHex)/2)
 		}
 	}
-	return s
+	return s, s.Gate == "blocked"
 }

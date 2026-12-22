@@ -4,7 +4,7 @@
 
 The identifier belongs to this project. The first link identifies the rule. Further links cite related clauses and verified errata. Levels include normative keywords and descriptive labels for grammar or protocol mappings. Each row describes the requirement under its stated condition. The validator exercises selected scenarios. The [exit policy](USAGE.md#selection-and-outcomes) uses each finding's outcome. Mandatory grammar and protocol violations count as failures even when the source has no literal MUST keyword. A blank coverage result never implies that every condition passed.
 
-The **Gap** rows have no live check. **Partial** marks rules with additional unimplemented request scenarios on the echo route. These include differing Content-Length values and invalid request chunk sizes. Other rows can produce findings or gaps depending on the selected endpoint and available evidence. The list covers the current report vocabulary, including the named gaps. It does not enumerate every requirement in the underlying standards.
+The **Gap** rows have no live check. **Partial** marks rules with additional unimplemented request scenarios. These include differing Content-Length values and invalid request chunk sizes. Other rows can produce findings or gaps depending on the selected endpoint and available evidence. The list covers the current report vocabulary, including the named gaps. It does not enumerate every requirement in the underlying standards.
 
 | Rule | Section | Level | Condition and requirement | Plan |
 |---|---|---|---|---|

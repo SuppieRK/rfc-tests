@@ -48,7 +48,7 @@ func run(ctx context.Context, args []string, out, diagnostics io.Writer) int {
 		return nil
 	})
 	var opt verify.Options
-	fs.DurationVar(&opt.Wait, "wait", 0, "startup window for retrying blocked readiness checks")
+	fs.DurationVar(&opt.Wait, "wait", 0, "startup window for retrying readiness and matching HTTP/2 or HTTP/3 files")
 	fs.DurationVar(&opt.Timeout, "timeout", 5*time.Second, "deadline per exchange")
 	fs.StringVar(&opt.CADir, "ca-dir", "", "directory of named PEM trust bundles")
 	if len(args) == 0 || args[0] != "verify" {

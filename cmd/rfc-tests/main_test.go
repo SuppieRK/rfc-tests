@@ -132,6 +132,7 @@ func TestVerifyCommand(t *testing.T) {
 
 func TestOutputFormats(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		w.Header().Set("Date", "invalid-date")
 		if q.Method == "HEAD" {
 			w.Header().Set("Content-Length", "9")
 			return
@@ -160,6 +161,9 @@ func TestOutputFormats(t *testing.T) {
 			}
 			if format == "markdown" || format == "text" {
 				body := out.String()
+				if strings.Count(body, "R9110-5.6.7-01.01") != 1 || !strings.Contains(body, "get · Expected IMF-fixdate") || !strings.Contains(body, "head · Expected IMF-fixdate") {
+					t.Error("expected one Date violation retaining both GET and HEAD observations")
+				}
 				start, v, w := strings.Index(body, "Not checked"), strings.Index(body, "R9110-8.6-03.02"), strings.Index(body, "R9112-2.2-05.01")
 				if !strings.Contains(body, "HEAD response") || start < 0 || v <= start || w <= v || strings.Contains(body, "R9112-3.2-04.01") || !strings.Contains(body, "MUST NOT") || !strings.Contains(body, "Do not send Content-Length unless equal") {
 					t.Error("expected summary, violations and warnings without passes")
@@ -171,6 +175,9 @@ func TestOutputFormats(t *testing.T) {
 				if !strings.Contains(out.String(), "http1/http") || !strings.Contains(out.String(), "observed HTTP/1.1") {
 					t.Error("missing scope mode or observed protocol")
 				}
+			}
+			if (format == "csv" || format == "json") && strings.Count(out.String(), "R9110-5.6.7-01.01") < 2 {
+				t.Error("expected individual Date observations")
 			}
 			for _, needle := range []string{"R9110-8.6-03.02", "R9112-3.2-04.01", "R9112-2.2-05.01", "warning", "fail", "ready", "inventoryComplete"} {
 				if !strings.Contains(strings.ReplaceAll(strings.ToLower(out.String()), " ", ""), strings.ToLower(needle)) {

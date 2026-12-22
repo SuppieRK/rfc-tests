@@ -3,6 +3,7 @@ package verify
 import (
 	"strings"
 
+	"github.com/SuppieRK/rfc-tests"
 	"github.com/SuppieRK/rfc-tests/contracts"
 )
 
@@ -116,9 +117,35 @@ func selectedRule(j contracts.Job, id string) bool {
 	return true
 }
 
+// RFC 9112 sections 6.1, 6.3 and 7.1. Report omissions on each echo
+// route, falling back to the endpoint's first file when no echo is selected.
+func (r *Report) framingGaps() {
+	reported := map[string]bool{}
+	for _, s := range r.Scopes {
+		if s.Category == "http1" && s.Mode == "echo" {
+			reported[s.Endpoint] = true
+		}
+	}
+	for i, s := range r.Scopes {
+		if s.Category == "http1" && (s.Mode == "echo" || s.Mode == "http" && !reported[s.Endpoint]) {
+			reported[s.Endpoint] = true
+			r.gap(i, "R9112-6.3-07.01", "unimplemented", "Differing request Content-Length values are not checked")
+			r.gap(i, "R9112-7.1-01.01", "unimplemented", "Invalid request chunk sizes are not checked")
+			for _, id := range []string{
+				"R9112-6.1-09.01", "R9112-6.1-09.02", "R9112-6.1-10.02",
+				"R9112-6.3-03.01", "R9112-6.3-05.01", "R9112-6.3-05.02",
+			} {
+				rule := rfctests.LookupRule(id)
+				r.gap(i, id, "unimplemented", "Request smuggling not checked. "+rule.Condition+" - "+rule.Requirement)
+			}
+		}
+	}
+}
+
 // Track coverage separately from failure counts. A passing observation
 // and a failing one for the same rule still count as one violation.
 func (r *Report) summarize(jobs []contracts.Job) {
+	r.framingGaps()
 	type key struct {
 		scope int
 		rule  string
