@@ -8,7 +8,15 @@ import (
 	"time"
 )
 
+// RFC 9110 section 14.2. Limit the Go file fixture to byte ranges on GET.
+func selectByteRange(q *http.Request) {
+	if q.Method != http.MethodGet || !strings.HasPrefix(q.Header.Get("Range"), "bytes=") {
+		q.Header.Del("Range")
+	}
+}
+
 func staticRepresentation(w http.ResponseWriter, q *http.Request) {
+	selectByteRange(q)
 	w.Header().Set("ETag", "\"v1\"")
 	http.ServeContent(w, q, "f.txt", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), strings.NewReader(identity))
 }
@@ -34,6 +42,11 @@ func TestConditionalFiles(t *testing.T) {
 			expectRule(t, r, "R9110-14.2-07.01", "unsatisfied-range", "pass")
 			expectRule(t, r, "R9110-15.3.7.1-01.02", "single-range", "pass")
 			expectRule(t, r, "R9110-15.4.5-01.02", "not-modified", "pass")
+			expectRule(t, r, "R9110-13.1.3-01.01", "if-none-match-precedence", "pass")
+			expectRule(t, r, "R9110-13.1.3-01.03", "invalid-if-modified-since", "pass")
+			expectRule(t, r, "R9110-13.1.5-01.01", "if-range-alone", "pass")
+			expectRule(t, r, "R9110-14.2-02.02", "head-range", "pass")
+			expectRule(t, r, "R9110-14.2-02.03", "unknown-range-unit", "pass")
 			expectRule(t, r, "R9110-13.1.3-02.04", "if-modified-since", "pass")
 			expectRule(t, r, "R9110-13.2.2-06.02", "if-unmodified-since", "pass")
 			expectRule(t, r, "R9110-13.1.5-03.01", "if-range", "pass")
@@ -125,7 +138,8 @@ func TestConditionalMetadataOmissions(t *testing.T) {
 		expectRule(t, r, id, "not-modified", "fail")
 	}
 	expectRule(t, r, "R9110-14.2-07.01", "unsatisfied-range", "warning")
-	expectRule(t, r, "R9110-13.1.1-01.03", "weak-if-match", "fail")
+	expectRule(t, r, "R9110-13.2.1-03.01", "if-match-control", "fail")
+	expectCoverageGap(t, r, "R9110-13.1.1-01.03", "unobservable")
 }
 
 func TestConditionalResponsesIgnored(t *testing.T) {
@@ -242,4 +256,94 @@ func TestDateNotModifiedMetadata(t *testing.T) {
 	for _, id := range []string{"R9110-15.4.5-01.02", "R9110-15.4.5-06.01", "R9110-8.6-04.02"} {
 		expectRule(t, r, id, "if-modified-since", "fail")
 	}
+}
+
+// RFC 9110 sections 13.2.1 and 13.1.1. This origin rejects a different
+// tag but treats a weak form of the current tag as a strong match.
+func TestWeakIfMatchCompared(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.Header.Get("If-Match") == "W/\"v1\"" {
+			q.Header.Del("If-Match")
+		}
+		staticRepresentation(w, q)
+	})
+	expectRule(t, r, "R9110-13.2.1-03.01", "if-match-control", "pass")
+	expectRule(t, r, "R9110-13.1.1-01.03", "weak-if-match", "fail")
+}
+
+// RFC 9110 section 8.8.2.1. Compare dates within a response.
+func TestModificationAfterOrigination(t *testing.T) {
+	s := httptest.NewServer(closeCoded(func(w http.ResponseWriter, q *http.Request) {
+		w.Header().Set("Date", "Thu, 01 Jan 2026 00:00:00 GMT")
+		w.Header().Set("Last-Modified", "Thu, 01 Jan 2026 00:00:01 GMT")
+		serveIdentity(w, q)
+	}))
+	defer s.Close()
+	target := fixture(t, s, "/")
+	const id = "R9110-8.8.2.1-02.01"
+	expectCoverageGap(t, evaluate(t, target, Options{}), id, "not-exercised")
+	clock := true
+	target.Suites["http1"][0].HasClock = &clock
+	expectRule(t, evaluate(t, target, Options{}), id, "get", "fail")
+}
+
+// RFC 9110 section 13.1.3. A stale date cannot override the wildcard.
+func TestConditionalPrecedence(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.Header.Get("If-Modified-Since") != "" {
+			q.Header.Del("If-None-Match")
+		}
+		staticRepresentation(w, q)
+	})
+	expectRule(t, r, "R9110-13.1.3-01.01", "if-none-match-precedence", "fail")
+}
+
+// RFC 9110 section 13.1.3. An invalid date cannot select 304.
+func TestInvalidModificationDate(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if value := q.Header.Get("If-Modified-Since"); value != "" {
+			if _, err := http.ParseTime(value); err != nil {
+				w.WriteHeader(304)
+				return
+			}
+		}
+		staticRepresentation(w, q)
+	})
+	expectRule(t, r, "R9110-13.1.3-01.03", "invalid-if-modified-since", "fail")
+}
+
+// RFC 9110 section 13.1.5. If-Range by itself cannot select partial content.
+func TestIfRangeAlone(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.Header.Get("If-Range") != "" && q.Header.Get("Range") == "" {
+			w.WriteHeader(206)
+			return
+		}
+		staticRepresentation(w, q)
+	})
+	expectRule(t, r, "R9110-13.1.5-01.01", "if-range-alone", "fail")
+}
+
+// RFC 9110 section 14.2. An unknown range unit is not an unsatisfied byte range.
+func TestUnknownRangeUnit(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if unit := q.Header.Get("Range"); unit != "" && !strings.HasPrefix(unit, "bytes=") {
+			w.WriteHeader(416)
+			return
+		}
+		staticRepresentation(w, q)
+	})
+	expectRule(t, r, "R9110-14.2-02.03", "unknown-range-unit", "fail")
+}
+
+// RFC 9110 section 14.2. Only GET defines range handling.
+func TestRangeOnHead(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.Method == "HEAD" && q.Header.Get("Range") != "" {
+			w.WriteHeader(206)
+			return
+		}
+		staticRepresentation(w, q)
+	})
+	expectRule(t, r, "R9110-14.2-02.02", "head-range", "fail")
 }

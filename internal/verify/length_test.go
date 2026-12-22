@@ -55,6 +55,7 @@ func TestHTTP2LargeFile(t *testing.T) {
 	data := bytes.Repeat([]byte("0123456789abcdef"), 3<<16)
 	target, opt := http2Fixture(t, "http2", true, func(w http.ResponseWriter, q *http.Request) {
 		w.Header().Set("ETag", "\"v1\"")
+		selectByteRange(q)
 		http.ServeContent(w, q, "f.bin", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), bytes.NewReader(data))
 	})
 	target.Suites["http2"][0].IdentityHex = hex.EncodeToString(data)

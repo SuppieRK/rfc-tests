@@ -72,7 +72,7 @@ func (r *Report) checkRequests(ctx context.Context, o Options, i int, j contract
 		if x.echoesIdentity(j) {
 			a.check("R9112-9.6-05.02", "Complete response despite half-close", "Identity content received", true)
 		} else {
-			a.block("R9112-9.6-05.02", "Could not establish whether the response was cancelled")
+			a.inconclusiveGET("R9112-9.6-05.02", x, "Could not establish whether the response was cancelled")
 		}
 	}
 	r.checkTransferPreferences(ctx, o, i, j)
@@ -117,6 +117,7 @@ func (r *Report) checkConditional(ctx context.Context, o Options, i int, j contr
 	if !a.notModified(j, get, x) {
 		return
 	}
+	r.checkPrecedence(ctx, o, i, j, get)
 	// RFC 9110 section 14.2. First establish the 304 without Range.
 	b := audit{r, i, "conditional-range", "Repeat the established conditional GET with a byte range"}
 	y := b.fileGET(ctx, o, j, firstByte, wireField{"if-none-match", "*"})
@@ -265,8 +266,18 @@ func (r *Report) checkAbsoluteForm(ctx context.Context, o Options, i int, j cont
 	case abs.echoesIdentity(j):
 		direct.check(absoluteFormRule, "Accept absolute form", "GET returned the same identity content", true)
 	default:
-		direct.block(absoluteFormRule, "Could not separate target-form handling from resource or authority rejection")
+		direct.inconclusiveGET(absoluteFormRule, abs, "Could not separate target-form handling from resource or authority rejection")
 	}
+}
+
+// A complete reply or a silent peer close is evidence, even when it
+// cannot establish why the origin chose that response.
+func (a audit) inconclusiveGET(id string, x observation, reason string) {
+	if x.delimited("GET") || (len(x.raw) == 0 && (x.end == orderlyEOF || x.end == tcpReset)) {
+		a.r.gap(a.i, id, "unobservable", a.scenario+" - "+reason)
+		return
+	}
+	a.block(id, reason)
 }
 
 func (r *Report) checkTargets(ctx context.Context, o Options, i int, j contracts.Job, absolute string) {
@@ -354,6 +365,10 @@ func (r *Report) checkTags(ctx context.Context, o Options, i int, j contracts.Jo
 		{"weak-if-match", "R9110-13.1.1-01.03", "If-Match", 412},
 		{"weak-if-none-match", "R9110-13.1.2-01.03", "If-None-Match", 304},
 	} {
+		if tc.field == "If-Match" && !r.ifMatchControl(ctx, o, i, j, get) {
+			r.gap(i, tc.id, "unobservable", "The nonmatching If-Match control did not establish tag comparison")
+			continue
+		}
 		a := audit{r, i, tc.name, tc.field + " with weak form of the current entity tag"}
 		x := a.fileGET(ctx, o, j, wireField{strings.ToLower(tc.field), weak})
 		if x.err != nil || !slices.Contains([]int{200, 304, 412}, x.code) || (x.code == 200 && !x.echoesIdentity(j)) || (x.fields.Get("ETag") != "" && x.fields.Get("ETag") != tags[0]) {

@@ -11,6 +11,8 @@ import (
 // A selected rule must have a finding or an explicit coverage gap.
 // Keep this list aligned with RULES.md and the assertion sites.
 var sharedHTTP = strings.Fields(`
+    R9110-8.8.2.1-02.01 R9110-13.1.3-01.01 R9110-13.1.3-01.03 R9110-13.1.5-01.01
+    R9110-13.2.1-03.01 R9110-14.2-02.02 R9110-14.2-02.03
     R9110-6.6.1-01.01 R9110-6.6.1-02.01 R9110-9.1-05.01 R9110-9.1-06.01
     R9110-8.6-03.02 R9110-9.3.2-01.01 R9110-8.8.3-01.01 R9110-5.6.7-01.01
     R9110-5.6.7-01.02 R9110-10.2.1-01.01 R9110-8.6-01.01 R9110-8.6-04.02

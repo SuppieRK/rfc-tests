@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
@@ -21,6 +22,12 @@ const (
 var byteRange = regexp.MustCompile(`(?i)^bytes ([0-9]+)-([0-9]+)/([0-9]+|\*)$`)
 
 func (r *Report) checkRange(ctx context.Context, o Options, i int, j contracts.Job, get observation) {
+	// RFC 9110 section 14.2. Use a private unit with a valid range
+	// specifier, distinct from a request for unsatisfiable bytes.
+	unit := audit{r, i, "unknown-range-unit", "GET with Range rfc-tests-unknown=0-0"}
+	other := unit.fileGET(ctx, o, j, wireField{"range", "rfc-tests-unknown=0-0"})
+	unit.ignoredGET("R9110-14.2-02.03", j, get, other, 206, 416)
+
 	a := audit{r, i, "single-range", "GET with Range bytes=0-0 after matching identity GET"}
 	x := a.fileGET(ctx, o, j, firstByte)
 	if x.err != nil {
@@ -113,10 +120,7 @@ func (r *Report) checkIfRange(ctx context.Context, o Options, i int, j contracts
 	if len(tags) != 1 || !entityTag.MatchString(tags[0]) {
 		return
 	}
-	stale := "\"rfc-tests-previous\""
-	if strings.TrimPrefix(tags[0], "W/") == stale {
-		stale = "\"rfc-tests-other\""
-	}
+	stale := differentTag(tags[0])
 	a := audit{r, i, "if-range", "A previous byte range succeeded. If-Range differs from the current entity tag"}
 	x := a.fileGET(ctx, o, j, firstByte, wireField{"if-range", stale})
 	const id = "R9110-13.1.5-03.01"
@@ -143,4 +147,20 @@ func (a audit) partialLength(x observation, limit int) {
 	}
 	n, err := strconv.ParseUint(cl, 10, 64)
 	a.check("R9110-15.3.7-03.01", "Length of actual partial content", fmt.Sprintf("%s declared, %d read", cl, len(x.body)), err == nil && n == uint64(len(x.body)))
+}
+
+// RFC 9110 section 14.2. Only add Range after a successful HEAD control.
+func (a audit) headRange(ctx context.Context, o Options, j contracts.Job, head http.Header) {
+	const id = "R9110-14.2-02.02"
+	a.scenario = "head-range"
+	a.evidence = "HEAD returned 200. Added Range bytes=0-0"
+	x := a.fileRequest(ctx, o, j, "HEAD", firstByte)
+	switch {
+	case x.err != nil:
+		a.block(id, x.err.Error())
+	case !comparableFields(head, x.fields) || (x.code != 200 && x.code != 206 && x.code != 416):
+		a.r.gap(a.i, id, "unobservable", "No comparable response to HEAD with Range")
+	default:
+		a.check(id, "Ignore Range on HEAD", strconv.Itoa(x.code), x.code == 200)
+	}
 }

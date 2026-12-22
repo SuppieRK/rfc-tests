@@ -78,11 +78,11 @@ func ruleExclusion(j contracts.Job, id string, jobs []contracts.Job) (Gap, bool)
 		return Gap{}, j.Binding.Protocol != protocolHTTP3
 	case "R9112-9.6-05.02", "R9112-9.6-05.01", "R9112-6.3-09.01", "R9112-6.3-09.02", "R9112-8-01.01":
 		return Gap{State: notExercised, Reason: "The client closes only one direction on cleartext TCP"}, j.Binding.Transport != "tcp"
-	case "R9110-6.6.1-01.01", "R9110-6.6.1-02.01":
+	case "R9110-6.6.1-01.01", "R9110-6.6.1-02.01", "R9110-8.8.2.1-02.01":
 		if j.Fixture.HasClock == nil {
 			return missingSetting("hasClock"), true
 		}
-		needsClock := id == "R9110-6.6.1-01.01"
+		needsClock := id != "R9110-6.6.1-02.01"
 		return Gap{State: "inapplicable", Reason: "Excluded by the declared hasClock value"}, *j.Fixture.HasClock != needsClock
 	case "R9112-3-03.01":
 		return missingSetting("longestMethodBytes"), j.Fixture.LongestMethodBytes == 0

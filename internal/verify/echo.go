@@ -102,7 +102,8 @@ func (r *Report) checkTruncated(ctx context.Context, o Options, i int, j contrac
 
 // RFC 9112 sections 6.1 and 7.1. A coding parameter and a chunk
 // extension are different. Check the former only after a plain control.
-func (r *Report) checkCodingErrors(ctx context.Context, o Options, i int, j contracts.Job, chunks string) {
+func (r *Report) checkCodingErrors(ctx context.Context, o Options, i int, j contracts.Job, chunks string) bool {
+	rejectedUnknown := false
 	for _, c := range []struct{ name, id, coding string }{
 		{"unknown-coding", "R9112-6.1-08.01", "example-unsupported, chunked"},
 		{"chunked-parameter", "R9112-7.1-04.01", "chunked;example=1"},
@@ -114,16 +115,18 @@ func (r *Report) checkCodingErrors(ctx context.Context, o Options, i int, j cont
 			continue
 		}
 		if c.name == "unknown-coding" {
+			rejectedUnknown = x.code == 501 || x.code == 400 || x.code == 415
 			a.recommend(c.id, "501 for unrecognized transfer coding", strconv.Itoa(x.code), x.code == 501)
 		} else {
 			a.codingParameter(c.id, x)
 		}
 	}
+	return rejectedUnknown
 }
 
 // RFC 9112 section 7.2. These are transfer codings, independent of
 // Content-Encoding. The control route has already echoed the same text.
-func (r *Report) checkCompression(ctx context.Context, o Options, i int, j contracts.Job) {
+func (r *Report) checkCompression(ctx context.Context, o Options, i int, j contracts.Job, rejectedUnknown bool) {
 	const text = "0123456789ab"
 	// A fixed Unix compress (.Z) encoding of the same twelve bytes.
 	// Verified independently with BusyBox gzip -dc.
@@ -155,10 +158,13 @@ func (r *Report) checkCompression(ctx context.Context, o Options, i int, j contr
 			continue
 		}
 		if !x.echoes(text) {
-			if x.echoes(string(tc.data)) {
-				a.check(transferCodingRule, "Remove the transfer coding", "Coded bytes returned unchanged", false)
-			} else {
+			switch {
+			case !x.echoes(string(tc.data)):
 				a.block(transferCodingRule, "Transfer decoding could not be established")
+			case !rejectedUnknown:
+				r.gap(i, transferCodingRule, "unobservable", coding+" support unclear because the unknown coding was not rejected")
+			default:
+				a.check(transferCodingRule, "Remove the transfer coding", "Coded bytes returned unchanged", false)
 			}
 			continue
 		}
@@ -404,10 +410,10 @@ func (r *Report) checkSupportedChunking(ctx context.Context, o Options, i int, j
 	if j.Binding.Transport == "tcp" {
 		r.checkTruncated(ctx, o, i, j, true)
 	}
-	r.checkCodingErrors(ctx, o, i, j, chunks)
+	rejectedUnknown := r.checkCodingErrors(ctx, o, i, j, chunks)
 	r.checkCodingPrecedence(ctx, o, i, j)
 	r.checkChunkSizes(ctx, o, i, j)
-	r.checkCompression(ctx, o, i, j)
+	r.checkCompression(ctx, o, i, j, rejectedUnknown)
 }
 
 func (a audit) truncatedClosure(x observation, silent bool) {

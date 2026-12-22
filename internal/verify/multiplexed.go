@@ -135,6 +135,9 @@ func (r *Report) multiplexedHead(ctx context.Context, o Options, i int, j contra
 	} else {
 		a.check(noBody, "No content on the HEAD stream", fmt.Sprintf("Content observed: %t", len(head.data) > 0), len(head.data) == 0)
 	}
+	if head.status == 200 {
+		a.headRange(ctx, o, j, head.fields)
+	}
 	a.headSupport(head.status, len(head.data) == 0 && head.readErr == nil)
 	lengths := head.fields.Values(contentLength)
 	if len(lengths) == 0 {

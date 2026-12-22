@@ -5,6 +5,8 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -128,6 +130,7 @@ func Run(ctx context.Context, t contracts.Target, jobs []contracts.Job, opt Opti
 		}
 		r.checkHTTP1(ctx, opt, i, j)
 	}
+	r.Findings = uniqueFindings(r.Findings)
 	for i := range r.Findings {
 		f := &r.Findings[i]
 		f.RuleDetails = rfctests.LookupRule(f.Rule)
@@ -135,6 +138,22 @@ func Run(ctx context.Context, t contracts.Target, jobs []contracts.Job, opt Opti
 	r.summarize(jobs)
 	r.Code = r.ExitCode()
 	return r
+}
+
+// The report schema requires unique observations. Keep the first copy
+// and preserve every distinct scenario, outcome and item of evidence.
+func uniqueFindings(findings []Finding) []Finding {
+	seen := make(map[scopeRule][]int)
+	out := findings[:0]
+	for _, f := range findings {
+		k := scopeRule{f.Scope, f.Rule}
+		if slices.ContainsFunc(seen[k], func(i int) bool { return reflect.DeepEqual(out[i], f) }) {
+			continue
+		}
+		seen[k] = append(seen[k], len(out))
+		out = append(out, f)
+	}
+	return out
 }
 
 func (r *Report) gap(i int, rule, state, reason string) {
@@ -177,6 +196,9 @@ func (r *Report) checkHead(ctx context.Context, opt Options, i int, j contracts.
 		a.block(noBody, "response boundary unavailable")
 	} else {
 		a.check(noBody, "No response content", fmt.Sprintf("%d octets after the header section", len(head.body)), len(head.body) == 0)
+	}
+	if head.code == 200 {
+		a.headRange(ctx, opt, j, head.fields)
 	}
 	a.headSupport(head.code, head.ended("HEAD") && len(head.body) == 0)
 	// RFC 9110 section 8.6, compare with the current public GET representation.

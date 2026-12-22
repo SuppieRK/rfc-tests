@@ -42,10 +42,11 @@ func acceptValue(key string) string {
 type socket struct {
 	io.Reader
 	io.Writer
-	status   int
-	fields   http.Header
-	key      string
-	upstream io.Reader
+	status      int
+	fields      http.Header
+	key         string
+	upstream    io.Reader
+	frameNumber int
 }
 
 // RFC 8441 section 5 and RFC 9220 section 3. Only a final 2xx
@@ -145,12 +146,27 @@ func peerStoppedReading(err error) bool {
 	return ok && e.Remote || connectionReset(err) || errors.Is(err, syscall.EPIPE) || errors.Is(err, io.ErrClosedPipe)
 }
 
+// RFC 6455 sections 5.5 and 5.6. A greeting is independent of the
+// requested echo or Pong. Keep the connection's read deadline and frame cap.
+func (c *socket) awaitReply(a audit, ping, echo string) (ws.OpCode, []byte, error) {
+	for {
+		op, data, err := c.receive(a, ping)
+		if err != nil || op == ws.OpClose || op == ws.OpPong {
+			return op, data, err
+		}
+		if op == ws.OpText && ping == "" && (string(data) == echo || (echo == validText && !utf8.Valid(data))) {
+			return op, data, nil
+		}
+	}
+}
+
 // Reassemble a bounded message, allowing control frames between fragments.
-func (c socket) receive(a audit, ping string) (ws.OpCode, []byte, error) {
+func (c *socket) receive(a audit, ping string) (ws.OpCode, []byte, error) {
 	var data []byte
 	var first ws.OpCode
-	for n := range 128 {
-		frame, err := c.readFrame(a, n+1, first != 0, len(data))
+	for c.frameNumber < 128 {
+		c.frameNumber++
+		frame, err := c.readFrame(a, c.frameNumber, first != 0, len(data))
 		if err != nil {
 			return 0, nil, err
 		}
@@ -250,7 +266,7 @@ func (r *Report) ping(ctx context.Context, o Options, i int, j contracts.Job) {
 		if err := c.send(ws.OpPing, true, nonce[:]); err != nil {
 			return err
 		}
-		op, _, err := c.receive(a, ping)
+		op, _, err := c.awaitReply(a, ping, "")
 		if err != nil {
 			return err
 		}
@@ -340,7 +356,7 @@ func (a audit) unfragmentedEcho(ctx context.Context, o Options, j contracts.Job)
 		if err := c.send(ws.OpText, true, []byte(validText)); err != nil {
 			return err
 		}
-		op, data, err := c.receive(a, "")
+		op, data, err := c.awaitReply(a, "", validText)
 		if err != nil {
 			return err
 		}
@@ -425,7 +441,7 @@ func (a audit) textCase(c socket, tc textCase, matched bool) error {
 	if tc.reject {
 		return a.invalidTextResponse(c)
 	}
-	op, data, err := c.receive(a, "")
+	op, data, err := c.awaitReply(a, "", validText)
 	if err != nil {
 		return err
 	}
@@ -463,7 +479,7 @@ func (a audit) fragmentClose(data []byte, matched bool) error {
 }
 
 func (a audit) invalidTextResponse(c socket) error {
-	op, _, err := c.receive(a, "")
+	op, _, err := c.awaitReply(a, "", invalidText)
 	return a.failedConnection(c, rejectInvalidUTF8, "Fail the connection on invalid UTF-8", op, err)
 }
 

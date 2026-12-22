@@ -551,7 +551,7 @@ func TestMissingSettings(t *testing.T) {
 	t.Setenv("RFC_TESTS_FAIL_ON", "")
 	const note = "Rules not checked without these target settings · "
 	for _, tc := range []struct{ target, want string }{
-		{"http1-only", note + "echoPath 22 · fieldPath 6 · uriPath 5 · alternateAuthority 2 · messagePath 1 · busyPath 1 · longestMethodBytes 1 · targetLimitBytes 1 · hasClock 2\n"},
+		{"http1-only", note + "echoPath 22 · fieldPath 6 · uriPath 5 · alternateAuthority 2 · messagePath 1 · busyPath 1 · longestMethodBytes 1 · targetLimitBytes 1 · hasClock 3\n"},
 		{"sse-only", note + "a capacity sample 1\n"},
 		{"websocket-only", ""},
 	} {

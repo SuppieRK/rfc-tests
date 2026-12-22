@@ -340,6 +340,9 @@ func (a audit) date(m message, hasClock *bool) {
 	// RFC 9110 section 6.6.1. The clock prerequisite comes from the
 	// target configuration. Date syntax alone cannot establish it.
 	if hasClock != nil {
+		if *hasClock {
+			a.modificationTime(m.fields)
+		}
 		present := len(m.fields.Values("Date")) != 0
 		seen := fmt.Sprintf("Status %d, Date present %t", m.code, present)
 		if !*hasClock {
@@ -352,13 +355,22 @@ func (a audit) date(m message, hasClock *bool) {
 	a.dateFormat("Last-Modified", m.fields)
 }
 
+// RFC 9110 section 8.8.2.1. Use only a single unambiguous date pair.
+func (a audit) modificationTime(fields http.Header) {
+	dates, modified := fields.Values("Date"), fields.Values("Last-Modified")
+	if len(dates) != 1 || len(modified) != 1 {
+		return
+	}
+	date, err := time.Parse(http.TimeFormat, dates[0])
+	last, lastErr := time.Parse(http.TimeFormat, modified[0])
+	if err == nil && lastErr == nil {
+		a.check("R9110-8.8.2.1-02.01", "Last-Modified no later than Date", modified[0]+" compared with "+dates[0], !last.After(date))
+	}
+}
+
 // RFC 9110 section 5.6.7. Judge each distinct value once.
 func (a audit) dateFormat(name string, fields http.Header) {
-	values := fields.Values(name)
-	for n, d := range values {
-		if slices.Contains(values[:n], d) {
-			continue // The report rejects two identical findings.
-		}
+	for _, d := range fields.Values(name) {
 		seen := name + " " + strconv.QuoteToASCII(d)
 		a.check("R9110-5.6.7-01.01", "IMF-fixdate", seen, validHTTPDate(d))
 		// Obsolete RFC 850 dates have a different spacing pattern.

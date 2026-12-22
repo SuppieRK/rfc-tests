@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -45,7 +46,13 @@ func routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /static/file", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", `"demo-1"`)
-		http.ServeFile(w, r, "/static/file")
+		// RFC 9110 section 14.2. ServeFile otherwise applies ranges to
+		// HEAD and responds 416 for units this origin does not implement.
+		unit, _, _ := strings.Cut(r.Header.Get("Range"), "=")
+		if r.Method != http.MethodGet || !strings.EqualFold(unit, "bytes") {
+			r.Header.Del("Range")
+		}
+		http.ServeFile(w, r, "static/file")
 	})
 	echo := func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
