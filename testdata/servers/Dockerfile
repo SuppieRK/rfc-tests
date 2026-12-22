@@ -1,4 +1,4 @@
-# Isolated static origins for the same minimal HTTP/1.1 contract.
+# Isolated origins serving the same static file.
 FROM nginx:mainline-alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8 AS nginx
 RUN sed -i 's/80;/8080;/g' /etc/nginx/conf.d/default.conf
 COPY static/file /usr/share/nginx/html/static/file

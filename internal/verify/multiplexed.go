@@ -66,6 +66,12 @@ func (r *Report) multiplexedHead(ctx context.Context, o Options, i int, j contra
 	a := audit{r, i, "head", j.Binding.Protocol + " HEAD " + j.Fixture.Path}
 	head, err := o.httpExchange(ctx, j, "HEAD")
 	a.responseFrames(head)
+	if head.control != nil {
+		a.controlStream(head.control)
+	}
+	if head.ping != nil {
+		a.pingReply(head.ping)
+	}
 	if err != nil {
 		a.block(headLength, err.Error())
 		a.block(noBody, err.Error())

@@ -16,8 +16,8 @@ import (
 	"github.com/SuppieRK/rfc-tests/contracts"
 )
 
-// RFC 9114 sections 4.1 and 7. Use quic-go for TLS and the HTTP/3
-// control streams. Read this request stream before HTTP body filtering.
+// RFC 9114 sections 4.1 and 7. Read the original request stream before
+// HTTP body filtering. Only extended CONNECT needs negotiated settings.
 func (o Options) frames3(ctx context.Context, j contracts.Job, method string, use func(socket) error) (exchange, error) {
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
@@ -41,12 +41,8 @@ func (o Options) frames3(ctx context.Context, j contracts.Job, method string, us
 	if state.TLS.NegotiatedProtocol != "h3" || state.Version != quic.Version1 {
 		return exchange{}, errors.New("expected h3 over QUIC v1")
 	}
-	tr := http3.Transport{}
-	client := tr.NewClientConn(conn)
-	if use != nil {
-		if err := waitForConnect3(ctx, client); err != nil {
-			return exchange{}, err
-		}
+	if err := startHTTP3(ctx, conn, use != nil); err != nil {
+		return exchange{}, err
 	}
 	stream, err := conn.OpenStreamSync(ctx)
 	if err != nil {
@@ -66,7 +62,30 @@ func (o Options) frames3(ctx context.Context, j contracts.Job, method string, us
 	if err := stream.Close(); err != nil {
 		return exchange{}, err
 	}
-	return readResponse3(reader, contentLimit(j, method), false)
+	x, err := readResponse3(reader, contentLimit(j, method), false)
+	if method == "HEAD" {
+		x.control = observeControl3(ctx, conn)
+	}
+	return x, err
+}
+
+func startHTTP3(ctx context.Context, conn *quic.Conn, connect bool) error {
+	if connect {
+		tr := http3.Transport{}
+		return waitForConnect3(ctx, tr.NewClientConn(conn))
+	}
+	// RFC 9114 section 6.2.1. Send an empty SETTINGS frame and leave
+	// the control stream open. This client uses the default QPACK limits.
+	control, err := conn.OpenUniStreamSync(ctx)
+	if err != nil {
+		return err
+	}
+	deadline, _ := ctx.Deadline()
+	if err = control.SetWriteDeadline(deadline); err != nil {
+		return err
+	}
+	_, err = control.Write([]byte{0, 4, 0})
+	return err
 }
 
 // RFC 9220 section 3. Do not send :protocol before the peer opts in.

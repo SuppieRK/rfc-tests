@@ -3,6 +3,7 @@ package verify
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -59,7 +60,55 @@ func (o Options) frames2(ctx context.Context, j contracts.Job, method string, us
 		request: headers, sent: use == nil, use: use,
 	}
 	err = response.read()
+	if err == nil && method == "HEAD" {
+		response.ping = response.ping2()
+	}
 	return response.exchange, err
+}
+
+// RFC 9113 section 6.7. Only one PING is outstanding on this fresh
+// connection. Keep its outcome independent from the completed HEAD.
+type pingReply struct {
+	sent, received [8]byte
+	err            error
+}
+
+func (x *response2) ping2() *pingReply {
+	p := new(pingReply)
+	rand.Read(p.sent[:])
+	if p.err = x.frames.WritePing(false, p.sent); p.err != nil {
+		return p
+	}
+	for range 128 {
+		frame, err := x.nextFrame()
+		if err != nil {
+			p.err = err
+			return p
+		}
+		switch v := frame.(type) {
+		case *http2.PingFrame:
+			if v.IsAck() {
+				p.received = v.Data
+				return p
+			}
+		case *http2.GoAwayFrame:
+			p.err = errors.New("GOAWAY before PING acknowledgement")
+			return p
+		}
+	}
+	p.err = errFrameLimit
+	return p
+}
+
+func (a audit) pingReply(p *pingReply) {
+	const id = "R9113-6.7-02.01"
+	a.scenario = "ping"
+	a.evidence = fmt.Sprintf("HTTP/2 connection after HEAD, PING %x", p.sent)
+	if p.err != nil {
+		a.block(id, "No attributable PING ACK: "+p.err.Error())
+		return
+	}
+	a.check(id, "PING ACK with identical payload", fmt.Sprintf("PING ACK %x", p.received), p.sent == p.received)
 }
 
 func requestHeaders2(fields []wireField, connect bool) (http2.HeadersFrameParam, error) {
@@ -85,13 +134,23 @@ type response2 struct {
 	use          func(socket) error
 }
 
+// Retain preface evidence even if it arrives after the response body.
+func (x *response2) nextFrame() (http2.Frame, error) {
+	frame, err := readFrame(x.frames)
+	if err != nil {
+		// The framer wraps ErrFrameTooLarge for an HTTP/1.1 reply.
+		// Only the bare error is evidence of an oversized HTTP/2 frame.
+		x.oversized = errors.Unwrap(err) == nil && errors.Is(err, http2.ErrFrameTooLarge)
+	} else if s, ok := frame.(*http2.SettingsFrame); ok && s.IsAck() {
+		x.ack = true
+	}
+	return frame, err
+}
+
 func (x *response2) read() error {
 	for ; x.count < 128; x.count++ {
-		frame, err := readFrame(x.frames)
+		frame, err := x.nextFrame()
 		if err != nil {
-			// The framer wraps ErrFrameTooLarge for an HTTP/1.1 reply.
-			// Only the bare error is evidence of an oversized HTTP/2 frame.
-			x.oversized = errors.Unwrap(err) == nil && errors.Is(err, http2.ErrFrameTooLarge)
 			return err
 		}
 		if x.count == 0 {
@@ -123,9 +182,6 @@ func (x *response2) preface(frame http2.Frame) error {
 func (x *response2) consume(frame http2.Frame) (bool, error) {
 	switch v := frame.(type) {
 	case *http2.SettingsFrame:
-		if v.IsAck() {
-			x.ack = true
-		}
 		// RFC 8441 section 3. Wait for explicit peer support.
 		if val, ok := v.Value(http2.SettingEnableConnectProtocol); !x.sent && ok && val == 1 {
 			if err := x.frames.WriteHeaders(x.request); err != nil {
