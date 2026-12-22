@@ -120,6 +120,31 @@ func TestFollowWithoutConnection(t *testing.T) {
 	}
 }
 
+// RFC 9112 sections 9.3 and 9.6. Ignore every reason to close, and announce
+// closure without carrying it out.
+func TestRequestAfterClose(t *testing.T) {
+	r := tolerantOrigin(t, keepOpen)
+	for _, id := range []string{"R9112-9.6-02.01", "R9112-9.6-02.02", "R9112-9.6-04.01", "R9112-9.6-04.02"} {
+		expectRule(t, r, id, "request-after-close", "fail")
+	}
+	expectRule(t, r, "R9112-9.3-02.04", "request-after-http10", "fail")
+}
+
+// RFC 9112 section 7.1. A size read as zero ends the content early. The
+// remaining bytes would then start another request.
+func TestChunkSizeReadAsZero(t *testing.T) {
+	r := echoOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		data, err := io.ReadAll(q.Body)
+		if err == nil {
+			writeFixture(t, w, string(data))
+		}
+	})
+	expectRule(t, r, "R9112-7.1-01.01", "prefixed-chunk-size", "warning")
+	expectRule(t, r, "R9112-7.1-01.01", "signed-chunk-size", "warning")
+	// No content does not show how a server read an incomplete large chunk.
+	expectCoverageGap(t, r, "R9112-7.1-03.02", "unobservable")
+}
+
 // A complete response alone cannot show what the server does next.
 func TestUnknownClosureIsBlocked(t *testing.T) {
 	for _, tc := range []struct {
@@ -146,6 +171,10 @@ func complete(code int, end transportEnd) observation {
 	return observation{code: code, fields: http.Header{"Content-Length": {"0"}}, end: end}
 }
 
+// keepOpen makes the tolerant origin ignore Connection: close. It closes an
+// idle connection only later, so ordinary checks do not wait for a timeout.
+const keepOpen = -1
+
 func tolerantOrigin(t *testing.T, status int) Report {
 	t.Helper()
 	s := httptest.NewUnstartedServer(http.HandlerFunc(serveIdentity))
@@ -160,7 +189,9 @@ func tolerantOrigin(t *testing.T, status int) Report {
 		}
 	}()
 	target := fixture(t, s, "/")
-	target.Suites["http1"][0].EchoPath = "/echo"
+	if status != keepOpen {
+		target.Suites["http1"][0].EchoPath = "/echo"
+	}
 	return evaluate(t, target, Options{Timeout: 500 * time.Millisecond})
 }
 
@@ -185,7 +216,12 @@ func serveTolerant(c net.Conn, status int) {
 		if !strings.HasPrefix(head, "POST /echo ") {
 			body = identity
 		}
-		if _, err = fmt.Fprintf(c, "HTTP/1.1 %d Example\r\nContent-Length: %d\r\n\r\n%s", code, len(body), body); err != nil || strings.Contains(head, "Connection: close") {
+		if _, err = fmt.Fprintf(c, "HTTP/1.1 %d Example\r\n%sContent-Length: %d\r\n\r\n%s", code, tolerantClose(head, status), len(body), body); err != nil {
+			return
+		}
+		if status == keepOpen {
+			_ = c.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
+		} else if strings.Contains(head, "Connection: close") {
 			return
 		}
 	}
@@ -209,9 +245,16 @@ func tolerantHead(in *bufio.Reader) (string, error) {
 	}
 }
 
+func tolerantClose(head string, status int) string {
+	if status == keepOpen && strings.Contains(head, "Connection: close") {
+		return "Connection: close\r\n"
+	}
+	return ""
+}
+
 // Apply the configured status only to file requests with a framing field.
 func tolerantStatus(head string, status int) int {
-	if !strings.HasPrefix(head, "POST /echo ") && (strings.Contains(head, "Transfer-Encoding:") || strings.Contains(head, "Content-Length:")) {
+	if status != keepOpen && !strings.HasPrefix(head, "POST /echo ") && (strings.Contains(head, "Transfer-Encoding:") || strings.Contains(head, "Content-Length:")) {
 		return status
 	}
 	return 200

@@ -67,6 +67,9 @@ func (r *Report) multiplexed(ctx context.Context, o Options, i int, j contracts.
 	}
 	r.multiplexedHead(ctx, o, i, j, get)
 	r.checkFile(ctx, o, i, j, observation{version: get.protocol, code: get.status, fields: get.fields})
+	if j.Category == "http2" {
+		r.checkMalformed(ctx, o, i, j)
+	}
 }
 
 func (r *Report) multiplexedHead(ctx context.Context, o Options, i int, j contracts.Job, get exchange) {

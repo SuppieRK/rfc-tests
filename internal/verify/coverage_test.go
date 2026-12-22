@@ -679,6 +679,10 @@ func TestConnectionLifecycle(t *testing.T) {
 	expectRule(t, r, "R9112-9-01.01", "pipeline", "pass")
 	expectRule(t, r, "R9112-9.1-01.01", "pipeline", "pass")
 	expectRule(t, r, "R9112-9.6-01.01", "get", "pass")
+	for _, id := range []string{"R9112-9.6-02.01", "R9112-9.6-02.02", "R9112-9.6-04.01", "R9112-9.6-04.02"} {
+		expectRule(t, r, id, "request-after-close", "pass")
+	}
+	expectRule(t, r, "R9112-9.3-02.04", "request-after-http10", "pass")
 }
 
 func echoOrigin(t *testing.T, fn http.HandlerFunc) Report {
@@ -949,7 +953,7 @@ func TestReplyAfterSignaledClose(t *testing.T) {
 		serveIdentity(w, q)
 	})
 	for _, f := range r.Findings {
-		if f.Rule == "R9112-9.6-04.02" {
+		if f.Rule == "R9112-9.6-04.02" && f.Outcome == "fail" {
 			t.Fatal("already queued safe requests can be processed concurrently")
 		}
 	}

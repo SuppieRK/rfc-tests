@@ -544,6 +544,26 @@ func TestWarningPolicy(t *testing.T) {
 	}
 }
 
+// The default text report names framing rules that need an echo route.
+func TestMissingEchoRoute(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	t.Setenv("RFC_TESTS_FAIL_ON", "")
+	const note = "No echo route · Request framing not checked for R9112-6.3-03.01 and R9112-7.1-03.02\n"
+	for _, tc := range []struct {
+		target string
+		want   int
+	}{{"http1-only", 1}, {"http1", 0}, {"sse-only", 0}} {
+		for _, format := range []string{"text", "markdown"} {
+			var out, diag bytes.Buffer
+			args := []string{"verify", "--target", targetForServer(t, server, tc.target), "--timeout", "100ms", "--format", format}
+			if run(t.Context(), args, &out, &diag) != 0 || strings.Count(out.String(), note) != tc.want {
+				t.Errorf("%s %s\n%s%s", tc.target, format, out.String(), diag.String())
+			}
+		}
+	}
+}
+
 func TestStarters(t *testing.T) {
 	server := httptest.NewServer(http.NotFoundHandler())
 	defer server.Close()
@@ -569,7 +589,7 @@ func TestProtocolCoverageGaps(t *testing.T) {
 		suite string
 		areas []string
 	}{
-		{"http2", []string{"Stream states", "Flow control", "Invalid frame sizes", "Malformed requests", "HPACK"}},
+		{"http2", []string{"Stream states", "Flow control", "Invalid frame sizes", "HPACK"}},
 		{"http3", []string{"Invalid streams", "Invalid frames", "Malformed requests", "GOAWAY", "QPACK", "QUIC stream flow control"}},
 	} {
 		var out, diag bytes.Buffer
