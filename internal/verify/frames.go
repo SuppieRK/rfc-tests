@@ -59,11 +59,8 @@ func (a audit) invalidFrame(c socket, tc invalidFrame) error {
 	if err := tc.write(c); err != nil && !peerStoppedReading(err) {
 		return err
 	}
-	var nonce [8]byte
-	rand.Read(nonce[:])
-	ping := string(nonce[:])
 	// The peer may already have closed. Its reply decides the outcome.
-	_ = c.send(ws.OpPing, true, nonce[:])
+	ping, _ := c.sendPing()
 	for range 8 {
 		op, _, err := c.receive(a, ping)
 		switch {

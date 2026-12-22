@@ -146,6 +146,14 @@ func peerStoppedReading(err error) bool {
 	return ok && e.Remote || connectionReset(err) || errors.Is(err, syscall.EPIPE) || errors.Is(err, io.ErrClosedPipe)
 }
 
+// RFC 6455 section 5.5.3. Keep the payload before send masks it in place.
+func (c socket) sendPing() (string, error) {
+	var nonce [8]byte
+	rand.Read(nonce[:])
+	ping := string(nonce[:])
+	return ping, c.send(ws.OpPing, true, nonce[:])
+}
+
 // RFC 6455 sections 5.5 and 5.6. A greeting is independent of the
 // requested echo or Pong. Keep the connection's read deadline and frame cap.
 func (c *socket) awaitReply(a audit, ping, echo string) (ws.OpCode, []byte, error) {
@@ -154,7 +162,7 @@ func (c *socket) awaitReply(a audit, ping, echo string) (ws.OpCode, []byte, erro
 		if err != nil || op == ws.OpClose || op == ws.OpPong {
 			return op, data, err
 		}
-		if op == ws.OpText && ping == "" && (string(data) == echo || (echo == validText && !utf8.Valid(data))) {
+		if op == ws.OpText && echo != "" && (string(data) == echo || (echo == validText && !utf8.Valid(data))) {
 			return op, data, nil
 		}
 	}
@@ -260,10 +268,8 @@ func (r *Report) ping(ctx context.Context, o Options, i int, j contracts.Job) {
 		if !a.opening(c) {
 			return errors.New("opening failed")
 		}
-		var nonce [8]byte
-		rand.Read(nonce[:])
-		ping := string(nonce[:])
-		if err := c.send(ws.OpPing, true, nonce[:]); err != nil {
+		ping, err := c.sendPing()
+		if err != nil {
 			return err
 		}
 		op, _, err := c.awaitReply(a, ping, "")
@@ -479,7 +485,13 @@ func (a audit) fragmentClose(data []byte, matched bool) error {
 }
 
 func (a audit) invalidTextResponse(c socket) error {
-	op, _, err := c.awaitReply(a, "", invalidText)
+	// A peer may already have closed. Only its response can establish
+	// whether it processed the subsequent Ping or echoed this message.
+	ping, _ := c.sendPing()
+	op, _, err := c.awaitReply(a, ping, invalidText)
+	if op == ws.OpPong {
+		a.evidence += ", matching Pong after text"
+	}
 	return a.failedConnection(c, rejectInvalidUTF8, "Fail the connection on invalid UTF-8", op, err)
 }
 

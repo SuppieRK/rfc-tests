@@ -352,12 +352,12 @@ func (a audit) date(m message, hasClock *bool) {
 		}
 	}
 	a.dateFormat("Date", m.fields)
-	a.dateFormat("Last-Modified", m.fields)
+	a.dateFormat(lastModified, m.fields)
 }
 
 // RFC 9110 section 8.8.2.1. Use only a single unambiguous date pair.
 func (a audit) modificationTime(fields http.Header) {
-	dates, modified := fields.Values("Date"), fields.Values("Last-Modified")
+	dates, modified := fields.Values("Date"), fields.Values(lastModified)
 	if len(dates) != 1 || len(modified) != 1 {
 		return
 	}
@@ -412,7 +412,7 @@ func (a audit) singletons(fields http.Header) {
 	var repeated []string
 	for _, name := range []string{
 		"Age", contentLength, "Content-Location", contentRange, contentType, "Date",
-		"ETag", "Expires", "Last-Modified", "Location", "Retry-After", "Server",
+		"ETag", "Expires", lastModified, "Location", "Retry-After", "Server",
 	} {
 		if len(fields.Values(name)) > 1 {
 			repeated = append(repeated, name)

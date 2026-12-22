@@ -12,6 +12,11 @@ import (
 	"github.com/SuppieRK/rfc-tests/contracts"
 )
 
+const (
+	lastModified    = "Last-Modified"
+	ifModifiedSince = "if-modified-since"
+)
+
 var firstByte = wireField{"range", "bytes=0-0"}
 
 // RFC 9110 sections 13 and 14 use the same representation on all transports.
@@ -62,7 +67,7 @@ func (a audit) fileResponse(x observation) {
 // RFC 9110 sections 13.1.3, 13.1.4 and 13.2.2. Use the origin's own
 // modification time. The verifier's local clock never enters the comparison.
 func (r *Report) checkDates(ctx context.Context, o Options, i int, j contracts.Job, get observation) {
-	dates := get.fields.Values("Last-Modified")
+	dates := get.fields.Values(lastModified)
 	if len(dates) != 1 {
 		return
 	}
@@ -75,7 +80,7 @@ func (r *Report) checkDates(ctx context.Context, o Options, i int, j contracts.J
 		date      time.Time
 		want      int
 	}{
-		{"if-modified-since", "R9110-13.1.3-02.04", modified, 304},
+		{ifModifiedSince, "R9110-13.1.3-02.04", modified, 304},
 		{"if-unmodified-since", "R9110-13.2.2-06.02", modified.Add(-time.Second), 412},
 	} {
 		field := wireField{tc.field, tc.date.UTC().Format(http.TimeFormat)}
@@ -97,7 +102,7 @@ func (r *Report) checkDates(ctx context.Context, o Options, i int, j contracts.J
 }
 
 func validatorsChanged(get, x observation) bool {
-	for _, name := range []string{"ETag", "Last-Modified"} {
+	for _, name := range []string{"ETag", lastModified} {
 		if before, after := get.fields.Get(name), x.fields.Get(name); before != "" && after != "" && before != after {
 			return true
 		}
@@ -153,13 +158,13 @@ func (r *Report) ifMatchControl(ctx context.Context, o Options, i int, j contrac
 // A date earlier than Last-Modified would select a full response on its own.
 func (r *Report) checkPrecedence(ctx context.Context, o Options, i int, j contracts.Job, get observation) {
 	const id = "R9110-13.1.3-01.01"
-	modified, err := http.ParseTime(get.fields.Get("Last-Modified"))
-	if err != nil || len(get.fields.Values("Last-Modified")) != 1 || modified.Add(-time.Second).Year() < 0 {
+	modified, err := http.ParseTime(get.fields.Get(lastModified))
+	if err != nil || len(get.fields.Values(lastModified)) != 1 || modified.Add(-time.Second).Year() < 0 {
 		return
 	}
 	earlier := modified.Add(-time.Second).UTC().Format(http.TimeFormat)
 	a := audit{r, i, "if-none-match-precedence", "If-None-Match * returned 304. Added If-Modified-Since " + earlier}
-	x := a.fileGET(ctx, o, j, wireField{"if-none-match", "*"}, wireField{"if-modified-since", earlier})
+	x := a.fileGET(ctx, o, j, wireField{"if-none-match", "*"}, wireField{ifModifiedSince, earlier})
 	switch {
 	case x.err != nil:
 		a.block(id, x.err.Error())
@@ -173,7 +178,7 @@ func (r *Report) checkPrecedence(ctx context.Context, o Options, i int, j contra
 // RFC 9110 section 13.1.3. Change only the field that must be ignored.
 func (r *Report) checkIgnoredFields(ctx context.Context, o Options, i int, j contracts.Job, get observation) {
 	a := audit{r, i, "invalid-if-modified-since", "GET with If-Modified-Since outside HTTP-date grammar"}
-	x := a.fileGET(ctx, o, j, wireField{"if-modified-since", "not-a-date"})
+	x := a.fileGET(ctx, o, j, wireField{ifModifiedSince, "not-a-date"})
 	a.ignoredGET("R9110-13.1.3-01.03", j, get, x, 304, 400, 412)
 
 	// RFC 9110 section 13.1.5. Deliberately omit Range to check the

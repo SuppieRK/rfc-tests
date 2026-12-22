@@ -1413,3 +1413,22 @@ func TestRepeatedWebSocketGreetings(t *testing.T) {
 	expectRule(t, r, "R6455-5.4-01.02", "6.2.3", "pass")
 	expectRule(t, r, "R6455-8.1-01.01", "6.3.1", "pass")
 }
+
+// RFC 6455 sections 5.5.3 and 8.1. The welcome message alone proves
+// nothing. A matching Pong establishes that the peer is still responding.
+func TestWebSocketGreetingThenPong(t *testing.T) {
+	r := websocketReply(t, func(c net.Conn) {
+		if wsutil.WriteServerText(c, []byte("welcome")) != nil {
+			return
+		}
+		if data, _ := readFixtureMessage(c); string(data) != invalidText {
+			return
+		}
+		if frame, ok := readFixtureFrame(c); ok && frame.Header.OpCode == ws.OpPing {
+			_ = ws.WriteFrame(c, ws.NewPongFrame(frame.Payload))
+		}
+	})
+	for _, scenario := range []string{"6.3.1", "6.3.2"} {
+		expectRule(t, r, "R6455-8.1-01.01", scenario, "fail")
+	}
+}
