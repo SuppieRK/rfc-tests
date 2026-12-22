@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"html"
-	"slices"
 	"strings"
 	"unicode"
 
@@ -17,22 +16,23 @@ type totals struct {
 	passed, passOnly, violations, warnings, unchecked int
 }
 
+type scopeRule struct {
+	scope int
+	rule  string
+}
+
 // Count each scope and rule once, using its strongest observed outcome.
 // Informational results and inapplicable conditions are outside the totals.
 func summarize(r verify.Report) []totals {
-	type key struct {
-		scope int
-		rule  string
-	}
-	outcomes := make(map[key]string)
+	outcomes := make(map[scopeRule]string)
 	for _, gap := range r.Gaps {
 		if gap.State != "inapplicable" {
-			outcomes[key{gap.Scope, gap.Rule}] = "unchecked"
+			outcomes[scopeRule{gap.Scope, gap.Rule}] = "unchecked"
 		}
 	}
 	priority := map[string]int{"pass": 1, passOnlyCoverage: 1, "warning": 2, "fail": 3}
 	for _, f := range r.Findings {
-		k := key{f.Scope, f.Rule}
+		k := scopeRule{f.Scope, f.Rule}
 		if priority[f.Outcome] > priority[outcomes[k]] {
 			outcomes[k] = f.Outcome
 			if f.Coverage == passOnlyCoverage && f.Outcome == "pass" {
@@ -136,7 +136,7 @@ func readable(r verify.Report, md, verbose bool) []byte {
 	}
 	for _, section := range []struct{ outcome, title string }{
 		{"fail", "Violations"}, {"warning", "Warnings"}, {"blocked", "Blocked work"}, {"unimplemented", "Unimplemented checks"},
-		{"other", "Other gaps"}, {"ready", "Readiness"}, {"info", "Information"}, {"pass", "Passed checks"},
+		{"framing", "Request framing not checked"}, {"other", "Other gaps"}, {"ready", "Readiness"}, {"info", "Information"}, {"pass", "Passed checks"},
 	} {
 		if len(groups[section.outcome]) == 0 {
 			continue
@@ -195,16 +195,18 @@ func (w *reportWriter) summary(r verify.Report) {
 // report lists each of them.
 func (w *reportWriter) missingSettings(r verify.Report) {
 	var settings []string
-	rules := map[string][]string{}
+	rules := map[string]map[scopeRule]bool{}
 	for _, g := range r.Gaps {
-		setting, ok := strings.CutPrefix(g.Reason, verify.MissingSetting)
-		if !ok || slices.Contains(rules[setting], g.Rule) {
+		setting := g.Setting
+		key := scopeRule{g.Scope, g.Rule}
+		if setting == "" {
 			continue
 		}
 		if rules[setting] == nil {
 			settings = append(settings, setting)
+			rules[setting] = map[scopeRule]bool{}
 		}
-		rules[setting] = append(rules[setting], g.Rule)
+		rules[setting][key] = true
 	}
 	if len(settings) == 0 {
 		return
@@ -217,6 +219,9 @@ func (w *reportWriter) missingSettings(r verify.Report) {
 
 func (w *reportWriter) section(a row, s verify.Scope) string {
 	outcome := a.outcome
+	if a.kind == "gap" && a.setting == "echoPath" && (a.id == "R9112-6.3-03.01" || a.id == "R9112-7.1-03.02") {
+		return "framing"
+	}
 	if a.kind == "gap" && outcome != "blocked" && outcome != "unimplemented" {
 		outcome = "other"
 	}

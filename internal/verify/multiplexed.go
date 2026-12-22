@@ -28,18 +28,39 @@ func (x exchange) identity(j contracts.Job) bool {
 	return x.status == 200 && x.readErr == nil && (coding == "" || strings.EqualFold(coding, "identity")) && strings.EqualFold(hex.EncodeToString(x.data), j.Fixture.IdentityHex)
 }
 
+// One request on a fresh HTTP/2 or HTTP/3 connection. For extended CONNECT,
+// use runs while the negotiated stream is open.
+type streamRequest struct {
+	fields []wireField
+	limit  int
+	// Check a connection duty after the response, PING on HTTP/2 and the
+	// control stream on HTTP/3.
+	connection bool
+	use        func(socket) error
+}
+
+func (o Options) frames(ctx context.Context, j contracts.Job, method string, use func(socket) error, extra ...wireField) (exchange, error) {
+	req, err := request(ctx, j.Binding, method, j.Fixture.Path)
+	if err != nil {
+		return exchange{}, err
+	}
+	return o.streamExchange(ctx, j, streamRequest{
+		fields:     append(requestFields(req), extra...),
+		limit:      contentLimit(j, method, extra),
+		connection: method == "HEAD",
+		use:        use,
+	})
+}
+
 func (o Options) streamExchange(ctx context.Context, j contracts.Job, r streamRequest) (exchange, error) {
-	if j.Category == "http2" {
+	if j.Binding.Protocol == protocolHTTP2 {
 		return o.exchange2(ctx, j, r)
 	}
 	return o.exchange3(ctx, j, r)
 }
 
 func (o Options) httpExchange(ctx context.Context, j contracts.Job, method string, extra ...wireField) (exchange, error) {
-	if j.Category == "http2" {
-		return o.frames2(ctx, j, method, nil, extra...)
-	}
-	return o.frames3(ctx, j, method, nil, extra...)
+	return o.frames(ctx, j, method, nil, extra...)
 }
 
 // RFC 9110 sections 8.6 and 9.3.2 apply on each declared HTTP transport.
@@ -113,6 +134,9 @@ func (r *Report) multiplexedHead(ctx context.Context, o Options, i int, j contra
 		a.block(noBody, head.readErr.Error())
 	} else {
 		a.check(noBody, "No content on the HEAD stream", fmt.Sprintf("Content observed: %t", len(head.data) > 0), len(head.data) == 0)
+	}
+	if head.status == 200 {
+		a.headRange(ctx, o, j, head.fields)
 	}
 	a.headSupport(head.status, len(head.data) == 0 && head.readErr == nil)
 	lengths := head.fields.Values(contentLength)

@@ -1,10 +1,19 @@
 {
-  "nginx-http2": [],
-  "nginx-http3": [],
+  "nginx-http2": [
+    "R9110-13.1.3-01.01 if-none-match-precedence",
+    "R9110-14.2-02.02 head-range"
+  ],
+  "nginx-http3": [
+    "R9110-13.1.3-01.01 if-none-match-precedence",
+    "R9110-14.2-02.02 head-range"
+  ],
   "nginx": [
-    "R9110-10.2.1-01.01 options"
+    "R9110-10.2.1-01.01 options",
+    "R9110-13.1.3-01.01 if-none-match-precedence",
+    "R9110-14.2-02.02 head-range"
   ],
   "apache": [
+    "R9110-14.2-02.02 head-range",
     "R9112-3.2-04.02 absolute-duplicate-host",
     "R9112-3.2-04.03 absolute-invalid-host",
     "R9112-6.1-09.02 http10-coding"
@@ -20,6 +29,8 @@
   ],
   "jetty": [
     "R9110-13.1.2-02.02 not-modified",
+    "R9110-14.2-02.02 head-range",
+    "R9110-14.2-02.03 unknown-range-unit",
     "R9110-8.6-04.02 if-modified-since",
     "R9112-6.1-09.02 http10-coding"
   ]

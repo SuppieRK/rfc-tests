@@ -2,6 +2,7 @@ package verify
 
 import (
 	"net/http"
+	"sync/atomic"
 	"testing"
 )
 
@@ -46,7 +47,21 @@ func TestAbsoluteFormRejected(t *testing.T) {
 		if code == 400 {
 			expectRule(t, r, id, "absolute-form", "fail")
 		} else {
-			expectCoverageGap(t, r, id, "blocked")
+			expectCoverageGap(t, r, id, "unobservable")
 		}
 	}
+}
+
+// RFC 9112 section 9.6. A complete denial after the two successful
+// controls cannot establish whether a half-close cancelled the request.
+func TestHalfCloseDenied(t *testing.T) {
+	var gets atomic.Int32
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.Method == "GET" && gets.Add(1) > 2 {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		serveIdentity(w, q)
+	})
+	expectCoverageGap(t, r, "R9112-9.6-05.02", "unobservable")
 }

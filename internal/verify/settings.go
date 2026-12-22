@@ -6,10 +6,6 @@ import (
 	"github.com/SuppieRK/rfc-tests/contracts"
 )
 
-// MissingSetting starts the reason for each rule that needs an optional
-// target setting. The readable reports count these rules by setting.
-const MissingSetting = "Target does not set "
-
 // The state of a rule without an applicable observation.
 const notExercised = "not-exercised"
 
@@ -52,40 +48,64 @@ func (r *Report) missingRoute(i int, j contracts.Job, mode, setting string, cove
 		if covered[scopeRule{i, id}] || slices.Contains(plannedRules["http"], id) {
 			continue
 		}
-		state, reason := unselected(j, id)
-		if state == "" {
-			state, reason = notExercised, MissingSetting+setting
+		g, excluded := ruleExclusion(j, id, nil)
+		if !excluded {
+			g = missingSetting(setting)
 		}
-		r.gap(i, id, state, reason)
+		r.addGap(i, id, g)
 	}
 }
 
-// Explain why the target configuration leaves a planned rule out. The state
-// is empty for a selected rule and for a rule of another WebSocket carrier.
-func unselected(j contracts.Job, id string) (state, reason string) {
-	if selectedRule(j, id) {
-		return "", ""
-	}
+func missingSetting(name string) Gap {
+	return Gap{State: notExercised, Setting: name, Reason: "Target does not set " + name}
+}
+
+func selectedRule(j contracts.Job, id string) bool {
+	_, excluded := ruleExclusion(j, id, nil)
+	return !excluded
+}
+
+// A rule for another WebSocket carrier is outside the plan and has no gap.
+func ruleExclusion(j contracts.Job, id string, jobs []contracts.Job) (Gap, bool) {
 	switch id {
 	case "SSE-07":
-		return notExercised, MissingSetting + "a capacity sample"
+		return capacityExclusion(j, jobs)
 	case "R9113-3.3-01.02", "R9112-9.7-01.01", "R9112-9.8-02.01":
-		return "inapplicable", "Applies only to TLS endpoints"
+		return Gap{State: "inapplicable", Reason: "Applies only to TLS endpoints"}, j.Binding.Transport != "tls/tcp"
+	case "R8441-5-05.01", "R8441-5-05.02":
+		return Gap{}, j.Binding.Protocol != protocolHTTP2
+	case "R9220-3-04.01", "R9220-3-04.02":
+		return Gap{}, j.Binding.Protocol != protocolHTTP3
 	case "R9112-9.6-05.02", "R9112-9.6-05.01", "R9112-6.3-09.01", "R9112-6.3-09.02", "R9112-8-01.01":
-		return notExercised, "The client closes only one direction on cleartext TCP"
-	case "R9110-6.6.1-01.01", "R9110-6.6.1-02.01":
+		return Gap{State: notExercised, Reason: "The client closes only one direction on cleartext TCP"}, j.Binding.Transport != "tcp"
+	case "R9110-6.6.1-01.01", "R9110-6.6.1-02.01", "R9110-8.8.2.1-02.01":
 		if j.Fixture.HasClock == nil {
-			return notExercised, MissingSetting + "hasClock"
+			return missingSetting("hasClock"), true
 		}
-		return "inapplicable", "Excluded by the declared hasClock value"
+		needsClock := id != "R9110-6.6.1-02.01"
+		return Gap{State: "inapplicable", Reason: "Excluded by the declared hasClock value"}, *j.Fixture.HasClock != needsClock
 	case "R9112-3-03.01":
-		return notExercised, MissingSetting + "longestMethodBytes"
+		return missingSetting("longestMethodBytes"), j.Fixture.LongestMethodBytes == 0
 	case "R9112-3-04.01":
-		return notExercised, MissingSetting + "targetLimitBytes"
+		return missingSetting("targetLimitBytes"), j.Fixture.TargetLimitBytes == 0
+	case "R9112-3.2.2-02.01", "R9112-3.3-01.01":
+		return missingSetting("alternateAuthority"), j.Fixture.AlternateAuthority == ""
 	case "R9112-9.3-03.01":
-		return "inapplicable", "Applies only to a target that declares nonPersistent"
+		return Gap{State: "inapplicable", Reason: "Applies only to a target that declares nonPersistent"}, !j.Fixture.NonPersistent
 	case "R9112-9-01.01", "R9112-9.1-01.01", "R9112-9.3-02.02", "R9112-9.3-04.01", "R9112-9.3.2-02.01":
-		return "inapplicable", "Target declares nonPersistent"
+		return Gap{State: "inapplicable", Reason: "Target declares nonPersistent"}, j.Fixture.NonPersistent
 	}
-	return "", ""
+	return Gap{}, false
+}
+
+func capacityExclusion(j contracts.Job, jobs []contracts.Job) (Gap, bool) {
+	if j.Fixture.Sample == "capacity" {
+		return Gap{}, false
+	}
+	if slices.ContainsFunc(jobs, func(other contracts.Job) bool {
+		return other.Category == "sse" && other.Binding.ID == j.Binding.ID && other.Fixture.Sample == "capacity"
+	}) {
+		return Gap{State: "inapplicable", Reason: "Separate capacity sample on this endpoint"}, true
+	}
+	return missingSetting("a capacity sample"), true
 }

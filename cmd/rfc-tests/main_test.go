@@ -551,7 +551,7 @@ func TestMissingSettings(t *testing.T) {
 	t.Setenv("RFC_TESTS_FAIL_ON", "")
 	const note = "Rules not checked without these target settings · "
 	for _, tc := range []struct{ target, want string }{
-		{"http1-only", note + "echoPath 22 · fieldPath 6 · uriPath 5 · alternateAuthority 2 · messagePath 1 · busyPath 1 · longestMethodBytes 1 · targetLimitBytes 1 · hasClock 2\n"},
+		{"http1-only", note + "echoPath 22 · fieldPath 6 · uriPath 5 · alternateAuthority 2 · messagePath 1 · busyPath 1 · longestMethodBytes 1 · targetLimitBytes 1 · hasClock 3\n"},
 		{"sse-only", note + "a capacity sample 1\n"},
 		{"websocket-only", ""},
 	} {
@@ -755,4 +755,35 @@ func hasReadableSource(body, format, id, source, related string) bool {
 		}
 	}
 	return false
+}
+
+func TestMissingSettingsCountScopes(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	// The combined target declares a finite sample on each of three endpoints.
+	input := targetForServer(t, server, "target")
+	for _, format := range []string{"text", "markdown"} {
+		var out, diag bytes.Buffer
+		args := []string{"verify", "--target", input, "--only", "sse", "--format", format, "--fail-on", "none", "--timeout", "100ms"}
+		if run(t.Context(), args, &out, &diag) != 0 || !strings.Contains(out.String(), "a capacity sample 3") {
+			t.Errorf("%s: %s%s", format, out.String(), diag.String())
+		}
+	}
+}
+
+func TestMissingEchoCoverage(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	for _, format := range []string{"text", "markdown"} {
+		var out, diag bytes.Buffer
+		args := []string{"verify", "--target", targetForServer(t, server, "http1-only"), "--format", format, "--fail-on", "none"}
+		if run(t.Context(), args, &out, &diag) != 0 {
+			t.Fatal(diag.String())
+		}
+		for _, want := range []string{"Request framing not checked", "R9112-6.3-03.01", "R9112-7.1-03.02", "rfc9112.html#section-6.3", "rfc9112.html#section-7.1"} {
+			if strings.Count(out.String(), want) != 1 {
+				t.Errorf("%s: expected one mention of %s", format, want)
+			}
+		}
+	}
 }

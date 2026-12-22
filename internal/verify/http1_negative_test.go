@@ -166,6 +166,11 @@ func TestLostFieldsAndMissingRejections(t *testing.T) {
 // Serve fixed replies on one local connection per exchange instead.
 func scriptedOrigin(t *testing.T) Report {
 	t.Helper()
+	return codingOrigin(t, false)
+}
+
+func codingOrigin(t *testing.T, rejectUnknown bool) Report {
+	t.Helper()
 	s := httptest.NewUnstartedServer(http.HandlerFunc(serveIdentity))
 	done := make(chan struct{})
 	go func() {
@@ -175,7 +180,7 @@ func scriptedOrigin(t *testing.T) Report {
 			if err != nil {
 				return
 			}
-			serveScript(t, c)
+			serveScript(t, c, rejectUnknown)
 		}
 	}()
 	defer func() { closeFixture(t, s.Listener); <-done }()
@@ -185,7 +190,7 @@ func scriptedOrigin(t *testing.T) Report {
 	return evaluate(t, target, Options{})
 }
 
-func serveScript(t *testing.T, c net.Conn) {
+func serveScript(t *testing.T, c net.Conn, rejectUnknown bool) {
 	defer closeFixture(t, c)
 	if err := c.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
 		t.Error(err)
@@ -214,6 +219,10 @@ func serveScript(t *testing.T, c net.Conn) {
 			body = "normal"
 		}
 	case strings.HasPrefix(request, "POST /echo "):
+		if rejectUnknown && strings.Contains(request, "Transfer-Encoding: example-unsupported,") {
+			writeFixture(t, c, "HTTP/1.1 501 Not Implemented\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+			return
+		}
 		if rejectChunkVariant(request, in) {
 			writeFixture(t, c, "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
 			return
@@ -261,7 +270,12 @@ func TestEchoCodingViolations(t *testing.T) {
 	expectRule(t, r, "R9112-B.5-01.01", "mime-coding", "fail")
 	expectRule(t, r, "R9112-6.1-08.01", "unknown-coding", "warning")
 	expectRule(t, r, "R9112-7.1-04.01", "chunked-parameter", "warning")
-	expectRule(t, r, "R9112-7.2-01.01", "transfer-gzip", "fail")
+	expectCoverageGap(t, r, "R9112-7.2-01.01", "unobservable")
+	for _, f := range r.Findings {
+		if f.Rule == "R9112-7.2-01.01" && f.Outcome == "fail" {
+			t.Errorf("no evidence of support for %s", f.Scenario)
+		}
+	}
 	expectRule(t, r, "R9112-7.2-01.02", "transfer-deflate", "warning")
 	expectRule(t, r, "R9112-7.1-03.01", "chunked-plain", "pass")
 	expectRule(t, r, "R9112-7-01.01", "chunked-mixed-case", "fail")
@@ -307,11 +321,17 @@ func TestResponseFieldViolations(t *testing.T) {
 		failed      []string
 	}{
 		{"valid", "Last-Modified", []string{date}, nil},
+		{"leap second", "Last-Modified", []string{"Sat, 31 Dec 2016 23:59:60 GMT"}, nil},
+		{"mid-month", "Last-Modified", []string{"Thu, 01 Jan 2026 23:59:60 GMT"}, []string{format}},
+		{"midday", "Last-Modified", []string{"Sat, 31 Dec 2016 12:59:60 GMT"}, []string{format}},
+		{"wrong weekday", "Last-Modified", []string{"Sun, 31 Dec 2016 23:59:60 GMT"}, []string{format}},
 		{"ISO 8601", "Last-Modified", []string{"2026-01-01T00:00:00Z"}, []string{format}},
 		{"RFC 850", "Last-Modified", []string{"Thursday, 01-Jan-26 00:00:00 GMT"}, []string{format}},
+		{"space inside time", "Last-Modified", []string{"Thu, 01 Jan 2026 00:00: 00 GMT"}, []string{format, spaces}},
 		{"extra space", "Last-Modified", []string{"Thu,  01 Jan 2026 00:00:00 GMT"}, []string{format, spaces}},
 		{"repeated date", "Date", []string{date, date}, []string{repeated}},
 		{"second date", "Date", []string{date, "yesterday"}, []string{format, repeated}},
+		{"repeated tag", "ETag", []string{`"one"`, `"two"`}, []string{"R9110-8.8.3-01.01", repeated}},
 		{"repeated type", "Content-Type", []string{"text/plain", "text/html"}, []string{repeated}},
 		{"list field", "Vary", []string{"Accept", "Origin"}, nil},
 	} {
@@ -333,4 +353,11 @@ func TestResponseFieldViolations(t *testing.T) {
 			}
 		})
 	}
+}
+
+// RFC 9112 sections 6.1 and 7.2. This origin distinguishes the named coding.
+func TestRecognizedCodingUndecoded(t *testing.T) {
+	r := codingOrigin(t, true)
+	expectRule(t, r, "R9112-6.1-08.01", "unknown-coding", "pass")
+	expectRule(t, r, "R9112-7.2-01.01", "transfer-gzip", "fail")
 }

@@ -125,7 +125,7 @@ func comparableFields(get, head http.Header) bool {
 	if coding := head.Get("Content-Encoding"); coding != "" && !strings.EqualFold(coding, "identity") {
 		return false
 	}
-	for _, k := range []string{"ETag", "Last-Modified", "Content-Type", "Content-Language", "Content-Location"} {
+	for _, k := range []string{"ETag", lastModified, "Content-Type", "Content-Language", "Content-Location"} {
 		a, b := get.Get(k), head.Get(k)
 		if a != "" && b != "" && a != b {
 			return false

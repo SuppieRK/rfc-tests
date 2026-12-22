@@ -340,6 +340,9 @@ func (a audit) date(m message, hasClock *bool) {
 	// RFC 9110 section 6.6.1. The clock prerequisite comes from the
 	// target configuration. Date syntax alone cannot establish it.
 	if hasClock != nil {
+		if *hasClock {
+			a.modificationTime(m.fields)
+		}
 		present := len(m.fields.Values("Date")) != 0
 		seen := fmt.Sprintf("Status %d, Date present %t", m.code, present)
 		if !*hasClock {
@@ -349,38 +352,73 @@ func (a audit) date(m message, hasClock *bool) {
 		}
 	}
 	a.dateFormat("Date", m.fields)
-	a.dateFormat("Last-Modified", m.fields)
+	a.dateFormat(lastModified, m.fields)
+}
+
+// RFC 9110 section 8.8.2.1. Use only a single unambiguous date pair.
+func (a audit) modificationTime(fields http.Header) {
+	dates, modified := fields.Values("Date"), fields.Values(lastModified)
+	if len(dates) != 1 || len(modified) != 1 {
+		return
+	}
+	date, err := time.Parse(http.TimeFormat, dates[0])
+	last, lastErr := time.Parse(http.TimeFormat, modified[0])
+	if err == nil && lastErr == nil {
+		a.check("R9110-8.8.2.1-02.01", "Last-Modified no later than Date", modified[0]+" compared with "+dates[0], !last.After(date))
+	}
 }
 
 // RFC 9110 section 5.6.7. Judge each distinct value once.
 func (a audit) dateFormat(name string, fields http.Header) {
-	values := fields.Values(name)
-	for n, d := range values {
-		if slices.Contains(values[:n], d) {
-			continue // The report rejects two identical findings.
-		}
-		parsed, err := time.Parse(http.TimeFormat, d)
+	for _, d := range fields.Values(name) {
 		seen := name + " " + strconv.QuoteToASCII(d)
-		a.check("R9110-5.6.7-01.01", "IMF-fixdate", seen, err == nil && parsed.Format(http.TimeFormat) == d)
-		// Only dates in GMT resemble the format that prescribes the spaces.
-		if strings.HasSuffix(d, " GMT") {
-			a.check("R9110-5.6.7-01.02", "No additional whitespace in date", seen, strings.Join(strings.Fields(d), " ") == d)
+		a.check("R9110-5.6.7-01.01", "IMF-fixdate", seen, validHTTPDate(d))
+		// Obsolete RFC 850 dates have a different spacing pattern.
+		if strings.HasSuffix(d, "GMT") && !strings.Contains(d, "-") {
+			a.check("R9110-5.6.7-01.02", "No additional whitespace in date", seen, validDateSpacing(d))
 		}
 	}
 }
 
-// RFC 9110 section 5.3. These fields are not defined as lists. ETag and
-// Content-Length have their own grammar checks.
+// RFC 9110 section 5.6.7. Only the SP positions in IMF-fixdate allow
+// whitespace. The format rule also checks for missing separators.
+func validDateSpacing(value string) bool {
+	for i := range len(value) {
+		switch value[i] {
+		case ' ':
+			if i >= len(http.TimeFormat) || http.TimeFormat[i] != ' ' {
+				return false
+			}
+		case '\t', '\r', '\n':
+			return false
+		}
+	}
+	return true
+}
+
+// RFC 9110 section 5.6.7 permits 23:59:60 GMT. Go cannot represent that
+// second, so check the same calendar date at 23:59:59 instead.
+func validHTTPDate(value string) bool {
+	prefix, leap := strings.CutSuffix(value, " 23:59:60 GMT")
+	if leap {
+		value = prefix + " 23:59:59 GMT"
+	}
+	parsed, err := time.Parse(http.TimeFormat, value)
+	return err == nil && parsed.Format(http.TimeFormat) == value && (!leap || parsed.Add(time.Second).Day() == 1)
+}
+
+// RFC 9110 section 5.3. Field repetition is independent of value grammar.
 func (a audit) singletons(fields http.Header) {
 	var repeated []string
 	for _, name := range []string{
-		"Age", "Content-Location", contentRange, contentType, "Date", "Expires", "Last-Modified", "Location", "Retry-After", "Server",
+		"Age", contentLength, "Content-Location", contentRange, contentType, "Date",
+		"ETag", "Expires", lastModified, "Location", "Retry-After", "Server",
 	} {
 		if len(fields.Values(name)) > 1 {
 			repeated = append(repeated, name)
 		}
 	}
-	a.check("R9110-5.3-01.01", "One field line for each field that is not a list", fmt.Sprintf("Repeated %q", repeated), len(repeated) == 0)
+	a.check("R9110-5.3-01.01", "At most one field line for each checked non-list field", fmt.Sprintf("Repeated %q", repeated), len(repeated) == 0)
 }
 
 func (a audit) resetContent(x observation) {

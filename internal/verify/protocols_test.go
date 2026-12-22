@@ -241,7 +241,8 @@ func TestHTTP2(t *testing.T) {
 
 func serveHTTP2File(t *testing.T, w http.ResponseWriter, q *http.Request, calls *atomic.Int32) {
 	t.Helper()
-	if q.Header.Get("If-None-Match") == "" && q.Header.Get("Range") == "" {
+	if q.Header.Get("If-None-Match") == "" && q.Header.Get("Range") == "" &&
+		q.Header.Get("If-Range") == "" && q.Header.Get("If-Modified-Since") == "" {
 		calls.Add(1)
 	}
 	if q.UserAgent() != "rfc-tests" {
@@ -1136,11 +1137,11 @@ func TestWebSocketEchoAndClose(t *testing.T) {
 	expectRule(t, r, "R6455-5.5.1-03.01", "unfragmented", "fail")
 }
 
-// RFC 6455 section 8.1. A fixed receipt is not a rejection of bad text.
-func TestWebSocketReceiptInsteadOfRejection(t *testing.T) {
+// RFC 6455 section 8.1. Only the matching echo is attributable to this case.
+func TestWebSocketEchoInsteadOfRejection(t *testing.T) {
 	r := websocketReply(t, func(c net.Conn) {
 		if data, _ := readFixtureMessage(c); len(data) > 0 {
-			_ = wsutil.WriteServerText(c, []byte("received"))
+			_ = wsutil.WriteServerText(c, data)
 		}
 	})
 	expectRule(t, r, "R6455-8.1-01.01", "6.3.1", "fail")
@@ -1386,4 +1387,48 @@ func TestEarlyFragmentClose(t *testing.T) {
 		_, _ = io.Copy(io.Discard, c)
 	})
 	expectRule(t, r, "R6455-5.4-01.02", "6.2.3", "fail")
+}
+
+// The same application greeting can arrive more than once. Each frame
+// has distinct evidence and the full report must still satisfy its schema.
+func TestRepeatedWebSocketGreetings(t *testing.T) {
+	r := websocketReply(t, func(c net.Conn) {
+		for range 2 {
+			if wsutil.WriteServerText(c, []byte("welcome")) != nil {
+				return
+			}
+		}
+		echoMessages(c)
+	})
+	var frames []string
+	for _, f := range r.Findings {
+		if f.Rule == "R6455-5.1-02.01" && f.Scenario == "ping" {
+			frames = append(frames, f.Evidence[0])
+		}
+	}
+	if len(frames) != 3 || !strings.Contains(frames[1], "frame 2 opcode 1") || !strings.Contains(frames[2], "frame 3 opcode 10") {
+		t.Errorf("expected two greetings then the matching Pong, got %v", frames)
+	}
+	expectRule(t, r, "R6455-5.5.3-01.01", "ping", "pass")
+	expectRule(t, r, "R6455-5.4-01.02", "6.2.3", "pass")
+	expectRule(t, r, "R6455-8.1-01.01", "6.3.1", "pass")
+}
+
+// RFC 6455 sections 5.5.3 and 8.1. The welcome message alone proves
+// nothing. A matching Pong establishes that the peer is still responding.
+func TestWebSocketGreetingThenPong(t *testing.T) {
+	r := websocketReply(t, func(c net.Conn) {
+		if wsutil.WriteServerText(c, []byte("welcome")) != nil {
+			return
+		}
+		if data, _ := readFixtureMessage(c); string(data) != invalidText {
+			return
+		}
+		if frame, ok := readFixtureFrame(c); ok && frame.Header.OpCode == ws.OpPing {
+			_ = ws.WriteFrame(c, ws.NewPongFrame(frame.Payload))
+		}
+	})
+	for _, scenario := range []string{"6.3.1", "6.3.2"} {
+		expectRule(t, r, "R6455-8.1-01.01", scenario, "fail")
+	}
 }

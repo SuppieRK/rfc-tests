@@ -14,27 +14,6 @@ import (
 	"github.com/SuppieRK/rfc-tests/contracts"
 )
 
-// One request on a fresh HTTP/2 or HTTP/3 connection. For extended CONNECT,
-// use runs while the negotiated stream is open.
-type streamRequest struct {
-	fields []wireField
-	limit  int
-	// Check a connection duty after the response, PING on HTTP/2 and the
-	// control stream on HTTP/3.
-	connection bool
-	use        func(socket) error
-}
-
-func (o Options) frames2(ctx context.Context, j contracts.Job, method string, use func(socket) error, extra ...wireField) (exchange, error) {
-	req, err := request(ctx, j.Binding, method, j.Fixture.Path)
-	if err != nil {
-		return exchange{}, err
-	}
-	return o.exchange2(ctx, j, streamRequest{
-		fields: append(requestFields(req), extra...), limit: contentLimit(j, method, extra), connection: method == "HEAD", use: use,
-	})
-}
-
 // RFC 9113 sections 3.4 and 8.1. Each exchange uses one fresh stream.
 func (o Options) exchange2(ctx context.Context, j contracts.Job, r streamRequest) (exchange, error) {
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)

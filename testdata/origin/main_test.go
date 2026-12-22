@@ -107,3 +107,25 @@ func TestOriginWebSocketRequiresConnect(t *testing.T) {
 		t.Fatalf("GET on HTTP/2 returned %d", w.Code)
 	}
 }
+
+// RFC 9110 section 14.2. The sample supports byte ranges only on GET.
+func TestFileRangeSelection(t *testing.T) {
+	t.Chdir("..")
+	handler := routes()
+	for _, tc := range []struct {
+		method, value string
+		want          int
+	}{
+		{"GET", "bytes=0-0", 206},
+		{"HEAD", "bytes=0-0", 200},
+		{"GET", "example=0-0", 200},
+	} {
+		q := httptest.NewRequest(tc.method, "/static/file", nil)
+		q.Header.Set("Range", tc.value)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, q)
+		if w.Code != tc.want {
+			t.Errorf("%s %s got %d, want %d", tc.method, tc.value, w.Code, tc.want)
+		}
+	}
+}

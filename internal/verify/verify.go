@@ -5,6 +5,8 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -55,6 +57,7 @@ type Finding struct {
 	Reason   string   `json:"reason"`
 }
 type Gap struct {
+	Setting        string   `json:"-"` // Missing target setting for readable reports.
 	Coverage       string   `json:"coverage"`
 	RelatedSources []string `json:"relatedSources,omitempty"`
 	Source         string   `json:"source"`
@@ -85,7 +88,7 @@ func (r Report) ExitCode() int {
 	return 0
 }
 
-const inventoryRevision = "origin-wire-14"
+const inventoryRevision = "origin-wire-15"
 const statusLine = "R9112-4-01.01"
 const noBody = "R9110-9.3.2-01.01"
 const headLength = "R9110-8.6-03.02"
@@ -127,6 +130,7 @@ func Run(ctx context.Context, t contracts.Target, jobs []contracts.Job, opt Opti
 		}
 		r.checkHTTP1(ctx, opt, i, j)
 	}
+	r.Findings = uniqueFindings(r.Findings)
 	for i := range r.Findings {
 		f := &r.Findings[i]
 		f.RuleDetails = rfctests.LookupRule(f.Rule)
@@ -136,15 +140,37 @@ func Run(ctx context.Context, t contracts.Target, jobs []contracts.Job, opt Opti
 	return r
 }
 
+// The report schema requires unique observations. Keep the first copy
+// and preserve every distinct scenario, outcome and item of evidence.
+func uniqueFindings(findings []Finding) []Finding {
+	seen := make(map[scopeRule][]int)
+	out := findings[:0]
+	for _, f := range findings {
+		k := scopeRule{f.Scope, f.Rule}
+		if slices.ContainsFunc(seen[k], func(i int) bool { return reflect.DeepEqual(out[i], f) }) {
+			continue
+		}
+		seen[k] = append(seen[k], len(out))
+		out = append(out, f)
+	}
+	return out
+}
+
 func (r *Report) gap(i int, rule, state, reason string) {
+	r.addGap(i, rule, Gap{State: state, Reason: reason})
+}
+
+func (r *Report) addGap(i int, rule string, g Gap) {
 	details := rfctests.LookupRule(rule)
 	// A client failure describes the tool, never a protocol requirement.
 	if rule == "Autobahn" || strings.HasPrefix(rule, "Autobahn ") {
 		details.Coverage = "tool"
 		details.Source = "https://github.com/crossbario/autobahn-testsuite"
 	}
-	r.Gaps = append(r.Gaps, Gap{Scope: i, Rule: rule, Coverage: details.Coverage, State: state, Reason: reason, Source: details.Source, RelatedSources: details.RelatedSources})
-	if state == "blocked" || state == "pending" {
+	g.Scope, g.Rule = i, rule
+	g.Coverage, g.Source, g.RelatedSources = details.Coverage, details.Source, details.RelatedSources
+	r.Gaps = append(r.Gaps, g)
+	if g.State == "blocked" || g.State == "pending" {
 		r.Complete = false
 	}
 }
@@ -170,6 +196,9 @@ func (r *Report) checkHead(ctx context.Context, opt Options, i int, j contracts.
 		a.block(noBody, "response boundary unavailable")
 	} else {
 		a.check(noBody, "No response content", fmt.Sprintf("%d octets after the header section", len(head.body)), len(head.body) == 0)
+	}
+	if head.code == 200 {
+		a.headRange(ctx, opt, j, head.fields)
 	}
 	a.headSupport(head.code, head.ended("HEAD") && len(head.body) == 0)
 	// RFC 9110 section 8.6, compare with the current public GET representation.

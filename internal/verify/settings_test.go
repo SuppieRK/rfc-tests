@@ -3,7 +3,6 @@ package verify
 import (
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 )
 
@@ -18,7 +17,7 @@ func TestEveryPlannedRuleReported(t *testing.T) {
 	}
 	for _, g := range r.Gaps {
 		reported[g.Rule] = true
-		if g.Reason == MissingSetting+"echoPath" && g.Scope != 0 {
+		if g.Setting == "echoPath" && g.Scope != 0 {
 			t.Error("route listed again for the second file", g)
 		}
 	}
@@ -55,8 +54,7 @@ func TestUnselectedRules(t *testing.T) {
 		r := evaluate(t, target, Options{})
 		expectCoverageGap(t, r, tc.id, tc.state)
 		for _, g := range r.Gaps {
-			setting, _ := strings.CutPrefix(g.Reason, MissingSetting)
-			if g.Rule == tc.id && (setting == tc.setting) != (tc.setting != "") {
+			if g.Rule == tc.id && g.Setting != tc.setting {
 				t.Errorf("%s reason %q", tc.id, g.Reason)
 			}
 		}
@@ -81,6 +79,30 @@ func TestTLSWithoutALPN(t *testing.T) {
 		if tc.gate == "ready" {
 			expectCoverageGap(t, r, "R9112-8-01.01", "not-exercised")
 			expectRule(t, r, "R9112-9.7-01.01", "get", "pass")
+		}
+	}
+}
+
+func TestCapacitySampleOnSameEndpoint(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		if q.URL.Path == "/capacity" {
+			w.Header().Set("X-Example-Capacity", "exhausted")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		writeFixture(t, w, "data: ready\n\n")
+	}))
+	defer s.Close()
+	target := protocolTarget(t, s, "sse", "HTTP/1.1")
+	sample := target.Suites["sse"][0]
+	sample.Path, sample.Sample = "/capacity", "capacity"
+	target.Suites["sse"] = append(target.Suites["sse"], sample)
+	r := evaluate(t, target, Options{})
+	expectRule(t, r, "SSE-07", "event-stream", "pass")
+	for _, g := range r.Gaps {
+		if g.Rule == "SSE-07" && g.State != "inapplicable" {
+			t.Errorf("capacity sample already selected: %+v", g)
 		}
 	}
 }

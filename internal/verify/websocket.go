@@ -42,10 +42,11 @@ func acceptValue(key string) string {
 type socket struct {
 	io.Reader
 	io.Writer
-	status   int
-	fields   http.Header
-	key      string
-	upstream io.Reader
+	status      int
+	fields      http.Header
+	key         string
+	upstream    io.Reader
+	frameNumber int
 }
 
 // RFC 8441 section 5 and RFC 9220 section 3. Only a final 2xx
@@ -58,14 +59,9 @@ func (x exchange) useWebSocket(stream io.ReadWriter, use func(socket) error) err
 }
 
 func (o Options) withSocket(ctx context.Context, j contracts.Job, use func(socket) error) error {
-	switch j.Binding.Protocol {
-	case protocolHTTP3:
-		_, err := o.frames3(ctx, j, "CONNECT", use)
-		return err
-	case protocolHTTP2:
-		// RFC 8441 sections 3 and 5. :protocol belongs in the HTTP/2
-		// pseudo-header block, not in net/http's ordinary header map.
-		_, err := o.frames2(ctx, j, "CONNECT", use)
+	// RFC 8441 section 5 and RFC 9220 section 3 use extended CONNECT.
+	if j.Binding.Protocol == protocolHTTP2 || j.Binding.Protocol == protocolHTTP3 {
+		_, err := o.frames(ctx, j, "CONNECT", use)
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
@@ -150,12 +146,35 @@ func peerStoppedReading(err error) bool {
 	return ok && e.Remote || connectionReset(err) || errors.Is(err, syscall.EPIPE) || errors.Is(err, io.ErrClosedPipe)
 }
 
+// RFC 6455 section 5.5.3. Keep the payload before send masks it in place.
+func (c socket) sendPing() (string, error) {
+	var nonce [8]byte
+	rand.Read(nonce[:])
+	ping := string(nonce[:])
+	return ping, c.send(ws.OpPing, true, nonce[:])
+}
+
+// RFC 6455 sections 5.5 and 5.6. A greeting is independent of the
+// requested echo or Pong. Keep the connection's read deadline and frame cap.
+func (c *socket) awaitReply(a audit, ping, echo string) (ws.OpCode, []byte, error) {
+	for {
+		op, data, err := c.receive(a, ping)
+		if err != nil || op == ws.OpClose || op == ws.OpPong {
+			return op, data, err
+		}
+		if op == ws.OpText && echo != "" && (string(data) == echo || (echo == validText && !utf8.Valid(data))) {
+			return op, data, nil
+		}
+	}
+}
+
 // Reassemble a bounded message, allowing control frames between fragments.
-func (c socket) receive(a audit, ping string) (ws.OpCode, []byte, error) {
+func (c *socket) receive(a audit, ping string) (ws.OpCode, []byte, error) {
 	var data []byte
 	var first ws.OpCode
-	for n := range 128 {
-		frame, err := c.readFrame(a, n+1, first != 0, len(data))
+	for c.frameNumber < 128 {
+		c.frameNumber++
+		frame, err := c.readFrame(a, c.frameNumber, first != 0, len(data))
 		if err != nil {
 			return 0, nil, err
 		}
@@ -249,13 +268,11 @@ func (r *Report) ping(ctx context.Context, o Options, i int, j contracts.Job) {
 		if !a.opening(c) {
 			return errors.New("opening failed")
 		}
-		var nonce [8]byte
-		rand.Read(nonce[:])
-		ping := string(nonce[:])
-		if err := c.send(ws.OpPing, true, nonce[:]); err != nil {
+		ping, err := c.sendPing()
+		if err != nil {
 			return err
 		}
-		op, _, err := c.receive(a, ping)
+		op, _, err := c.awaitReply(a, ping, "")
 		if err != nil {
 			return err
 		}
@@ -345,7 +362,7 @@ func (a audit) unfragmentedEcho(ctx context.Context, o Options, j contracts.Job)
 		if err := c.send(ws.OpText, true, []byte(validText)); err != nil {
 			return err
 		}
-		op, data, err := c.receive(a, "")
+		op, data, err := c.awaitReply(a, "", validText)
 		if err != nil {
 			return err
 		}
@@ -430,7 +447,7 @@ func (a audit) textCase(c socket, tc textCase, matched bool) error {
 	if tc.reject {
 		return a.invalidTextResponse(c)
 	}
-	op, data, err := c.receive(a, "")
+	op, data, err := c.awaitReply(a, "", validText)
 	if err != nil {
 		return err
 	}
@@ -468,7 +485,13 @@ func (a audit) fragmentClose(data []byte, matched bool) error {
 }
 
 func (a audit) invalidTextResponse(c socket) error {
-	op, _, err := c.receive(a, "")
+	// A peer may already have closed. Only its response can establish
+	// whether it processed the subsequent Ping or echoed this message.
+	ping, _ := c.sendPing()
+	op, _, err := c.awaitReply(a, ping, invalidText)
+	if op == ws.OpPong {
+		a.evidence += ", matching Pong after text"
+	}
 	return a.failedConnection(c, rejectInvalidUTF8, "Fail the connection on invalid UTF-8", op, err)
 }
 
