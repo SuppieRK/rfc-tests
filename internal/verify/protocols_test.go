@@ -927,11 +927,15 @@ func wireResponseFields(name string) []hpack.HeaderField {
 
 func rawHTTP3Fixture(t *testing.T, category string, serve func(*testing.T, *quic.Conn)) (contracts.Target, Options) {
 	t.Helper()
+	return configuredHTTP3Fixture(t, category, nil, serve)
+}
+func configuredHTTP3Fixture(t *testing.T, category string, config *quic.Config, serve func(*testing.T, *quic.Conn)) (contracts.Target, Options) {
+	t.Helper()
 	cert := httptest.NewTLSServer(http.HandlerFunc(serveIdentity))
 	t.Cleanup(cert.Close)
 	cfg := cert.TLS.Clone()
 	cfg.NextProtos = []string{"h3"}
-	listener, err := quic.ListenAddr("127.0.0.1:0", cfg, nil)
+	listener, err := quic.ListenAddr("127.0.0.1:0", cfg, config)
 	if err != nil {
 		t.Fatal(err)
 	}

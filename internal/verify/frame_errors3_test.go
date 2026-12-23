@@ -2,9 +2,11 @@ package verify
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"testing"
+	"time"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
@@ -14,8 +16,17 @@ import (
 // unexpected control or request frame, send a controlled connection error.
 func frameOrigin3(t *testing.T, code http3.ErrCode) Report {
 	t.Helper()
+	return frameOriginControl3(t, code, []byte{0, 4, 0})
+}
+
+func frameOriginControl3(t *testing.T, code http3.ErrCode, control []byte) Report {
+	t.Helper()
+	return frameOriginTail3(t, code, control, nil)
+}
+func frameOriginTail3(t *testing.T, code http3.ErrCode, control, tail []byte) Report {
+	t.Helper()
 	target, opt := rawHTTP3Fixture(t, "http3", func(t *testing.T, c *quic.Conn) {
-		writeUni3(t, c, []byte{0, 4, 0})
+		writeUni3(t, c, control)
 		reject := func() { _ = c.CloseWithError(quic.ApplicationErrorCode(code), "fixture") }
 		go readControls3(c, reject)
 		s, err := c.AcceptStream(t.Context())
@@ -31,6 +42,9 @@ func frameOrigin3(t *testing.T, code http3.ErrCode) Report {
 			return
 		}
 		writeLengthResponse3(t, s, "10")
+		if len(tail) > 0 {
+			writeFixture(t, s, string(tail))
+		}
 		closeFixture(t, s)
 	})
 	return evaluate(t, target, opt)
@@ -130,4 +144,72 @@ func TestFrameInternalError3(t *testing.T) {
 func TestFrameUnknownError3(t *testing.T) {
 	r := frameOrigin3(t, 0xface)
 	expectScenarioGap(t, r, "R9114-6.2.1-03.01", "duplicate-control", "unobservable")
+}
+
+// RFC 9114 sections 6.2 and 8.1. The single stream credit is used by
+// the legal control stream. A close cannot reject an unsent second stream.
+func TestUnsentStream3(t *testing.T) {
+	target, opt := configuredHTTP3Fixture(t, "http3", &quic.Config{MaxIncomingUniStreams: 1}, func(t *testing.T, c *quic.Conn) {
+		writeUni3(t, c, []byte{0, 4, 0})
+		ctx, cancel := context.WithTimeout(c.Context(), 100*time.Millisecond)
+		defer cancel()
+		s, err := c.AcceptStream(ctx)
+		if err != nil {
+			_ = c.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeGeneralProtocolError), "unrelated")
+			return
+		}
+		if _, err = io.Copy(io.Discard, s); err == nil {
+			writeLengthResponse3(t, s, "10")
+			closeFixture(t, s)
+		}
+	})
+	r := evaluate(t, target, opt)
+	expectScenarioGap(t, r, "R9114-6.2.1-03.01", "duplicate-control", "blocked")
+	expectScenarioGap(t, r, "R9114-6.2.2-01.01", "client-push-stream", "blocked")
+}
+
+// RFC 9114 section 6.2.1. The HEAD control stream does not govern fresh connections.
+func TestFrameChecksDespiteBadSettings3(t *testing.T) {
+	r := frameOriginControl3(t, http3.ErrCodeGeneralProtocolError, []byte{0, 0x21, 0})
+	expectRule(t, r, "R9114-6.2.1-01.02", "control-stream", "fail")
+	expectRule(t, r, "R9114-4.1-01.01", "data-before-headers", "pass")
+}
+
+// RFC 9114 section 7.2.4.1. HTTP/2-only setting identifiers are reserved.
+func TestReservedServerSettings3(t *testing.T) {
+	r := frameOriginControl3(t, http3.ErrCodeGeneralProtocolError, []byte{0, 4, 8, 2, 0, 3, 0, 4, 0, 5, 0})
+	expectRule(t, r, "R9114-7.2.4.1-02.01", "control-stream", "fail")
+}
+
+// RFC 9114 section 7.2.4. A server may send only one SETTINGS frame.
+func TestSecondServerSettings3(t *testing.T) {
+	r := frameOriginControl3(t, http3.ErrCodeGeneralProtocolError, []byte{0, 4, 0, 0x21, 0, 4, 0})
+	expectRule(t, r, "R9114-7.2.4-05.01", "control-stream", "fail")
+}
+
+// RFC 9114 section 7.2.6. Even a single GOAWAY must use a request stream ID.
+func TestServerGoAwayType3(t *testing.T) {
+	r := frameOriginControl3(t, http3.ErrCodeGeneralProtocolError, []byte{0, 4, 0, 7, 1, 1})
+	expectRule(t, r, "R9114-7.2.6-01.01", "control-stream", "fail")
+	r = frameOriginControl3(t, http3.ErrCodeGeneralProtocolError, []byte{0, 4, 0, 7, 1, 4})
+	expectRule(t, r, "R9114-7.2.6-01.01", "control-stream", "pass")
+}
+
+// RFC 9114 section 7.2.4. SETTINGS cannot follow response DATA.
+func TestResponseSettings3(t *testing.T) {
+	r := frameOriginTail3(t, http3.ErrCodeGeneralProtocolError, []byte{0, 4, 0}, []byte{4, 0})
+	expectRule(t, r, "R9114-7.2.4-05.02", "get", "fail")
+}
+
+// RFC 9114 section 4.1. Unknown extensions may follow trailers.
+func TestAfterTrailers3(t *testing.T) {
+	for _, tc := range []struct {
+		tail []byte
+		want string
+	}{
+		{[]byte{0, 0}, "fail"}, {[]byte{1, 2, 0, 0}, "fail"}, {[]byte{0x21, 0}, "pass"},
+	} {
+		r := frameOriginTail3(t, http3.ErrCodeGeneralProtocolError, []byte{0, 4, 0}, append([]byte{1, 2, 0, 0}, tc.tail...))
+		expectRule(t, r, "R9114-4.1-02.01", "get", tc.want)
+	}
 }

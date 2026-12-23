@@ -99,16 +99,6 @@ var frameCases2 = []frameCase2{
 	{"above-frame-limit", "R9113-4.2-02.01", http2.FrameType(0xee), 0, 0, nil, http2.ErrCodeFrameSize, aboveFrameLimit},
 }
 
-func frameRules2() []string {
-	var rules []string
-	for _, tc := range frameCases2 {
-		if !slices.Contains(rules, tc.rule) {
-			rules = append(rules, tc.rule)
-		}
-	}
-	return rules
-}
-
 func (tc frameCase2) allowReset() bool { return tc.mode == streamError || tc.mode == endedStream }
 
 // RFC 9113 section 6.9. Hold the response open. A stream overflow
@@ -185,37 +175,41 @@ func (a audit) checkFrameError2(ctx context.Context, o Options, j contracts.Job,
 		// The peer may have already closed. Read any queued error first.
 		_ = f.WritePing(false, nonce)
 	}
-	a.frameReply2(f, tc, nonce)
+	a.frameReply2(f, tc, nonce, x.ack)
 }
 
 // RFC 9113 sections 5.4.1 and 5.4.2. Connection errors can stand in for
 // stream errors, but only a reset on the affected stream is attributable.
-func (a audit) frameReply2(f *http2.Framer, tc frameCase2, nonce [8]byte) {
+func (a audit) frameReply2(f *http2.Framer, tc frameCase2, nonce [8]byte, prefaceAck bool) {
+	var window overflowWindow
+	if prefaceAck {
+		window.acks = 1
+	}
 	second := false
 	for range 128 {
 		frame, err := readFrame(f)
 		if err != nil {
-			if errors.Is(err, io.EOF) || connectionReset(err) || errors.Is(err, errTCPOnly) {
-				a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - Rejected by closure without an error code")
-			} else {
-				a.block(tc.rule, err.Error())
-			}
+			a.frameReadError2(tc.rule, err)
 			return
 		}
-		if ping, ok := frame.(*http2.PingFrame); ok && tc.allowReset() && !second && ping.IsAck() && ping.Data == nonce {
+		if tc.mode == settingsOverflow {
+			window.observe(frame)
+		}
+		// RFC 9113 section 6.7. An ACK can overtake GOAWAY or RST_STREAM.
+		if ping, ok := frame.(*http2.PingFrame); ok && tc.mode != extension && !window.retired && !second && ping.IsAck() && ping.Data == nonce {
 			second = true
 			rand.Read(nonce[:])
 			_ = f.WritePing(false, nonce)
 			continue
 		}
-		if a.frameVerdict2(frame, tc, nonce) {
+		if a.frameVerdict2(frame, tc, nonce, window.retired) {
 			return
 		}
 	}
 	a.block(tc.rule, errFrameLimit.Error())
 }
 
-func (a audit) frameVerdict2(frame http2.Frame, tc frameCase2, nonce [8]byte) bool {
+func (a audit) frameVerdict2(frame http2.Frame, tc frameCase2, nonce [8]byte, retired bool) bool {
 	switch v := frame.(type) {
 	case *http2.GoAwayFrame:
 		a.frameCode2(tc, "GOAWAY", v.ErrCode, true)
@@ -226,10 +220,12 @@ func (a audit) frameVerdict2(frame http2.Frame, tc frameCase2, nonce [8]byte) bo
 		if v.IsAck() && v.Data == nonce {
 			if tc.mode == extension {
 				a.check(tc.rule, "Ignore the extension", "Matching PING ACK", true)
+			} else if retired {
+				a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - END_STREAM before the SETTINGS acknowledgement")
 			} else if tc.allowReset() {
 				a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - Connection PING cannot prove stream handling")
 			} else {
-				a.check(tc.rule, "GOAWAY "+expectedError2(tc.want.String()), "Acknowledged a later PING", false)
+				a.check(tc.rule, "GOAWAY "+expectedError2(tc.want), "Acknowledged two successive PINGs after the frame", false)
 			}
 			return true
 		}
@@ -251,26 +247,34 @@ func (a audit) frameCode2(tc frameCase2, kind string, code http2.ErrCode, scopeO
 	if tc.allowReset() {
 		want = "RST_STREAM or GOAWAY "
 	}
-	a.errorCode2(tc.rule, want, tc.want.String(), seen, code.String(), scopeOK)
+	expected := want + expectedError2(tc.want)
+	if !scopeOK {
+		a.check(tc.rule, expected, seen, false)
+		return
+	}
+	a.errorCode2(tc.rule, tc.want, code.String(), errorScope2{expected: want, observed: kind + " "})
 }
 
 // RFC 9113 section 5.4. Generic codes can replace a specific code,
 // without changing which stream or connection must be closed.
-func (a audit) errorCode2(rule, scope, want, seen, code string, scopeOK bool) {
-	expected := scope + expectedError2(want)
-	if scopeOK && code != want && code != http2.ErrCodeProtocol.String() && code != http2.ErrCodeInternal.String() {
+type errorScope2 struct{ expected, observed string }
+
+func (a audit) errorCode2(rule string, want http2.ErrCode, code string, scope errorScope2) {
+	expected := scope.expected + expectedError2(want)
+	seen := scope.observed + code
+	if code != want.String() && code != http2.ErrCodeProtocol.String() && code != http2.ErrCodeInternal.String() {
 		// The peer can have detected another applicable error.
 		a.recommend(rule, expected, seen, false)
 		return
 	}
-	a.check(rule, expected, seen, scopeOK)
+	a.check(rule, expected, seen, true)
 }
 
-func expectedError2(code string) string {
-	if code == http2.ErrCodeProtocol.String() {
+func expectedError2(code http2.ErrCode) string {
+	if code == http2.ErrCodeProtocol {
 		return "PROTOCOL_ERROR or INTERNAL_ERROR"
 	}
-	return code + " or a generic HTTP/2 error"
+	return code.String() + " or a generic HTTP/2 error"
 }
 
 func settingBytes(id http2.SettingID, value uint32) []byte {
@@ -352,4 +356,33 @@ func (a audit) frameReset2(tc frameCase2, v *http2.RSTStreamFrame) bool {
 	}
 
 	return false
+}
+
+// RFC 9113 sections 6.5.3 and 6.9.2. The second ACK confirms that
+// the peer applied the change. Before then it may finish sending.
+type overflowWindow struct {
+	acks    int
+	retired bool
+}
+
+func (w *overflowWindow) observe(frame http2.Frame) {
+	switch v := frame.(type) {
+	case *http2.SettingsFrame:
+		if v.IsAck() {
+			w.acks++
+		}
+	case *http2.HeadersFrame, *http2.DataFrame:
+		h := frame.Header()
+		if w.acks < 2 && h.StreamID == 1 && h.Flags.Has(http2.FlagDataEndStream) {
+			w.retired = true
+		}
+	}
+}
+
+func (a audit) frameReadError2(rule string, err error) {
+	if errors.Is(err, io.EOF) || connectionReset(err) || errors.Is(err, errTCPOnly) {
+		a.r.gap(a.i, rule, "unobservable", a.scenario+" - Rejected by closure without an error code")
+	} else {
+		a.block(rule, err.Error())
+	}
 }

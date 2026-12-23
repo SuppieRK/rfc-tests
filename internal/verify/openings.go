@@ -2,12 +2,14 @@ package verify
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
 	"io"
 	"net/http"
+	"net/textproto"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,7 +40,7 @@ func (r *Report) checkOpenings(ctx context.Context, o Options, i int, j contract
 		{"opening-post", "POST", http11, true, true},
 	} {
 		a := audit{r, i, tc.name, "Invalid WebSocket opening: " + tc.name}
-		res, err := o.opening(ctx, j, tc.method, tc.version, func(h http.Header) {
+		res, err := o.opening(ctx, j, a, tc.method, tc.version, func(h http.Header) {
 			if !tc.host {
 				h.Del("Host")
 			}
@@ -50,7 +52,7 @@ func (r *Report) checkOpenings(ctx context.Context, o Options, i int, j contract
 	}
 	r.checkEncodedKeys(ctx, o, i, j)
 	version := audit{r, i, "unsupported-version", "Opening with " + webSocketVersion + " 99"}
-	res, err := o.opening(ctx, j, "GET", http11, func(h http.Header) { h.Set(webSocketVersion, "99") })
+	res, err := o.opening(ctx, j, version, "GET", http11, func(h http.Header) { h.Set(webSocketVersion, "99") })
 	if version.refusedOpening(openingVersionRule, "Refuse an unsupported version", res, err) {
 		versions := list(res.Header, webSocketVersion)
 		version.check(supportedVersionRule, "List version 13 in "+webSocketVersion, strconv.Quote(res.Header.Get(webSocketVersion)), slices.Contains(versions, "13"))
@@ -64,10 +66,11 @@ func (r *Report) checkEncodedKeys(ctx context.Context, o Options, i int, j contr
 		{"wrong-key-length", base64.StdEncoding.EncodeToString(make([]byte, 17))},
 	} {
 		a := audit{r, i, tc.name, webSocketKey + " " + tc.value}
-		res, err := o.opening(ctx, j, "GET", http11, func(h http.Header) { h.Set(webSocketKey, tc.value) })
+		res, err := o.opening(ctx, j, a, "GET", http11, func(h http.Header) { h.Set(webSocketKey, tc.value) })
 		// Section 4.2.2 permits processing the encoded string without decoding.
 		if err == nil && res.StatusCode == http.StatusSwitchingProtocols {
 			a.upgradeFields(res)
+			a.classicOpening(res.StatusCode, res.Header, tc.value)
 			r.gap(i, openingRule, "unobservable", tc.name+" - 101 does not establish key decoding")
 			continue
 		}
@@ -78,7 +81,7 @@ func (r *Report) checkEncodedKeys(ctx context.Context, o Options, i int, j contr
 
 // Send one opening and read its response header. The connection then closes,
 // so an accepted opening never carries a frame.
-func (o Options) opening(ctx context.Context, j contracts.Job, method, version string, change func(http.Header)) (*http.Response, error) {
+func (o Options) opening(ctx context.Context, j contracts.Job, a audit, method, version string, change func(http.Header)) (*http.Response, error) {
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
 	req, err := request(ctx, j.Binding, method, j.Fixture.Path)
@@ -111,12 +114,12 @@ func (o Options) opening(ctx context.Context, j contracts.Job, method, version s
 	if _, err = io.WriteString(c, "\r\n"); err != nil {
 		return nil, err
 	}
-	return openingResponse(c)
+	return a.openingResponse(c)
 }
 
 // RFC 9110 section 7.8. Keep the original Connection options. Reading
 // through http.ReadResponse removes the field when it contains close.
-func openingResponse(c io.Reader) (*http.Response, error) {
+func (a audit) openingResponse(c io.Reader) (*http.Response, error) {
 	in := bufio.NewReader(io.LimitReader(c, 64<<10))
 	var header []byte
 	for {
@@ -128,12 +131,9 @@ func openingResponse(c io.Reader) (*http.Response, error) {
 		if string(line) != "\r\n" && string(line) != "\n" {
 			continue
 		}
-		m, _, err := lines(header)
+		m, err := a.openingFields(header)
 		if err != nil {
 			return nil, err
-		}
-		if !m.validHTTPStatus() {
-			return nil, errInvalidStatus
 		}
 		if m.code == http.StatusSwitchingProtocols || m.code >= 200 {
 			return &http.Response{StatusCode: m.code, Header: m.fields}, nil
@@ -189,4 +189,32 @@ func (a audit) upgradeFields(res *http.Response) {
 		a.check(upgradeConnectionRule, "Connection includes Upgrade", fmt.Sprint(options), slices.Contains(options, "upgrade"))
 	}
 
+}
+
+func (a audit) openingFields(header []byte) (message, error) {
+	m, _, err := lines(header)
+	if err != nil {
+		return message{}, err
+	}
+	if !a.recognizeStatus(m) {
+		return message{}, errInvalidStatus
+	}
+	if m.validHTTPStatus() {
+		a.check(statusLine, "HTTP status line", strconv.QuoteToASCII(m.line), true)
+	}
+	if m.code >= 100 && m.code <= 599 {
+		a.check("R9110-15-01.01", "Three digits in 100-599", strconv.Itoa(m.code), true)
+	}
+	// RFC 9112 section 5.2. Retain the sender violation and interpret
+	// continuations as whitespace, including original Connection fields.
+	a.check("R9112-5.2-01.01", "No obsolete folding", fmt.Sprintf("Folded %t", m.folded), !m.folded)
+	if m.folded {
+		_, fields, _ := bytes.Cut(header, []byte("\n"))
+		unfolded, err := textproto.NewReader(bufio.NewReader(bytes.NewReader(fields))).ReadMIMEHeader()
+		if err != nil {
+			return message{}, err
+		}
+		m.fields = http.Header(unfolded)
+	}
+	return m, nil
 }

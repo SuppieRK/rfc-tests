@@ -207,7 +207,8 @@ func (a audit) followedClosure(id string, f followed) {
 	// RFC 9112 section 9.6. A second complete final response contradicts
 	// closure but cannot be attributed to a GET we have not sent.
 	if f.unsolicited && f.answered() && f.next.err == nil && f.next.code >= 200 {
-		if _, complete := responseSize(f.next.raw); complete {
+		// RFC 9112 section 6.3. Orderly EOF can delimit a second response.
+		if _, complete := responseSize(f.next.raw); complete || f.next.ended(http.MethodGet) {
 			a.check(id, want, "Additional final response before follow-up GET: "+strconv.Itoa(f.next.code), false)
 			return
 		}

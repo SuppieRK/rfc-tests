@@ -464,12 +464,7 @@ func (r *Report) ping(ctx context.Context, o Options, i int, j contracts.Job) {
 // RFC 6455 section 4.2.2 versus RFC 8441 section 5.
 func (a audit) opening(c socket) bool {
 	if c.key != "" {
-		a.check("R6455-4.2.2-08.01", "Switch protocols", strconv.Itoa(c.status), c.status == 101)
-		a.check("R6455-4.2.2-08.02", "Upgrade to websocket", fmt.Sprint(c.fields.Values("Upgrade")), slices.Contains(list(c.fields, "Upgrade"), "websocket"))
-		a.check("R6455-4.2.2-08.03", "Connection includes Upgrade", fmt.Sprint(c.fields.Values("Connection")), slices.Contains(list(c.fields, "Connection"), "upgrade"))
-		matches := len(c.fields.Values(webSocketAccept)) == 1 && c.fields.Get(webSocketAccept) == acceptValue(c.key)
-		a.check("R6455-4.2.2-09.04", "Correct Sec-WebSocket-Accept", fmt.Sprintf("Matches: %t", matches), matches)
-		if !matches || c.Writer == nil {
+		if !a.classicOpening(c.status, c.fields, c.key) || c.Writer == nil {
 			return false
 		}
 	} else {
@@ -730,4 +725,15 @@ func (a audit) closeHandshake(c socket) error {
 		}
 	}
 	return nil
+}
+
+// RFC 6455 section 4.2.2. Validate every observable acceptance field.
+func (a audit) classicOpening(status int, fields http.Header, key string) bool {
+	a.check("R6455-4.2.2-08.01", "Switch protocols", strconv.Itoa(status), status == 101)
+	a.check("R6455-4.2.2-08.02", "Upgrade to websocket", fmt.Sprint(fields.Values("Upgrade")), slices.Contains(list(fields, "Upgrade"), "websocket"))
+	a.check("R6455-4.2.2-08.03", "Connection includes Upgrade", fmt.Sprint(fields.Values("Connection")), slices.Contains(list(fields, "Connection"), "upgrade"))
+	matches := len(fields.Values(webSocketAccept)) == 1 && fields.Get(webSocketAccept) == acceptValue(key)
+	a.check("R6455-4.2.2-09.04", "Correct Sec-WebSocket-Accept", fmt.Sprintf("Matches: %t", matches), matches)
+
+	return matches
 }

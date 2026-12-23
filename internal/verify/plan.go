@@ -2,6 +2,7 @@ package verify
 
 import (
 	"cmp"
+	"slices"
 	"strings"
 
 	"github.com/SuppieRK/rfc-tests/contracts"
@@ -35,14 +36,14 @@ var plannedRules = map[string][]string{
 	"http2": append(strings.Fields(`R9113-5.2.1-01.01 R9113-6.9-01.01 R7541-4.2-01.01 R9113-8.2.1-06.01 R9113-6.4-01.01 R9113-8.3-03.01 R9113-8.2.1-05.01 R9113-8.6-01.01 R9113-8.2.1-04.01 R9113-6.7-02.01 R9113-3.3-01.02 R9113-3.4-02.01 R9113-3.4-02.02 R9113-4.1-02.01
  R9113-8.2-01.01 R9113-8.2.2-01.01 R9113-8.3-01.01 R9113-8.3-01.02 R9113-8.3-01.03 R9113-8.3-01.04 R9113-8.3.2-01.01
  R9113-8.1.1-01.01 R9113-8.1.1-01.02 R9113-8.1.1-02.01 R9113-8.2.1-02.01 R9113-8.2.1-03.01 R9113-8.2.2-02.01
- R9113-8.3-02.01 R9113-8.3.1-02.01`), append(frameRules2(), sharedHTTP...)...),
-	"http3": append(strings.Fields(`R9114-5.2-06.02 R9204-2.1.2-02.01 R9000-4.5-03.01
+ R9113-8.3-02.01 R9113-8.3.1-02.01`), append(frameRules(frameCases2, func(c frameCase2) string { return c.rule }), sharedHTTP...)...),
+	"http3": append(strings.Fields(`R9114-7.2.4.1-02.01 R9114-7.2.4-05.01 R9114-7.2.6-01.01 R9114-7.2.4-05.02 R9114-4.1-02.01 R9114-5.2-06.02 R9204-2.1.2-02.01 R9000-4.5-03.01
  R9114-4.3-04.01 R9114-10.3-03.01 R9114-4.5-01.01 R9114-10.3-02.01 R9114-6.2.1-01.02 R9114-7.2.4-03.01 R9114-3.2-01.01 R9114-3.2-01.02 R9114-4.2-01.01 R9114-4.2-02.01
  R9114-4.3-01.01 R9114-4.3-01.02 R9114-4.3-01.03 R9114-4.3-02.01 R9114-4.3.2-01.01
  R9114-4.1.2-01.01 R9114-4.1.2-02.01 R9114-4.1.2-03.01 R9114-4.2-03.01 R9114-4.2-04.01 R9114-4.3-03.01 R9114-4.3.1-01.01
- R9114-10.3-01.01`), append(frameRules3(), sharedHTTP...)...),
+ R9114-10.3-01.01`), append(frameRules(frameCases3, func(c frameCase3) string { return c.rule }), sharedHTTP...)...),
 	"sse": strings.Fields("SSE-01 SSE-02 SSE-03 SSE-04 SSE-05 SSE-06 SSE-07"),
-	"upgrade": append([]string{"R6455-4.2.2-08.01", "R6455-4.2.2-08.02", "R6455-4.2.2-08.03", "R6455-4.2.2-09.04", "R6455-5.5.1-05.01",
+	"upgrade": append([]string{statusLine, "R9112-5.2-01.01", "R9110-15-01.01", "R6455-4.2.2-08.01", "R6455-4.2.2-08.02", "R6455-4.2.2-08.03", "R6455-4.2.2-09.04", "R6455-5.5.1-05.01",
 		openingRule, openingVersionRule, supportedVersionRule, upgradeRequiredRule, upgradeConnectionRule}, sharedWS...),
 	"extended-connect": append([]string{"R8441-5-04.01", "R8441-5-02.01", "R8441-5-02.03", "R8441-5-05.01", "R9220-3-04.01", "R9220-3-04.02", "R8441-5-05.02"}, sharedWS...),
 	"http": append(strings.Fields(`R9110-7.4-01.01 R9110-4.2.1-01.01
@@ -152,4 +153,16 @@ func (r *Report) countViolations() map[scopeRule]bool {
 		covered[scopeRule{g.Scope, g.Rule}] = true
 	}
 	return covered
+}
+
+// Multiple frame scenarios can exercise one rule in a scope.
+func frameRules[T any](cases []T, id func(T) string) []string {
+	var rules []string
+	for _, tc := range cases {
+		rule := id(tc)
+		if !slices.Contains(rules, rule) {
+			rules = append(rules, rule)
+		}
+	}
+	return rules
 }

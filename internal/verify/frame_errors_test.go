@@ -82,7 +82,19 @@ func readProbe2(t *testing.T, f *http2.Framer, r io.Reader, limit uint32, reply 
 
 // RFC 9113 section 6.3. Continuing after PRIORITY on stream zero is invalid.
 func TestIgnoredPriorityZero(t *testing.T) {
-	r := frameErrorOrigin(t, func(f *http2.Framer, ping [8]byte) error { return f.WritePing(true, ping) })
+	r := frameErrorOrigin(t, func(f *http2.Framer, ping [8]byte) error {
+		if err := f.WritePing(true, ping); err != nil {
+			return err
+		}
+		fr, err := f.ReadFrame()
+		if err != nil {
+			return nil
+		}
+		if p, ok := fr.(*http2.PingFrame); ok {
+			return f.WritePing(true, p.Data)
+		}
+		return nil
+	})
 	expectRule(t, r, "R9113-6.3-01.01", "priority-zero", "fail")
 }
 
@@ -344,4 +356,37 @@ func TestWindowRetiredBeforeSettings(t *testing.T) {
 		return f.WritePing(true, p)
 	})
 	expectScenarioGap(t, r, "R9113-6.9.2-01.01", "settings-overflow", "unobservable")
+}
+
+// RFC 9113 section 6.9.2. END_STREAM retires the sending window even without a reset.
+func TestWindowEndedBeforeSettings(t *testing.T) {
+	for _, body := range []bool{false, true} {
+		r := frameErrorOrigin(t, func(f *http2.Framer, p [8]byte) error {
+			if err := f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndHeaders: true, EndStream: !body, BlockFragment: []byte{0x88}}); err != nil {
+				return err
+			}
+			if body {
+				if err := f.WriteData(1, true, []byte("x")); err != nil {
+					return err
+				}
+			}
+			if err := f.WriteSettingsAck(); err != nil {
+				return err
+			}
+			return f.WritePing(true, p)
+		})
+		expectScenarioGap(t, r, "R9113-6.9.2-01.01", "settings-overflow", "unobservable")
+	}
+}
+
+// RFC 9113 sections 5.4.1 and 6.7. Prioritized ACK may precede GOAWAY.
+func TestGoAwayAfterPingAck(t *testing.T) {
+	r := frameErrorOrigin(t, func(f *http2.Framer, p [8]byte) error {
+		if err := f.WritePing(true, p); err != nil {
+			return err
+		}
+		return f.WriteGoAway(0, http2.ErrCodeProtocol, nil)
+	})
+	expectRule(t, r, "R9113-6.3-01.01", "priority-zero", "pass")
+	expectRule(t, r, "R9113-5.1.1-01.01", "even-stream", "pass")
 }

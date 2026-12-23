@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/SuppieRK/rfc-tests/contracts"
@@ -59,16 +58,6 @@ var frameCases3 = []frameCase3{
 	{name: "control-headers", rule: "R9114-7.2.2-01.01", control: []byte{0, 4, 0, 1, 2, 0, 0}, want: http3.ErrCodeFrameUnexpected},
 }
 
-func frameRules3() []string {
-	var rules []string
-	for _, tc := range frameCases3 {
-		if !slices.Contains(rules, tc.rule) {
-			rules = append(rules, tc.rule)
-		}
-	}
-	return rules
-}
-
 func (r *Report) checkFrameErrors3(ctx context.Context, o Options, i int, j contracts.Job) {
 	for _, tc := range frameCases3 {
 		if tc.control == nil {
@@ -88,19 +77,21 @@ func (a audit) checkFrameError3(ctx context.Context, o Options, j contracts.Job,
 		return
 	}
 	defer func() { _ = c.CloseWithError(0x100, "") }()
-	err = tc.send(ctx, c)
-	if err == nil {
-		// QUIC streams are unordered. Activity on a second stream cannot
-		// prove acceptance. Silence gives no verdict on a connection code.
-		select {
-		case <-c.Context().Done():
-			err = context.Cause(c.Context())
-		case <-ctx.Done():
-			err = ctx.Err()
-		case <-time.After(150 * time.Millisecond):
-			a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - No connection error observed")
-			return
-		}
+	// A peer error during setup cannot be attributed to an unsent frame.
+	if err = tc.send(ctx, c); err != nil {
+		a.block(tc.rule, "Probe was not submitted: "+err.Error())
+		return
+	}
+	// QUIC streams are unordered. Activity on a second stream cannot
+	// prove acceptance. Silence gives no verdict on a connection code.
+	select {
+	case <-c.Context().Done():
+		err = context.Cause(c.Context())
+	case <-ctx.Done():
+		err = ctx.Err()
+	case <-time.After(150 * time.Millisecond):
+		a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - No connection error observed")
+		return
 	}
 	a.frameCode3(tc, err)
 }
@@ -162,5 +153,10 @@ func (tc frameCase3) sendRequest(ctx context.Context, c *quic.Conn, deadline tim
 	if _, err = stream.Write(tc.request); err != nil {
 		return err
 	}
-	return stream.Close()
+	// Only a truncated frame needs FIN to trigger the error (RFC 9114 section 7.1).
+	err = stream.Close()
+	if tc.want == http3.ErrCodeFrameError {
+		return err
+	}
+	return nil
 }

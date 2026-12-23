@@ -98,9 +98,12 @@ func (r *Report) multiplexed(ctx context.Context, o Options, i int, j contracts.
 	r.multiplexedHead(ctx, o, i, j, get)
 	r.checkFile(ctx, o, i, j, observation{version: get.protocol, code: get.status, fields: get.fields})
 	r.checkMalformed(ctx, o, i, j)
-	if j.Category == "http2" {
+	switch j.Category {
+	case "http2":
 		r.checkFrameErrors2(ctx, o, i, j)
 		r.checkLimits2(ctx, o, i, j)
+	case "http3":
+		r.checkFrameErrors3(ctx, o, i, j)
 	}
 }
 
@@ -125,9 +128,6 @@ func (r *Report) multiplexedHead(ctx context.Context, o Options, i int, j contra
 	a.responseFrames(head, err)
 	if head.control != nil {
 		a.controlStream(head.control)
-		if head.control.hasFirst && head.control.first == 4 && head.control.err == nil {
-			r.checkFrameErrors3(ctx, o, i, j)
-		}
 	}
 	if head.ping != nil {
 		a.pingReply(head.ping)

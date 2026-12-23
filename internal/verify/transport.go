@@ -28,6 +28,7 @@ const (
 type exchange struct {
 	control                             *control3
 	qpackPrefix, needsInsert, streamFIN bool
+	responseSettings, afterTrailers     bool
 	ping                                *pingReply
 	firstFrame                          string
 	idleReset                           uint32

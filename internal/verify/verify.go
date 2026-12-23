@@ -89,7 +89,7 @@ func (r Report) ExitCode() int {
 	return 0
 }
 
-const inventoryRevision = "origin-wire-24"
+const inventoryRevision = "origin-wire-25"
 const statusLine = "R9112-4-01.01"
 const noBody = "R9110-9.3.2-01.01"
 const headLength = "R9110-8.6-03.02"
@@ -190,6 +190,15 @@ func (r *Report) checkHead(ctx context.Context, opt Options, i int, j contracts.
 		return
 	}
 	a := audit{r, i, "head", fmt.Sprintf("GET 200 (%d identity octets), HEAD %d on a separate connection", len(j.Fixture.IdentityHex)/2, head.code)}
+	// RFC 9112 section 4. Preserve syntax evidence, but only use a
+	// recognizable HTTP response to judge HEAD support and its metadata.
+	if checked := a.checkedStatus(head); checked.err != nil {
+		a.headers(head.message, head.hasClock)
+		a.block("R9110-9.1-06.01", checked.err.Error())
+		a.block(noBody, checked.err.Error())
+		a.block(headLength, checked.err.Error())
+		return
+	}
 	a.response(head, "HEAD", false)
 
 	a.headContent(head.body, head.ended("HEAD"))

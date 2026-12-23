@@ -211,3 +211,57 @@ func TestUpgradeFieldsOnAcceptedKey(t *testing.T) {
 	expectScenarioGap(t, r, openingRule, "invalid-base64-key", "unobservable")
 	expectRule(t, r, upgradeConnectionRule, "invalid-base64-key", "fail")
 }
+
+// RFC 9112 section 4. A missing SP does not obscure the 400 or 101.
+func TestOpeningWithoutStatusSpace(t *testing.T) {
+	r := openingOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.Header.Get(webSocketVersion) == "99" {
+			raw(t, w, "HTTP/1.1 400\r\nContent-Length: 0\r\n\r\n")
+			return
+		}
+		if q.Header.Get(webSocketKey) == "" {
+			raw(t, w, "HTTP/1.1 101\r\n\r\n")
+			return
+		}
+		if c, _, _, err := ws.UpgradeHTTP(q, w); err == nil {
+			_ = c.Close()
+		}
+	})
+	expectRule(t, r, statusLine, "unsupported-version", "fail")
+	expectRule(t, r, supportedVersionRule, "unsupported-version", "fail")
+	expectRule(t, r, statusLine, "missing-key", "fail")
+	expectRule(t, r, openingRule, "missing-key", "fail")
+}
+
+// RFC 9112 section 5.2. Report folding independently from the unfolded options.
+func TestFoldedOpeningFields(t *testing.T) {
+	r := openingOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.Header.Get(webSocketVersion) == "99" {
+			raw(t, w, "HTTP/1.1 426 Upgrade Required\r\nConnection: keep-alive,\r\n Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 12,\r\n 13\r\nContent-Length: 0\r\n\r\n")
+			return
+		}
+		if c, _, _, err := ws.UpgradeHTTP(q, w); err == nil {
+			_ = c.Close()
+		}
+	})
+	expectRule(t, r, "R9112-5.2-01.01", "unsupported-version", "fail")
+	expectRule(t, r, upgradeConnectionRule, "unsupported-version", "pass")
+	expectRule(t, r, supportedVersionRule, "unsupported-version", "pass")
+}
+
+// RFC 6455 section 4.2.2. A 101 still has required fields when decoding is optional.
+func TestBareSwitchOnMalformedKey(t *testing.T) {
+	r := openingOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if strings.HasPrefix(q.Header.Get(webSocketKey), "!") {
+			raw(t, w, "HTTP/1.1 101 Switching Protocols\r\n\r\n")
+			return
+		}
+		if c, _, _, err := ws.UpgradeHTTP(q, w); err == nil {
+			_ = c.Close()
+		}
+	})
+	expectScenarioGap(t, r, openingRule, "invalid-base64-key", "unobservable")
+	for _, id := range []string{"R6455-4.2.2-08.02", "R6455-4.2.2-08.03", "R6455-4.2.2-09.04"} {
+		expectRule(t, r, id, "invalid-base64-key", "fail")
+	}
+}
