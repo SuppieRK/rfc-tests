@@ -4,7 +4,7 @@
 
 Check one origin server container against selected HTTP standards. The validator treats the server as a black box. It checks readiness first, skips protocols you omit and reports violations without failing the run by default.
 
-[Run your image](#run-your-image) Â· [CI example](#github-actions-example) Â· [Custom targets](#custom-targets) Â· [Report formats](#report-formats) Â· [Exit codes](#selection-and-outcomes) Â· [Coverage](#coverage-and-evidence)
+[Run your image](#run-your-image) · [CI example](#github-actions-example) · [Custom targets](#custom-targets) · [Report formats](#report-formats) · [Exit codes](#selection-and-outcomes) · [Coverage](#coverage-and-evidence)
 
 ## Server image checklist
 
@@ -206,7 +206,7 @@ For `alternateAuthority`, serve `/self` on both `app.example.test:8080` and `oth
 
 Set `hasClock` only when known. With `true`, checks require Date on audited 2xx, 3xx and 4xx responses. With `false`, the server must omit Date. Without the setting, the Date requirement stays unchecked. The validator checks [HTTP date syntax](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.7) for `Date` and `Last-Modified`. It accepts `23:59:60 GMT` at month end and orders it before midnight without consulting a historical leap-second table. See [RFC 9110 section 6.6.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-6.6.1).
 
-Declare `longestMethodBytes` (4â€“63) or `targetLimitBytes` (8â€“32768) only for known limits. The target length excludes method, separators and version. Allow query padding. Set `nonPersistent` only if the listener disables persistence.
+Declare `longestMethodBytes` (4–63) or `targetLimitBytes` (8–32768) only for known limits. The target length excludes method, separators and version. Allow query padding. Set `nonPersistent` only if the listener disables persistence.
 
 </details>
 
