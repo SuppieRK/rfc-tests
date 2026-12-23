@@ -164,7 +164,7 @@ jobs:
                passed("R9114-4.3.1-01.01") and passed("R9114-10.3-01.01"))) and
             (if .scopes[0].category == "websocket" then
                passed("R6455-5.4-01.02") and passed("R6455-5.5.1-03.01") and
-               ([.findings[] | select(.rule == "R6455-8.1-01.01" and .outcome == "pass") | .scenario] | sort == ["6.3.1","6.3.2"])
+               ([.findings[] | select(.rule == "R6455-8.1-01.01" and .outcome == "pass") | .scenario] | sort == ["6.3.1","6.3.2","close-invalid-reason"])
              else
                ([.findings[] | select(.rule == "R9110-9.3.2-01.01") | .outcome] | unique == ["pass"])
              end) and
