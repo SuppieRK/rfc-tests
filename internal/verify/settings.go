@@ -22,7 +22,7 @@ func (r *Report) routeGaps(jobs []contracts.Job, covered map[scopeRule]bool) {
 	present := map[route]bool{}
 	first := map[string]int{}
 	for i, j := range jobs {
-		if j.Category != "http1" {
+		if j.Category != "http1" && j.Category != "http2" && j.Category != "http3" {
 			continue
 		}
 		present[route{j.Binding.ID, planName(j)}] = true
@@ -34,11 +34,7 @@ func (r *Report) routeGaps(jobs []contracts.Job, covered map[scopeRule]bool) {
 		if at, ok := first[j.Binding.ID]; !ok || at != i {
 			continue
 		}
-		for _, optional := range optionalRoutes {
-			if !present[route{j.Binding.ID, optional.mode}] {
-				r.missingRoute(i, j, optional.mode, optional.setting, covered)
-			}
-		}
+		r.optionalGaps(i, j, covered, func(mode string) bool { return present[route{j.Binding.ID, mode}] })
 	}
 }
 
@@ -68,6 +64,8 @@ func selectedRule(j contracts.Job, id string) bool {
 // A rule for another WebSocket carrier is outside the plan and has no gap.
 func ruleExclusion(j contracts.Job, id string, jobs []contracts.Job) (Gap, bool) {
 	switch id {
+	case "R9113-8.2.3-02.01", "R9114-4.2.1-02.01":
+		return cookieExclusion(j)
 	case "R9110-7.4-01.01":
 		return Gap{State: "inapplicable", Reason: "Requires a cleartext connection"}, j.Binding.Transport != "tcp"
 	case "SSE-07":
@@ -81,11 +79,7 @@ func ruleExclusion(j contracts.Job, id string, jobs []contracts.Job) (Gap, bool)
 	case "R9112-9.6-05.02", "R9112-9.6-05.01", "R9112-6.3-09.01", "R9112-6.3-09.02", "R9112-8-01.01":
 		return Gap{State: notExercised, Reason: "The client closes only one direction on cleartext TCP"}, j.Binding.Transport != "tcp"
 	case "R9110-6.6.1-01.01", "R9110-6.6.1-02.01", "R9110-8.8.2.1-02.01":
-		if j.Fixture.HasClock == nil {
-			return missingSetting("hasClock"), true
-		}
-		needsClock := id != "R9110-6.6.1-02.01"
-		return Gap{State: "inapplicable", Reason: "Excluded by the declared hasClock value"}, *j.Fixture.HasClock != needsClock
+		return clockExclusion(j.Fixture.HasClock, id)
 	case "R9112-3-03.01":
 		return missingSetting("longestMethodBytes"), j.Fixture.LongestMethodBytes == 0
 	case "R9112-3-04.01":
@@ -116,4 +110,39 @@ func capacityExclusion(j contracts.Job, jobs []contracts.Job) (Gap, bool) {
 // on an echo route and need to stay visible in short reports.
 func (g Gap) MissingFramingCheck() bool {
 	return g.Setting == "echoPath" && (g.Rule == codingPrecedenceRule || g.Rule == chunkOverflowRule)
+}
+
+func (r *Report) optionalGaps(i int, j contracts.Job, covered map[scopeRule]bool, present func(string) bool) {
+	if !present("upload") {
+		r.missingRoute(i, j, "upload", "uploadPath", covered)
+	}
+	if j.Category != "http1" {
+		if !present("framed-field") {
+			r.missingRoute(i, j, "framed-field", "fieldPath", covered)
+		}
+		return
+	}
+	for _, optional := range optionalRoutes {
+		if !present(optional.mode) {
+			r.missingRoute(i, j, optional.mode, optional.setting, covered)
+		}
+	}
+}
+
+func clockExclusion(clock *bool, id string) (Gap, bool) {
+	if clock == nil {
+		return missingSetting("hasClock"), true
+	}
+	needsClock := id != "R9110-6.6.1-02.01"
+	return Gap{State: "inapplicable", Reason: "Excluded by the declared hasClock value"}, *clock != needsClock
+}
+
+func cookieExclusion(j contracts.Job) (Gap, bool) {
+	if j.Fixture.Mode == "cookie" {
+		return Gap{}, false
+	}
+	if j.Fixture.CookiePath == "" {
+		return missingSetting("cookiePath"), true
+	}
+	return Gap{}, true
 }

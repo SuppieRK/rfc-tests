@@ -17,6 +17,8 @@ import (
 )
 
 type Report struct {
+	fieldSeen         map[fieldObservation]bool
+	secure            []bool
 	FailOn            string         `json:"failOn"`
 	Code              int            `json:"exitCode"`
 	Revision          string         `json:"revision"`
@@ -90,7 +92,7 @@ func (r Report) ExitCode() int {
 	return 0
 }
 
-const inventoryRevision = "origin-wire-28"
+const inventoryRevision = "origin-wire-30"
 const statusLine = "R9112-4-01.01"
 const noBody = "R9110-9.3.2-01.01"
 const headLength = "R9110-8.6-03.02"
@@ -112,26 +114,17 @@ func Run(ctx context.Context, t contracts.Target, jobs []contracts.Job, opt Opti
 		if s.Gate == "blocked" {
 			r.Complete = false
 		}
+		r.secure = append(r.secure, j.Binding.Transport != "tcp")
 		r.Scopes = append(r.Scopes, s)
 	}
 	for i, j := range jobs {
 		if r.Scopes[i].Gate == "blocked" {
 			continue
 		}
-		if j.Category == "http2" || j.Category == "http3" {
-			r.multiplexed(ctx, opt, i, j, samples[i])
-			continue
-		}
-		if j.Category == "sse" {
-			r.events(i, samples[i])
-			continue
-		}
-		if j.Category == "websocket" {
-			r.webSocket(ctx, opt, i, j)
-			continue
-		}
-		r.checkHTTP1(ctx, opt, i, j)
+		r.verifyScope(ctx, opt, i, j, samples[i])
 	}
+	r.secure = nil
+	r.fieldSeen = nil
 	r.Findings = uniqueFindings(r.Findings)
 	for i := range r.Findings {
 		f := &r.Findings[i]
@@ -193,20 +186,7 @@ func (r *Report) checkHead(ctx context.Context, opt Options, i int, j contracts.
 	a := audit{r, i, "head", fmt.Sprintf("GET 200 (%d identity octets), HEAD %d on a separate connection", len(j.Fixture.IdentityHex)/2, head.code)}
 	// RFC 9112 section 4. Preserve syntax evidence, but only use a
 	// recognizable HTTP response to judge HEAD support and its metadata.
-	if unrecognizedHeadStatus(head) {
-		for n, m := range head.interim {
-			sub := a
-			sub.scenario += fmt.Sprintf("-interim-%d", n+1)
-			sub.headerSyntax(m)
-		}
-		if head.fields == nil {
-			a.recognizeStatus(head.message)
-		} else {
-			a.headerSyntax(head.message)
-		}
-		a.block("R9110-9.1-06.01", errInvalidStatus.Error())
-		a.block(noBody, errInvalidStatus.Error())
-		a.block(headLength, errInvalidStatus.Error())
+	if !a.recognizeHead(head) {
 		return
 	}
 	a.response(head, "HEAD", false)
@@ -214,6 +194,12 @@ func (r *Report) checkHead(ctx context.Context, opt Options, i int, j contracts.
 	a.headContent(head.body, head.ended("HEAD"))
 	if head.code == 200 {
 		a.headRange(ctx, opt, j, head.fields)
+		a.headFields(get.fields, head.fields)
+		if comparableRepresentation(get, head) {
+			if body, err := get.content(len(j.Fixture.IdentityHex) / 2); err == nil {
+				a.digests(headerFields(head.fields), []byte{}, body)
+			}
+		}
 	}
 	a.headSupport(head.code, head.ended("HEAD") && len(head.body) == 0)
 	// RFC 9110 section 8.6, compare with the current public GET representation.
@@ -287,4 +273,61 @@ func unrecognizedHeadStatus(head observation) bool {
 		}
 	}
 	return !head.validHTTPStatus() && !head.missingFinalSpace()
+}
+
+func (r *Report) blockFile(i int, reason string) {
+	for _, id := range []string{"R9110-9.1-05.01", noBody, headLength, absoluteFormRule, ifNoneMatchRule, "R9110-14.2-04.01"} {
+		r.gap(i, id, "blocked", reason)
+	}
+}
+
+func (r *Report) verifyScope(ctx context.Context, opt Options, i int, j contracts.Job, sample exchange) {
+	switch {
+	case j.Fixture.Mode == "field" && j.Category != "http1":
+		r.checkFramedField(ctx, opt, i, j)
+	case j.Fixture.Mode == "cookie":
+		r.checkCookie(ctx, opt, i, j)
+	case j.Fixture.Mode == "sample":
+		r.sampleHeaders(i, j, sample)
+	case j.Fixture.Mode == "upload":
+		r.checkUpload(ctx, opt, i, j)
+	case j.Category == "http2" || j.Category == "http3":
+		r.multiplexed(ctx, opt, i, j, sample)
+	case j.Category == "sse":
+		r.events(i, sample)
+	case j.Category == "websocket":
+		r.webSocket(ctx, opt, i, j)
+	default:
+		if x := sample.firstHTTP1; x != nil {
+			a := audit{r, i, "get", "HTTP/1.1 GET during readiness"}
+			a.headers(x.message, j.Fixture.HasClock)
+			a.interimResponses(*x)
+			a.knownContent(*x)
+			if sample.readErr != nil {
+				r.blockFile(i, sample.readErr.Error())
+				return
+			}
+		}
+		r.checkHTTP1(ctx, opt, i, j)
+	}
+}
+
+func (a audit) recognizeHead(head observation) bool {
+	if errors.Is(head.err, errInvalidStatus) || unrecognizedHeadStatus(head) {
+		for n, m := range head.interim {
+			sub := a
+			sub.scenario += fmt.Sprintf("-interim-%d", n+1)
+			sub.headerSyntax(m)
+		}
+		if head.fields == nil {
+			a.recognizeStatus(head.message)
+		} else {
+			a.headerSyntax(head.message)
+		}
+		a.block("R9110-9.1-06.01", errInvalidStatus.Error())
+		a.block(noBody, errInvalidStatus.Error())
+		a.block(headLength, errInvalidStatus.Error())
+		return false
+	}
+	return true
 }

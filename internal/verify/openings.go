@@ -51,6 +51,7 @@ func (r *Report) checkOpenings(ctx context.Context, o Options, i int, j contract
 		})
 		a.refusedOpening(openingRule, "Refuse an invalid opening", res, err)
 	}
+	r.openingSelectors(ctx, o, i, j)
 	r.checkEncodedKeys(ctx, o, i, j)
 	version := audit{r, i, "unsupported-version", "Opening with " + webSocketVersion + " 99"}
 	res, err := o.opening(ctx, j, version, "GET", http11, func(h http.Header) { h.Set(webSocketVersion, "99") })
@@ -184,12 +185,12 @@ func (a audit) upgradeFields(res *http.Response) {
 	// RFC 9110 section 15.5.22 applies to every 426, even if a version is listed.
 	upgrades := res.Header.Values("Upgrade")
 	if res.StatusCode == http.StatusUpgradeRequired {
-		a.check(upgradeRequiredRule, "Upgrade identifying a required protocol", fmt.Sprint(upgrades), validProtocols(upgrades))
+		a.check(upgradeRequiredRule, "Upgrade identifying a required protocol", fmt.Sprintf("%d Upgrade lines", len(upgrades)), validProtocols(upgrades))
 	}
 	// RFC 9110 section 7.8 applies even when the opening was refused.
 	if len(upgrades) > 0 {
 		options := list(res.Header, "Connection")
-		a.check(upgradeConnectionRule, "Connection includes Upgrade", fmt.Sprint(options), slices.Contains(options, "upgrade"))
+		a.check(upgradeConnectionRule, "Connection includes Upgrade", fmt.Sprintf("%d options", len(options)), slices.Contains(options, "upgrade"))
 	}
 
 }
@@ -220,4 +221,48 @@ func (a audit) openingFields(header []byte) (message, error) {
 		m.fields = http.Header(unfolded)
 	}
 	return m, nil
+}
+
+// RFC 6455 section 4.2.1. Test the two upgrade selectors independently.
+func (r *Report) openingSelectors(ctx context.Context, o Options, i int, j contracts.Job) {
+	for _, tc := range []struct{ name, id, field, value string }{
+		{"opening-upgrade-case", "R6455-4.2.1-03.01", "Upgrade", "WebSocket"},
+		{"opening-connection-list", "R6455-4.2.1-04.01", "Connection", "keep-alive, upgrade"},
+		{"opening-connection-lower", "R6455-4.2.1-04.01", "Connection", "upgrade"},
+		{"opening-no-upgrade", openingRule, "Upgrade", ""},
+		{"opening-no-connection", openingRule, "Connection", ""},
+	} {
+		a := audit{r, i, tc.name, "WebSocket opening with " + tc.field + " " + strconv.Quote(tc.value)}
+		var key string
+		res, err := o.opening(ctx, j, a, "GET", http11, func(h http.Header) {
+			key = h.Get(webSocketKey)
+			if tc.value == "" {
+				h.Del(tc.field)
+			} else {
+				h.Set(tc.field, tc.value)
+			}
+		})
+		if err == nil && a.limitedRequest(tc.id, res.StatusCode) {
+			continue
+		}
+		if tc.value == "" {
+			a.refusedOpening(tc.id, "Refuse an opening without "+tc.field, res, err)
+			continue
+		}
+		if err != nil {
+			a.uncertain(tc.id, "Opening response unavailable")
+			continue
+		}
+		a.upgradeFields(res)
+		switch {
+		case res.StatusCode == 101:
+			a.negotiation(res.Header)
+			a.classicOpening(res.StatusCode, res.Header, key)
+			a.check(tc.id, "101", "101", true)
+		case res.StatusCode >= 400 && res.StatusCode <= 500:
+			a.check(tc.id, "101", strconv.Itoa(res.StatusCode), false)
+		default:
+			a.uncertain(tc.id, "Opening support not established")
+		}
+	}
 }

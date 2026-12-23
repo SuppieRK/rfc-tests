@@ -49,6 +49,7 @@ To save reports without Compose logs, run the validator separately.
 docker compose up -d --build --wait origin
 docker compose build validator
 docker compose run --rm --no-deps -T validator > report.json
+docker compose run --rm --no-deps -T -v "$PWD/testdata/headers.json:/input/headers.json:ro" validator verify --target /input/headers.json --ca-dir /trust > headers.json
 docker compose run --rm --no-deps -T -e RFC_TESTS_FORMAT=csv validator > report.csv
 docker compose run --rm --no-deps -T -e RFC_TESTS_FORMAT=markdown validator > report.md
 docker compose run --rm --no-deps -T -e RFC_TESTS_FORMAT=text validator > report.txt
@@ -86,6 +87,7 @@ CI runs four HTTP/1.1 file samples and one Python `websockets` echo sample. The 
 | Sample | Observed behavior | Requirement |
 |---|---|---|
 | Python websockets | An opening without Host returned 101. | [RFC 6455 section 4.2.1](https://www.rfc-editor.org/rfc/rfc6455.html#section-4.2.1) requires a valid Host field. |
+| Bundled Go origin on HTTP/1.1 | The plain chunk extension succeeds. Adding whitespace around its delimiters returns 400. | [RFC 9110 section 5.6.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.3) requires recipients to parse this [chunk extension syntax](https://www.rfc-editor.org/rfc/rfc9112.html#section-7.1.1). |
 | Bundled Go origin on HTTP/2 | Invalid HEADERS padding produced RST_STREAM PROTOCOL_ERROR. CI requires this single failure and exit 1 with `--fail-on incomplete`. | [RFC 9113 section 6.2](https://www.rfc-editor.org/rfc/rfc9113.html#section-6.2) requires a connection error. |
 | nginx on HTTP/2 | nginx acknowledged a later PING after DATA or RST_STREAM on an idle stream. | [RFC 9113 section 5.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-5.1) and [section 6.4](https://www.rfc-editor.org/rfc/rfc9113.html#section-6.4) require a connection error. |
 | nginx on HTTP/2 | nginx finished the file and reset the stream with NO_ERROR before acknowledging SETTINGS. | The [window overflow check](https://www.rfc-editor.org/rfc/rfc9113.html#section-6.9.2) needs an active stream. An [early reset](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.1) can leave this unobservable. |
@@ -98,6 +100,11 @@ CI runs four HTTP/1.1 file samples and one Python `websockets` echo sample. The 
 | Apache | An absolute URI with an empty host returned 200. | [RFC 9110 section 4.2.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-4.2.1) requires rejection. |
 | Node sample app | Host with a nonnumeric port, incomplete IP literal, userinfo or a slash returned 200. | [RFC 9112 section 3.2](https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2) requires 400. |
 | Python websockets | The unsupported-version response returned 400 without Sec-WebSocket-Version. | [RFC 6455 section 4.2.2](https://www.rfc-editor.org/rfc/rfc6455.html#section-4.2.2) requires a list of supported versions. |
+| Python websockets | Two refused openings sent Upgrade without naming it in Connection. | [RFC 9110 section 7.8](https://www.rfc-editor.org/rfc/rfc9110.html#section-7.8) applies to refusals too. |
+| Apache and Jetty | Repeated If-Modified-Since and If-Unmodified-Since fields produced 304 and 412. Jetty also sent Content-Length 0 on the 304. | Ignore lists of dates under [section 13.1.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.3) and [section 13.1.4](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.4). The [304 length](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.6) must match the representation. |
+| Jetty | The Server field failed at byte 5. A later If-Range date produced 206 and a mixed-case byte unit produced 416. | [Product syntax](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.4), [exact date comparison](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.5) and [case-insensitive units](https://www.rfc-editor.org/rfc/rfc9110.html#section-14.1) |
+| nginx and Jetty | A leading empty list member and a large final byte position each produced 416. nginx also rejected whitespace around a comma. | [List parsing](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.1), [range sets](https://www.rfc-editor.org/rfc/rfc9110.html#section-14.1.1) and [byte positions](https://www.rfc-editor.org/rfc/rfc9110.html#section-14.1.2) |
+| nginx | Repeating list-valued If-Match or If-None-Match produced 400. On HTTP/1.1, tabs around a matching tag produced 200. | [Combined fields](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.3) and [field line parsing](https://www.rfc-editor.org/rfc/rfc9112.html#section-5.1) |
 | nginx, Apache and Jetty | HEAD with a byte range returned 206. | [RFC 9110 section 14.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-14.2) limits range handling to GET. |
 | Jetty | An unknown range unit returned 416. | [RFC 9110 section 14.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-14.2) requires the origin to ignore an unknown unit. |
 | nginx | A wildcard If-None-Match GET returned 304. Adding an older If-Modified-Since changed it to 200. | [RFC 9110 section 13.1.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.3) requires the origin to ignore the date in this case. |

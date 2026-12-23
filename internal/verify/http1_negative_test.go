@@ -460,7 +460,7 @@ func TestChunkExtensionWhitespace(t *testing.T) {
 		writeFixture(t, w, string(data))
 	})
 	expectRule(t, r, "R9112-7.1.1-02.01", "chunked-request", "pass")
-	expectRule(t, r, "R9110-5.6.3-01.01", "chunk-extension-bws", "warning")
+	expectRule(t, r, "R9110-5.6.3-01.01", "chunk-extension-bws", "fail")
 }
 
 // RFC 9112 section 4. A number in a non-HTTP reply cannot prove rejection.
@@ -599,4 +599,16 @@ func TestHeadFieldSyntaxAfterBadDigits(t *testing.T) {
 	r := responseForMethod(t, "HEAD", "HTTP/1.1 40X Bad\r\nX: yes\r\n folded\r\n\r\n")
 	expectRule(t, r, statusLine, "head", "fail")
 	expectRule(t, r, "R9112-5.2-01.01", "head", "fail")
+}
+
+// RFC 9112 section 4. A complete line can disprove sender grammar
+// even if the server never finishes the response header section.
+func TestStatusBeforeTruncatedHeaders(t *testing.T) {
+	for _, line := range []string{"HTTP/1.1  405 Nope", "HTTP/1.1 405", "HTTP/1.1 40X Bad"} {
+		t.Run(line, func(t *testing.T) {
+			r := responseForMethod(t, "HEAD", line+"\r\n")
+			expectRule(t, r, statusLine, "head", "fail")
+			expectScenarioGap(t, r, "R9110-9.1-06.01", "head", "blocked")
+		})
+	}
 }

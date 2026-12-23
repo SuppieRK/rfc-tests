@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -32,6 +33,11 @@ func (o Options) exchange3(ctx context.Context, j contracts.Job, r streamRequest
 	if err := startHTTP3(ctx, conn, r.use != nil); err != nil {
 		return exchange{}, err
 	}
+	if r.coding == dynamicQPACK {
+		if err := insertConditional3(ctx, conn, r.fields[len(r.fields)-1].value); err != nil {
+			return exchange{}, err
+		}
+	}
 	stream, err := conn.OpenStreamSync(ctx)
 	if err != nil {
 		return exchange{}, err
@@ -40,14 +46,8 @@ func (o Options) exchange3(ctx context.Context, j contracts.Job, r streamRequest
 	if err = stream.SetDeadline(deadline); err != nil {
 		return exchange{}, err
 	}
-	if err := writeRequest3(stream, r.fields); err != nil {
+	if err = writeStreamRequest3(stream, r); err != nil {
 		return exchange{}, err
-	}
-	// RFC 9114 section 4.3. The second HEADERS frame carries trailers.
-	if len(r.trailers) > 0 {
-		if err := writeRequest3(stream, r.trailers); err != nil {
-			return exchange{}, err
-		}
 	}
 	reader := bufio.NewReader(stream)
 	if r.use != nil {
@@ -83,6 +83,8 @@ func rejectionCode3(code http3.ErrCode) string {
 	// CONNECT, framing, stream setup and SETTINGS errors cannot be
 	// attributed to those fields. Extended CONNECT takes a separate path.
 	switch code {
+	case http3.ErrCodeQPACKDecompressionFailed:
+		return "QPACK_DECOMPRESSION_FAILED"
 	case http3.ErrCodeMessageError, http3.ErrCodeGeneralProtocolError, http3.ErrCodeInternalError:
 		return code.String()
 	default:
@@ -191,6 +193,7 @@ func (x *exchange) frame3(r io.Reader, kind, size uint64, limit int) error {
 	switch kind {
 	case 0: // DATA. One actual content octet is enough to contradict HEAD.
 		if x.status == 0 {
+			x.earlyData = true
 			return errors.New("DATA before final response")
 		}
 		b := make([]byte, min(size, uint64(limit+1-len(x.data))))
@@ -280,10 +283,14 @@ type webSocketStream3 struct {
 }
 
 func (s *webSocketStream3) Write(p []byte) (int, error) {
-	if _, err := s.writer.Write(quicvarint.Append([]byte{0}, uint64(len(p)))); err != nil {
+	return writeData3(s.writer, p)
+}
+
+func writeData3(w io.Writer, p []byte) (int, error) {
+	if _, err := w.Write(quicvarint.Append([]byte{0}, uint64(len(p)))); err != nil {
 		return 0, err
 	}
-	return s.writer.Write(p)
+	return w.Write(p)
 }
 
 func (s *webSocketStream3) Read(p []byte) (int, error) {
@@ -333,6 +340,9 @@ func (a audit) errorCode3(id, want, seen string) {
 
 func (a audit) streamLimits3(x exchange) {
 	x.serverTypes.check(a, x.streamFIN)
+	if x.earlyData || len(x.data) > 0 {
+		a.check("R9114-4.1-02.02", "DATA after final response headers", fmt.Sprintf("Early DATA: %t", x.earlyData), !x.earlyData)
+	}
 	if x.streamFIN || x.responseCancelPush {
 		a.check("R9114-7.2.3-02.01", "No CANCEL_PUSH on the response stream", fmt.Sprintf("CANCEL_PUSH observed: %t", x.responseCancelPush), !x.responseCancelPush)
 	}
@@ -375,12 +385,14 @@ func (o Options) dialHTTP3(ctx context.Context, j contracts.Job) (*quic.Conn, er
 
 // RFC 9114 sections 7.2.7 and 7.2.8. These restrictions apply on control and response streams.
 type serverFrames3 struct {
-	maxPush, pushPromise bool
-	reservedType         uint64
+	maxPush, pushPromise, priorityUpdate bool
+	reservedType                         uint64
 }
 
 func (s *serverFrames3) record(kind uint64) {
 	switch kind {
+	case 0xf0700, 0xf0701: // RFC 9218 section 7.2.
+		s.priorityUpdate = true
 	case 5: // RFC 9114 sections 7.2.5 and 7.2.7. No MAX_PUSH_ID was sent.
 		s.pushPromise = true
 	case 13:
@@ -391,6 +403,9 @@ func (s *serverFrames3) record(kind uint64) {
 }
 
 func (s serverFrames3) check(a audit, complete bool) {
+	if s.priorityUpdate || complete {
+		a.check("R9218-7.2-01.01", "No server PRIORITY_UPDATE", fmt.Sprintf("Observed: %t", s.priorityUpdate), !s.priorityUpdate)
+	}
 	if complete || s.reservedType != 0 {
 		seen := "No HTTP/2-only type observed"
 		if s.reservedType != 0 {
@@ -404,4 +419,63 @@ func (s serverFrames3) check(a audit, complete bool) {
 	if complete || s.maxPush {
 		a.check("R9114-7.2.7-02.01", "No server MAX_PUSH_ID", fmt.Sprintf("MAX_PUSH_ID observed: %t", s.maxPush), !s.maxPush)
 	}
+}
+
+const dynamicQPACK = "qpack-dynamic"
+
+var errNoDynamicQPACK = errors.New("peer settings do not allow one pending dynamic entry of this size")
+
+// RFC 9204 sections 2.1.2, 4.3.1 and 4.3.2. Read this connection's
+// SETTINGS before inserting the tag. Leave the encoder stream open.
+func insertConditional3(ctx context.Context, conn *quic.Conn, tag string) error {
+	reader, _, err := nextControl3(ctx, conn)
+	if err != nil {
+		return err
+	}
+	settings := readControl3(reader)
+	if settings.err != nil {
+		return settings.err
+	}
+	size := uint64(32 + len(ifNoneMatch) + len(tag))
+	if settings.qpackCapacity < size || settings.blockedStreams == 0 {
+		return errNoDynamicQPACK
+	}
+	encoder, err := conn.OpenUniStreamSync(ctx)
+	if err != nil {
+		return err
+	}
+	deadline, _ := ctx.Deadline()
+	if err = encoder.SetWriteDeadline(deadline); err != nil {
+		return err
+	}
+	// Type 2, Set Dynamic Table Capacity (5-bit prefix), then insert
+	// using static name 9 (if-none-match). Every entry exceeds 31 bytes.
+	data := binary.AppendUvarint([]byte{2, 0x3f}, size-31)
+	_, err = encoder.Write(codedString(append(data, 0xc9), tag, false, false))
+	return err
+}
+
+func writeStreamRequest3(stream *quic.Stream, r streamRequest) error {
+	var err error
+	if r.coding != "" {
+		err = writeCoded3(stream, r)
+	} else {
+		err = writeRequest3(stream, r.fields)
+	}
+	if err != nil {
+		return err
+	}
+	for _, chunk := range r.body {
+		if _, err := writeData3(stream, chunk); err != nil {
+			return err
+		}
+	}
+	// RFC 9114 section 4.3. The second HEADERS frame carries trailers.
+	if len(r.trailers) > 0 {
+		if err := writeRequest3(stream, r.trailers); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }

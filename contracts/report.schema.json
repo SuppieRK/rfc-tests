@@ -71,6 +71,9 @@
             "prefix",
             "capacity",
             "http",
+            "sample",
+            "cookie",
+            "upload",
             "echo",
             "field",
             "uri",
@@ -116,6 +119,8 @@
               "mode": {
                 "enum": [
                   "http",
+                  "sample",
+                  "upload",
                   "echo",
                   "field",
             "uri",
@@ -141,7 +146,7 @@
                 "const": "HTTP/2"
               },
               "mode": {
-                "const": "http"
+                "enum": ["http", "sample", "cookie", "upload", "field"]
               }
             }
           }
@@ -160,7 +165,7 @@
                 "const": "HTTP/3"
               },
               "mode": {
-                "const": "http"
+                "enum": ["http", "sample", "cookie", "upload", "field"]
               }
             }
           }

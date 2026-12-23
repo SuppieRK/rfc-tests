@@ -67,10 +67,10 @@ func (f *fileChecks) checkMultipart(ctx context.Context) {
 	if !valid {
 		return
 	}
-	a.multipartBody(x, f.job, boundary)
+	a.multipartBody(x, f.job, boundary, f.control.fields.Get(contentType) != "")
 }
 
-func (a audit) multipartBody(x observation, j contracts.Job, boundary string) {
+func (a audit) multipartBody(x observation, j contracts.Job, boundary string, hasType bool) {
 	const completeBody = "Complete multipart body"
 	want, _ := hex.DecodeString(j.Fixture.IdentityHex)
 	limit := len(want) + multipartOverhead
@@ -82,15 +82,14 @@ func (a audit) multipartBody(x observation, j contracts.Job, boundary string) {
 	parts := multipart.NewReader(bytes.NewReader(body), boundary)
 	count := 0
 	matches := true
+	typed := true
 	for {
 		part, err := parts.NextRawPart()
 		// NextRawPart returns literal EOF only for the closing boundary.
 		// A wrapped EOF means that the delimiter was truncated.
 		if errors.Is(err, io.EOF) && errors.Unwrap(err) == nil {
 			a.check(multipartBodyRule, completeBody, fmt.Sprintf("%d parts", count), count > 0)
-			if count > 0 {
-				a.check("R9110-15.3.7.2-01.04", "Content-Range matching the enclosed bytes in every part", fmt.Sprintf("%d parts, all match %t", count, matches), matches)
-			}
+			a.multipartPartFields(count, hasType, typed, matches)
 			return
 		}
 		if err != nil {
@@ -103,8 +102,19 @@ func (a audit) multipartBody(x observation, j contracts.Job, boundary string) {
 			return
 		}
 		count++
+		typed = typed && part.Header.Get(contentType) != ""
 		matches = matches && partMatches(part.Header.Values(contentRange), data, want)
 	}
+}
+
+func (a audit) multipartPartFields(count int, hasType, typed, matches bool) {
+	if count == 0 {
+		return
+	}
+	if hasType {
+		a.recommend("R9110-15.3.7.2-02.02", "Content-Type in each part", fmt.Sprintf("All typed: %t", typed), typed)
+	}
+	a.check("R9110-15.3.7.2-01.04", "Content-Range matching the enclosed bytes in every part", fmt.Sprintf("%d parts, all match %t", count, matches), matches)
 }
 
 func partMatches(values []string, data, want []byte) bool {

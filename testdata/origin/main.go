@@ -54,13 +54,17 @@ func closeCoded(next http.Handler) http.Handler {
 
 func routes() *http.ServeMux {
 	mux := http.NewServeMux()
+	headerRoutes(mux)
 	mux.HandleFunc("GET /static/file", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", `"demo-1"`)
 		// RFC 9110 section 14.2. ServeFile otherwise applies ranges to
 		// HEAD and responds 416 for units this origin does not implement.
-		unit, _, _ := strings.Cut(r.Header.Get("Range"), "=")
+		normalizeConditions(r.Header)
+		unit, ranges, _ := strings.Cut(r.Header.Get("Range"), "=")
 		if r.Method != http.MethodGet || !strings.EqualFold(unit, "bytes") {
 			r.Header.Del("Range")
+		} else {
+			r.Header.Set("Range", "bytes="+boundedRanges(ranges))
 		}
 		http.ServeFile(w, r, "static/file")
 	})

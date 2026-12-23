@@ -15,6 +15,9 @@ func contentLimit(j contracts.Job, method string, extra []wireField) int {
 		return 0
 	}
 	size := len(j.Fixture.IdentityHex) / 2
+	if method == "GET" && len(extra) == 0 {
+		return max(size, 64<<10)
+	}
 	for _, f := range extra {
 		if f.name == "range" && strings.Contains(f.value, ",") {
 			return size + multipartOverhead
@@ -31,6 +34,8 @@ func (x exchange) identity(j contracts.Job) bool {
 // One request on a fresh HTTP/2 or HTTP/3 connection. For extended CONNECT,
 // use runs while the negotiated stream is open.
 type streamRequest struct {
+	coding    string   // Explicit HPACK or QPACK representation for a conditional GET.
+	body      [][]byte // Each slice is one small DATA frame before any trailers.
 	malformed bool
 	trailers  []wireField
 	fields    []wireField
@@ -69,6 +74,7 @@ func (o Options) httpExchange(ctx context.Context, j contracts.Job, method strin
 func (r *Report) multiplexed(ctx context.Context, o Options, i int, j contracts.Job, sample exchange) {
 	a := audit{r, i, "get", j.Binding.Protocol + " GET " + j.Fixture.Path + " during readiness"}
 	a.responseFrames(sample, sample.readErr)
+	a.framedContent(sample, j)
 	get, err := sample, sample.readErr
 	if err == nil && sample.identity(j) {
 		get, err = o.httpExchange(ctx, j, "GET")
@@ -97,7 +103,7 @@ func (r *Report) multiplexed(ctx context.Context, o Options, i int, j contracts.
 		a.check("R9114-3.2-01.02", "Negotiate h3 through TLS ALPN", "h3", true)
 	}
 	r.multiplexedHead(ctx, o, i, j, get)
-	r.checkFile(ctx, o, i, j, observation{version: get.protocol, code: get.status, fields: get.fields})
+	r.checkFile(ctx, o, i, j, observation{version: get.protocol, code: get.status, fields: get.fields, body: get.data})
 	r.checkMalformed(ctx, o, i, j)
 	switch j.Category {
 	case "http2":
@@ -127,6 +133,11 @@ func (r *Report) multiplexedHead(ctx context.Context, o Options, i int, j contra
 	a := audit{r, i, "head", j.Binding.Protocol + " HEAD " + j.Fixture.Path}
 	head, err := o.httpExchange(ctx, j, "HEAD")
 	a.responseFrames(head, err)
+	limit := head.fieldLimit
+	if head.control != nil {
+		limit = head.control.fieldLimit
+	}
+	r.fieldSizes(ctx, o, i, j, limit)
 	if head.control != nil {
 		a.controlStream(head.control)
 	}
@@ -142,6 +153,10 @@ func (r *Report) multiplexedHead(ctx context.Context, o Options, i int, j contra
 	a.headContent(head.data, head.readErr == nil)
 	if head.status == 200 {
 		a.headRange(ctx, o, j, head.fields)
+		a.headFields(get.fields, head.fields)
+		if comparableFields(get.fields, head.fields) {
+			a.digests(headerFields(head.fields), []byte{}, get.data)
+		}
 	}
 	a.headSupport(head.status, len(head.data) == 0 && head.readErr == nil)
 	lengths := head.fields.Values(contentLength)
@@ -159,4 +174,10 @@ func (r *Report) multiplexedHead(ctx context.Context, o Options, i int, j contra
 		return
 	}
 	a.check(headLength, fmt.Sprintf("Corresponding GET length %d", len(get.data)), fmt.Sprint(lengths), n == uint64(len(get.data)))
+}
+
+func (a audit) framedContent(x exchange, j contracts.Job) {
+	if x.readErr == nil && x.streamFIN && len(x.data) <= contentLimit(j, "GET", nil) {
+		a.knownContent(observation{version: x.protocol, code: x.status, fields: x.fields, body: x.data}, x.responseTrailers()...)
+	}
 }

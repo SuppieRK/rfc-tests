@@ -47,7 +47,7 @@ func targetForServer(t *testing.T, server *httptest.Server, name string) string 
 // request with both framing fields. Leave only the intended violation.
 func closeCoded(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Host != "app.example.test:8080" || (r.URL.IsAbs() && r.URL.Host == "") {
+		if !strings.EqualFold(r.Host, "app.example.test:8080") || (r.URL.IsAbs() && r.URL.Host == "") {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -407,6 +407,7 @@ func checkPackagedViolations(t *testing.T, r verify.Report) {
 	t.Helper()
 	const accepted = "HTTP 200 on the affected request stream"
 	want := map[string][2]string{
+		"chunk-extension-bws": {"R9110-5.6.3-01.01", "400"},
 		"headers-padding":     {"R9113-6.2-02.01", "RST_STREAM PROTOCOL_ERROR"},
 		"client-push-promise": {"R9114-7.2.5-01.01", accepted},
 		"request-max-push-id": {"R9114-7.2.7-01.01", accepted},
@@ -603,7 +604,7 @@ func TestMissingSettings(t *testing.T) {
 	t.Setenv("RFC_TESTS_FAIL_ON", "")
 	const note = "Rules not checked without these target settings · "
 	for _, tc := range []struct{ target, want string }{
-		{"http1-only", note + "echoPath 23 · fieldPath 8 · uriPath 5 · alternateAuthority 2 · messagePath 1 · busyPath 1 · longestMethodBytes 1 · targetLimitBytes 1 · hasClock 3\n"},
+		{"http1-only", note + "uploadPath 23 · echoPath 26 · fieldPath 6 · uriPath 5 · alternateAuthority 2 · messagePath 1 · busyPath 1 · longestMethodBytes 1 · targetLimitBytes 1 · hasClock 3\n"},
 		{"sse-only", note + "a capacity sample 1\n"},
 		{"websocket-only", ""},
 	} {
@@ -831,6 +832,39 @@ func TestMissingEchoCoverage(t *testing.T) {
 			if strings.Count(out.String(), want) != 1 {
 				t.Errorf("%s: expected one mention of %s", format, want)
 			}
+		}
+	}
+}
+
+func TestPackagedHeaders(t *testing.T) {
+	path := os.Getenv("RFC_TESTS_HEADER_REPORT")
+	if path == "" {
+		t.Skip("set RFC_TESTS_HEADER_REPORT to a Compose header report")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r verify.Report
+	if err = json.Unmarshal(raw, &r); err != nil {
+		t.Fatal(err)
+	}
+	if !r.Complete || len(r.Scopes) != 23 {
+		t.Fatalf("complete %t, scopes %d", r.Complete, len(r.Scopes))
+	}
+	checkPackagedSources(t, r)
+	passes := map[string]int{}
+	for _, f := range r.Findings {
+		if f.Outcome == "fail" && r.Scopes[f.Scope].Mode != "http" {
+			t.Errorf("unexpected failure %s in %s", f.Rule, f.Scenario)
+		}
+		if f.Outcome == "pass" {
+			passes[f.Scenario]++
+		}
+	}
+	for name, count := range map[string]int{"split-cookie": 2, "upload-media-case": 3, "large-field": 3, "many-fields": 3} {
+		if passes[name] < count {
+			t.Errorf("%s passed %d checks, want at least %d", name, passes[name], count)
 		}
 	}
 }

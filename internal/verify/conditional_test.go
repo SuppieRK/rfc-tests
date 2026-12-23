@@ -8,15 +8,33 @@ import (
 	"time"
 )
 
-// RFC 9110 section 14.2. Limit the Go file fixture to byte ranges on GET.
-func selectByteRange(q *http.Request) {
+// RFC 9110 sections 5.3, 13 and 14. Adapt the Go file fixture before
+// ServeContent reads only the first line or parses a fixed-width bound.
+func prepareFileRequest(q *http.Request) {
+	for _, name := range []string{"If-Match", "If-None-Match"} {
+		if q.Method == "OPTIONS" {
+			q.Header.Del(name)
+		} else if values := q.Header.Values(name); len(values) > 1 {
+			q.Header.Set(name, strings.Join(values, ", "))
+		}
+	}
+	for _, name := range []string{"If-Modified-Since", "If-Unmodified-Since"} {
+		if len(q.Header.Values(name)) > 1 {
+			q.Header.Del(name)
+		}
+	}
+	// Ignore Range, as permitted by section 14.2, when decimal positions
+	// could exceed the file handler's signed integer representation.
+	if len(q.Header.Get("Range")) > len("bytes=0-")+18 {
+		q.Header.Del("Range")
+	}
 	if q.Method != http.MethodGet || !strings.HasPrefix(q.Header.Get("Range"), "bytes=") {
 		q.Header.Del("Range")
 	}
 }
 
 func staticRepresentation(w http.ResponseWriter, q *http.Request) {
-	selectByteRange(q)
+	prepareFileRequest(q)
 	w.Header().Set("ETag", "\"v1\"")
 	http.ServeContent(w, q, "f.txt", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), strings.NewReader(identity))
 }
@@ -89,6 +107,7 @@ func TestMultipartRanges(t *testing.T) {
 		{"no boundary", "multipart/byteranges", "", "R9110-15.3.7.2-01.02"},
 		{"truncated delimiter", validType, "--test\r\nContent-Range: bytes 0-0/10\r\n\r\n0\r\n--test", "R9110-15.3.7.2-01.01"},
 		{"broken body", validType, "unknown", "R9110-15.3.7.2-01.01"},
+		{"no part type", validType, "--test\r\nContent-Range: bytes 0-0/10\r\n\r\n0\r\n--test--\r\n", "R9110-15.3.7.2-02.02"},
 		{"no part range", validType, "--test\r\n\r\n0\r\n--test--\r\n", "R9110-15.3.7.2-01.04"},
 		{"wrong part data", validType, "--test\r\nContent-Range: bytes 9-9/10\r\n\r\n0\r\n--test--\r\n", "R9110-15.3.7.2-01.04"},
 	} {
@@ -103,7 +122,11 @@ func TestMultipartRanges(t *testing.T) {
 				w.WriteHeader(206)
 				writeFixture(t, w, tc.body)
 			})
-			expectRule(t, r, tc.id, "multi-range", "fail")
+			want := "fail"
+			if tc.name == "no part type" {
+				want = "warning"
+			}
+			expectRule(t, r, tc.id, "multi-range", want)
 			expectRule(t, r, "R9110-15.3.7.2-01.03", "multi-range", "fail")
 		})
 	}
@@ -556,7 +579,7 @@ func TestWildcardRejectedIndependently(t *testing.T) {
 // RFC 9110 section 5.6.7. A two-digit year can refer to a different century.
 func TestAmbiguousRFC850Year(t *testing.T) {
 	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
-		selectByteRange(q)
+		prepareFileRequest(q)
 		http.ServeContent(w, q, "f.txt", time.Date(1901, 2, 1, 0, 0, 0, 0, time.UTC), strings.NewReader(identity))
 	})
 	expectRule(t, r, "R9110-5.6.7-02.01", "date-asctime", "pass")

@@ -212,8 +212,11 @@ func (a audit) submitFrame2(ctx context.Context, j contracts.Job, c io.Writer, f
 // RFC 9113 sections 5.4.1 and 5.4.2. Connection errors can stand in for
 // stream errors, but only a reset on the affected stream is attributable.
 func (a audit) frameReply2(f *http2.Framer, tc frameCase2, nonce [8]byte) {
-	retired := false
-	var used uint64
+	var progress streamProgress2
+	if tc.allowReset() {
+		f.ReadMetaHeaders = hpack.NewDecoder(4096, nil)
+		f.MaxHeaderListSize = 64 << 10
+	}
 	second := false
 	for range 128 {
 		frame, err := readFrame(f)
@@ -222,38 +225,37 @@ func (a audit) frameReply2(f *http2.Framer, tc frameCase2, nonce [8]byte) {
 			return
 		}
 		if tc.mode == settingsOverflow || tc.allowReset() {
-			retired = retired || responseEnded2(frame, 1)
-			used += streamData2(frame, tc.stream)
+			progress.observe(frame)
 		}
 		// RFC 9113 section 6.7. An ACK can overtake GOAWAY or RST_STREAM.
-		if ping, ok := frame.(*http2.PingFrame); ok && tc.mode != extension && !retired && !second && ping.IsAck() && ping.Data == nonce {
+		if tc.mode != extension && !progress.ended && !second && matchesPing2(frame, nonce) {
 			second = true
 			rand.Read(nonce[:])
 			_ = f.WritePing(false, nonce)
 			continue
 		}
-		if a.frameVerdict2(f, frame, tc, nonce, retired, used) {
+		if a.frameVerdict2(f, frame, tc, nonce, progress) {
 			return
 		}
 	}
 	a.block(tc.rule, errFrameLimit.Error())
 }
 
-func (a audit) frameVerdict2(f *http2.Framer, frame http2.Frame, tc frameCase2, nonce [8]byte, retired bool, used uint64) bool {
+func (a audit) frameVerdict2(f *http2.Framer, frame http2.Frame, tc frameCase2, nonce [8]byte, progress streamProgress2) bool {
 	if a.frameRejection2(tc, frame) {
 		return true
 	}
-	if v, ok := frame.(*http2.PingFrame); ok && v.IsAck() && v.Data == nonce {
+	if matchesPing2(frame, nonce) {
 		if tc.mode == extension {
 			a.check(tc.rule, "Ignore the extension", "Matching PING ACK", true)
-		} else if retired && tc.allowReset() {
+		} else if progress.ended && tc.allowReset() {
 			// RFC 9113 sections 6.7 and 8.1.1. A prioritized ACK
 			// can arrive between END_STREAM and the reset.
-			a.awaitStreamError2(f, tc, used, 0)
-		} else if retired {
+			a.awaitStreamError2(f, tc, progress, 0)
+		} else if progress.ended {
 			a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - END_STREAM before the confirming PING reply")
 		} else if tc.allowReset() {
-			a.resumeStream2(f, tc, used)
+			a.resumeStream2(f, tc, progress)
 		} else {
 			a.check(tc.rule, "GOAWAY "+expectedError2(tc.want), "Acknowledged two successive PINGs after the frame", false)
 		}
@@ -401,15 +403,30 @@ func (a audit) frameReset2(tc frameCase2, v *http2.RSTStreamFrame) bool {
 	return false
 }
 
-// RFC 9113 sections 5.1 and 6.9.2. An ended response no longer needs a sending window.
-func responseEnded2(frame http2.Frame, stream uint32) bool {
+// RFC 9113 sections 5.1, 6.1 and 8.1.1. Count all flow-controlled
+// octets, including padding. An error response can still precede a reset.
+type streamProgress2 struct {
+	used           uint64
+	ended, success bool
+}
+
+func (s *streamProgress2) observe(frame http2.Frame) {
+	if frame.Header().StreamID != 1 {
+		return
+	}
 	switch v := frame.(type) {
 	case *http2.DataFrame:
-		return v.StreamID == stream && v.StreamEnded()
+		s.used += uint64(v.Length)
+		s.ended = s.ended || v.StreamEnded()
 	case *http2.HeadersFrame:
-		return v.StreamID == stream && v.StreamEnded()
+		s.ended = s.ended || v.StreamEnded()
+	case *http2.MetaHeadersFrame:
+		s.ended = s.ended || v.StreamEnded()
+		status := v.PseudoValue("status")
+		if len(status) == 3 && digits(status) && status[0] == '2' {
+			s.success = true
+		}
 	}
-	return false
 }
 
 func peerClosed(err error) bool {
@@ -424,17 +441,9 @@ func (a audit) frameReadError2(rule string, err error) {
 	}
 }
 
-// RFC 9113 section 6.1. Padding and the pad length consume credit too.
-func streamData2(frame http2.Frame, stream uint32) uint64 {
-	if d, ok := frame.(*http2.DataFrame); ok && d.StreamID == stream {
-		return uint64(d.Length)
-	}
-	return 0
-}
-
 // RFC 9113 sections 5.4.2 and 6.9. Only resumed delivery on this
 // stream demonstrates continued processing. A connection ACK cannot.
-func (a audit) resumeStream2(f *http2.Framer, tc frameCase2, used uint64) {
+func (a audit) resumeStream2(f *http2.Framer, tc frameCase2, progress streamProgress2) {
 	credit := uint64(65535)
 	if settings := tc.settings(); len(settings) > 0 {
 		credit = uint64(settings[0].Val)
@@ -443,17 +452,17 @@ func (a audit) resumeStream2(f *http2.Framer, tc frameCase2, used uint64) {
 	// RFC 9113 section 6.9.1. Both windows must allow delivery
 	// beyond the original stream credit.
 	_ = f.WriteWindowUpdate(0, 65535)
-	a.awaitStreamError2(f, tc, used, credit)
+	a.awaitStreamError2(f, tc, progress, credit)
 }
 
-func (a audit) awaitStreamError2(f *http2.Framer, tc frameCase2, used, credit uint64) {
+func (a audit) awaitStreamError2(f *http2.Framer, tc frameCase2, progress streamProgress2, credit uint64) {
 	// RFC 9113 section 6.7. This PING follows both WINDOW_UPDATEs.
 	// An ACK can overtake DATA and cannot establish completion alone.
 	var nonce [8]byte
 	rand.Read(nonce[:])
 	sent := credit != 0 && f.WritePing(false, nonce) == nil
-	var ended, acked, confirmed bool
-	before := used
+	var acked, confirmed bool
+	before := progress.used
 	for range 128 {
 		frame, err := readFrame(f)
 		if err != nil {
@@ -464,20 +473,17 @@ func (a audit) awaitStreamError2(f *http2.Framer, tc frameCase2, used, credit ui
 			return
 		}
 		// RFC 9113 section 8.1.1 permits a response before a reset.
-		used += streamData2(frame, tc.stream)
-		ended = ended || responseEnded2(frame, tc.stream)
-		if p, ok := frame.(*http2.PingFrame); ok && sent && p.IsAck() && p.Data == nonce {
-			acked = true
-		}
-		if ended && acked {
+		progress.observe(frame)
+		acked = acked || sent && matchesPing2(frame, nonce)
+		if progress.ended && acked && progress.success {
 			confirmed = true
 			break
 		}
 	}
 	// RFC 9113 section 8.1.1. The next frame could be a valid reset
 	// when a local deadline or the frame budget ends observation.
-	if credit != 0 && confirmed && used > max(credit, before) {
-		a.check(tc.rule, "Reset the stream or close the connection", fmt.Sprintf("%d DATA octets used beyond the initial %d after WINDOW_UPDATE", used-credit, credit), false)
+	if credit != 0 && confirmed && progress.success && progress.used > max(credit, before) {
+		a.check(tc.rule, "Reset the stream or close the connection", fmt.Sprintf("%d DATA octets used beyond the initial %d after WINDOW_UPDATE", progress.used-credit, credit), false)
 		return
 	}
 	a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - No confirmation of continued stream processing")
@@ -633,4 +639,9 @@ func (tc frameCase2) sendHPACK(ctx context.Context, j contracts.Job, f *http2.Fr
 		h.BlockFragment = append(h.BlockFragment, tc.payload...)
 	}
 	return f.WriteHeaders(h)
+}
+
+func matchesPing2(frame http2.Frame, nonce [8]byte) bool {
+	p, ok := frame.(*http2.PingFrame)
+	return ok && p.IsAck() && p.Data == nonce
 }

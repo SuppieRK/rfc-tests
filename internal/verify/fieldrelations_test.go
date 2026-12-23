@@ -1,0 +1,222 @@
+package verify
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+)
+
+func TestFirstResponseEvidence(t *testing.T) {
+	for _, tc := range []struct{ name, lines, id string }{
+		{"signed", "Content-Length: +10", "R9110-8.6-01.01"},
+		{"different", "Content-Length: 10\r\nContent-Length: 9", "R9110-8.6-01.01"},
+		{"nul", "X-Note: a\x00b\r\nContent-Length: 10", "R9112-5-01.01"},
+		{"coding", "Content-Encoding: gzip\r\nContent-Length: 10", "R9110-8.4-05.01"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := publicOrigin(t, func(w http.ResponseWriter, _ *http.Request) {
+				raw(t, w, "HTTP/1.1 200 OK\r\n"+tc.lines+"\r\nConnection: close\r\n\r\n"+identity)
+			})
+			expectRule(t, r, tc.id, "get", "fail")
+			if r.ExitCode() != 1 || r.Complete {
+				t.Fatalf("complete=%v, exit=%d", r.Complete, r.ExitCode())
+			}
+		})
+	}
+}
+
+func TestSampleHeaders(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		switch q.URL.Path {
+		case "/login":
+			w.WriteHeader(401)
+		case "/moved":
+			w.WriteHeader(302)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer server.Close()
+	target := fixture(t, server, "/file")
+	target.Suites["http1"][0].SamplePaths = []string{"/login", "/moved"}
+	r := evaluate(t, target, Options{})
+	expectRule(t, r, "R9110-11.6.1-03.01", "sample", "fail")
+	expectRule(t, r, "R9110-15.4.3-02.01", "sample", "warning")
+	if r.Scopes[1].Gate != "ready" || r.Scopes[2].Gate != "ready" {
+		t.Fatal(r.Scopes)
+	}
+}
+
+func TestCookieRoutes(t *testing.T) {
+	for _, category := range []string{"http2", "http3"} {
+		t.Run(category, func(t *testing.T) {
+			var calls atomic.Int32
+			serve := func(w http.ResponseWriter, q *http.Request) {
+				if q.URL.Path != "/cookie" {
+					w.WriteHeader(404)
+					return
+				}
+				if calls.Add(1) == 1 {
+					writeFixture(t, w, q.Header.Get("Cookie"))
+					return
+				}
+				writeFixture(t, w, "b=2")
+			}
+			target, opt := http2Fixture(t, "http2", false, serve)
+			id := "R9113-8.2.3-02.01"
+			if category == "http3" {
+				target, opt = http3Fixture(t, category, serve)
+				id = "R9114-4.2.1-02.01"
+			}
+			target.Suites[category][0].CookiePath = "/cookie"
+			r := evaluate(t, target, opt)
+			expectRule(t, r, id, "split-cookie", "fail")
+		})
+	}
+}
+
+func TestResponseHeaderRelations(t *testing.T) {
+	for _, tc := range []struct{ name, reply, id, want string }{
+		{"empty-host", "302 Found\r\nLocation: http:///path", "R9110-4.2.1-04.01", "fail"},
+		{"userinfo", "200 OK\r\nContent-Location: https://user@example.com", "R9110-4.2.4-03.01", "fail"},
+		{"ows", "200 OK\r\nX-Test:  yes", "R9110-5.6.3-02.01", "warning"},
+		{"unsupported", "415 No\r\nAccept-Encoding: gzip", "R9110-12.5.3-15.01", "fail"},
+		{"upgrade", "426 Upgrade Required", upgradeRequiredRule, "fail"},
+		{"redirect", "301 Moved", "R9110-15.4.2-02.01", "warning"},
+		{"temporary", "307 Moved", "R9110-15.4.8-02.01", "warning"},
+		{"permanent", "308 Moved", "R9110-15.4.9-02.01", "warning"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := responseForMethod(t, "OPTIONS", "HTTP/1.1 "+tc.reply+"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+			expectFieldVerdict(t, r, tc.id, tc.want)
+		})
+	}
+}
+
+func TestResponseTrailers(t *testing.T) {
+	r := responseForMethod(t, "OPTIONS", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\nContent-Type: text/plain\r\n\r\n0\r\nContent-Type: invalid\r\n\r\n")
+	expectRule(t, r, "R9110-6.5.1-02.01", "options", "fail")
+	expectRule(t, r, "R9110-6.6.2-04.01", "options", "warning")
+	expectRule(t, r, "R9110-5.3-01.01", "options", "fail")
+	for _, f := range r.Findings {
+		if f.Rule == "R9110-8.3-02.01" && f.Outcome == "fail" {
+			return
+		}
+	}
+	t.Fatal("no field syntax failure for trailer")
+}
+func TestMultiplexedTrailerValues(t *testing.T) {
+	handler := func(w http.ResponseWriter, q *http.Request) {
+		w.Header().Set("Trailer", "Content-Language")
+		w.Header().Set("Content-Type", "no-subtype")
+		writeFixture(t, w, identity)
+		w.Header().Set("Content-Language", "a_b")
+	}
+	target, o := http2Fixture(t, "http2", false, handler)
+	r := evaluate(t, target, o)
+	expectRule(t, r, "R9110-8.3-02.01", "get", "fail")
+	expectRule(t, r, "R9110-8.5-02.01", "get", "fail")
+	expectRule(t, r, "R9110-6.5.1-02.01", "get", "fail")
+	target, o = http3Fixture(t, "http3", handler)
+	r = evaluate(t, target, o)
+	expectRule(t, r, "R9110-8.3-02.01", "get", "fail")
+	expectRule(t, r, "R9110-8.5-02.01", "get", "fail")
+	expectRule(t, r, "R9110-6.5.1-02.01", "get", "fail")
+}
+
+func TestRepresentationHeaders(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		w.Header().Set("ETag", `"one"`)
+		w.Header().Set("Content-Type", "text/plain")
+		if q.Method == "HEAD" {
+			w.Header().Set("Content-Type", "image/png")
+			return
+		}
+		if q.Header.Get("Range") != "" {
+			w.Header().Set("Content-Range", "bytes 0-0/10")
+			w.WriteHeader(206)
+			writeFixture(t, w, "0")
+			return
+		}
+		w.Header().Set("Content-Language", "en")
+		writeFixture(t, w, identity)
+	})
+	expectRule(t, r, "R9110-9.3.2-02.01", "head", "warning")
+	expectRule(t, r, "R9110-15.3.7-06.01", "single-range", "fail")
+	expectRule(t, r, "R9110-15.3.7-06.02", "if-range", "warning")
+}
+
+func TestFramedFieldEcho(t *testing.T) {
+	handler := func(w http.ResponseWriter, q *http.Request) {
+		if q.URL.Path != "/field" {
+			w.WriteHeader(404)
+			return
+		}
+		if q.Header.Get("X-Example") == "normal" {
+			writeFixture(t, w, "normal")
+			return
+		}
+		if q.Header.Get("X-Example") == "" {
+			writeFixture(t, w, "trailer-only")
+			return
+		}
+		writeFixture(t, w, "wrong")
+	}
+	target, o := http2Fixture(t, "http2", false, handler)
+	target.Suites["http2"][0].FieldPath = "/field"
+	r := evaluate(t, target, o)
+	expectRule(t, r, "R9112-1.2-02.01", "opaque-field", "fail")
+	expectRule(t, r, "R9112-7.1.2-01.01", "trailer-as-header", "fail")
+}
+
+func TestPostOnlySample(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Header().Set("Allow", "POST"); w.WriteHeader(405) }))
+	defer s.Close()
+	target := fixture(t, s, "/file")
+	target.Suites["http1"][0].SamplePaths = []string{"/post"}
+	r := evaluate(t, target, Options{})
+	expectRule(t, r, "R9110-10.2.1-01.01", "sample", "pass")
+	if r.Violations["RFC"] != 0 {
+		t.Fatal(r.Violations)
+	}
+}
+func TestCookieControlUnavailable(t *testing.T) {
+	target, opt := http2Fixture(t, "http2", false, http.NotFound)
+	target.Suites["http2"][0].CookiePath = "/cookie"
+	r := evaluate(t, target, opt)
+	for _, g := range r.Gaps {
+		if g.Scope == 1 && g.State == "blocked" && g.Rule == "R9113-8.2.3-02.01" {
+			return
+		}
+	}
+	t.Fatal("missing blocked cookie finding")
+}
+
+func TestLargeFieldRefusal(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if len(q.Header.Get("X-Rfc-Tests")) == 64<<10 {
+			w.WriteHeader(500)
+			return
+		}
+		if len(q.Header.Values("X-Rfc-Tests")) == 200 {
+			w.WriteHeader(431)
+			return
+		}
+		serveIdentity(w, q)
+	})
+	expectRule(t, r, "R9110-5.4-02.01", "large-field", "fail")
+	expectRule(t, r, "R9110-5.4-02.01", "many-fields", "pass")
+}
+
+func TestTrailerDigest(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Trailer", "Content-Digest")
+		writeFixture(t, w, identity)
+		w.Header().Set("Content-Digest", "sha-256=:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=:")
+	}))
+	defer server.Close()
+	target := fixture(t, server, "/")
+	target.Suites["http1"][0].SamplePaths = []string{"/sample"}
+	expectRule(t, evaluate(t, target, Options{}), "R9530-2-01.01", "sample", "fail")
+}

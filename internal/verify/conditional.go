@@ -26,20 +26,23 @@ var firstByte = wireField{"range", "bytes=0-0"}
 // RFC 9110 sections 13 and 14. All file checks share the same control
 // GET, endpoint and report scope across a sequence of requests.
 type fileChecks struct {
-	report  *Report
-	scope   int
-	options Options
-	job     contracts.Job
-	control observation
+	report       *Report
+	scope        int
+	options      Options
+	job          contracts.Job
+	control      observation
+	matchControl bool
+	rangeControl bool
 }
 
 func (r *Report) checkFile(ctx context.Context, o Options, i int, j contracts.Job, get observation) {
-	f := fileChecks{r, i, o, j, get}
+	f := fileChecks{report: r, scope: i, options: o, job: j, control: get}
 	f.checkTags(ctx)
 	f.checkDates(ctx)
 	f.checkIgnoredFields(ctx)
 	f.checkConditional(ctx)
 	f.checkRange(ctx)
+	f.checkHeaderCases(ctx)
 }
 
 func (f *fileChecks) audit(scenario, evidence string) audit {
@@ -50,6 +53,9 @@ func (f *fileChecks) audit(scenario, evidence string) audit {
 // handler or automatic decompression changing the observed response.
 func (f *fileChecks) get(ctx context.Context, a audit, extra ...wireField) observation {
 	x := a.fileRequest(ctx, f.options, f.job, "GET", extra...)
+	if x.err == nil && x.code == 206 && !strings.HasPrefix(strings.ToLower(x.fields.Get(contentType)), byteRanges) {
+		a.rangeRelations(f.control, x, slices.ContainsFunc(extra, func(v wireField) bool { return v.name == ifRange }))
+	}
 	if x.err == nil && x.code == 304 {
 		a.fileResponse(x)
 		if slices.ContainsFunc(extra, func(field wireField) bool { return strings.HasPrefix(field.name, "if-") }) {
@@ -123,6 +129,7 @@ func (f *fileChecks) checkDates(ctx context.Context) {
 			supportsUnmodified = x.code == 412
 		}
 	}
+	f.extraDates(ctx, modified, earlier, supportsModified, supportsUnmodified)
 	if supportsUnmodified && f.dateFormats(ctx, modified, earlier, dateControl{ifUnmodifiedSince, 412, 200}) {
 		return
 	}
@@ -187,7 +194,8 @@ func (f *fileChecks) ifMatchControl(ctx context.Context) bool {
 		f.report.gap(f.scope, id, "unobservable", "Representation changed during If-Match control")
 	case x.code == 412 || x.echoesIdentity(f.job):
 		a.check(id, "412 for nonmatching If-Match", strconv.Itoa(x.code), x.code == 412)
-		return x.code == 412
+		f.matchControl = x.code == 412
+		return f.matchControl
 	default:
 		f.report.gap(f.scope, id, "unobservable", "No comparable response to nonmatching If-Match")
 	}

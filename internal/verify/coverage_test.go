@@ -500,10 +500,15 @@ func TestBlockedPlan(t *testing.T) {
 	target.Suites["http1"][0].EchoPath = "/echo"
 	target.Suites["http1"][0].FieldPath = "/field"
 	r := evaluate(t, target, Options{})
-	if len(r.Findings) != 0 || r.ExitCode() != 2 {
-		t.Fatal("blocked scope scored")
+	for _, f := range r.Findings {
+		if f.Scope != 0 || f.Scenario != "get" {
+			t.Fatal("blocked scope scored", f)
+		}
 	}
-	for i, id := range []string{"R9112-3.2-04.01", "R9112-7.1-03.01", "R9112-5.2-02.01"} {
+	if r.ExitCode() != 2 {
+		t.Fatal("missing route did not block checks")
+	}
+	for i, id := range []string{headLength, "R9112-7.1-03.01", "R9112-5.2-02.01"} {
 		found := false
 		for _, g := range r.Gaps {
 			if g.Scope == i && g.Rule == id && g.State == "blocked" {
@@ -1220,11 +1225,12 @@ func TestIncompleteUploadReply(t *testing.T) {
 		}
 	})
 	for _, f := range r.Findings {
-		if f.Scenario == "short-upload" || f.Scenario == "unfinished-chunks" {
+		if (f.Scenario == "short-upload" || f.Scenario == "unfinished-chunks") && (f.Outcome != "pass" || f.Rule != "R9110-5.3-01.01") {
 			t.Errorf("incomplete reply produced a verdict for %s", f.Rule)
 		}
 	}
-	if r.ExitCode() != 2 {
+	expectRule(t, r, "R9110-5.6.3-01.01", "chunk-extension-bws", "fail")
+	if r.Complete || r.ExitCode() != 1 || r.Violations["RFC"] != 1 {
 		t.Fatal(r.ExitCode())
 	}
 }

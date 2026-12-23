@@ -26,15 +26,16 @@ const (
 // An exchange keeps response headers separate from a body read error. In
 // particular, an EventSource opening is observable even if the stream is cut.
 type exchange struct {
+	fieldLimit                                      *uint64
+	firstHTTP1                                      *observation
 	control                                         *control3
 	qpackPrefix, needsInsert, streamFIN             bool
 	responseSettings, afterTrailers, responseGoAway bool
-	responseCancelPush                              bool
+	earlyData, responseCancelPush                   bool
 	serverTypes                                     serverFrames3
 	ping                                            *pingReply
 	firstFrame                                      string
 	serverFrames2
-	idleReset      uint32
 	requestReset   bool
 	peerError      string // Code of a stream or connection error from the peer
 	ack, oversized bool

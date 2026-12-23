@@ -1,11 +1,17 @@
 {
   "nginx-http2": [
     "R7541-5.2-02.01 hpack-long-padding",
-    "R9113-3.4-03.01 ping-before-settings",
     "R9110-13.1.3-01.01 if-none-match-precedence",
     "R9110-13.1.4-01.01 if-match-precedence",
     "R9110-13.1.4-01.02 invalid-if-unmodified-since",
+    "R9110-14.1.1-03.01 range-spaces",
+    "R9110-14.1.2-13.01 range-large-bound",
     "R9110-14.2-02.02 head-range",
+    "R9110-5.3-02.01 if-match-lines",
+    "R9110-5.3-02.01 if-none-match-lines",
+    "R9110-5.3-02.01 if-none-match-lines-reversed",
+    "R9110-5.6.1-01.01 range-leading-empty",
+    "R9113-3.4-03.01 ping-before-settings",
     "R9113-5.1-02.01 idle-data",
     "R9113-6.4-02.02 reset-idle",
     "R9113-8.2.1-03.01 leading-space",
@@ -17,7 +23,13 @@
     "R9110-13.1.3-01.01 if-none-match-precedence",
     "R9110-13.1.4-01.01 if-match-precedence",
     "R9110-13.1.4-01.02 invalid-if-unmodified-since",
+    "R9110-14.1.1-03.01 range-spaces",
+    "R9110-14.1.2-13.01 range-large-bound",
     "R9110-14.2-02.02 head-range",
+    "R9110-5.3-02.01 if-match-lines",
+    "R9110-5.3-02.01 if-none-match-lines",
+    "R9110-5.3-02.01 if-none-match-lines-reversed",
+    "R9110-5.6.1-01.01 range-leading-empty",
     "R9114-4.1.2-03.01 empty-name",
     "R9114-6.2.3-01.01 unknown-stream"
   ],
@@ -26,9 +38,18 @@
     "R9110-13.1.3-01.01 if-none-match-precedence",
     "R9110-13.1.4-01.01 if-match-precedence",
     "R9110-13.1.4-01.02 invalid-if-unmodified-since",
-    "R9110-14.2-02.02 head-range"
+    "R9110-14.1.1-03.01 range-spaces",
+    "R9110-14.1.2-13.01 range-large-bound",
+    "R9110-14.2-02.02 head-range",
+    "R9110-5.3-02.01 if-match-lines",
+    "R9110-5.3-02.01 if-none-match-lines",
+    "R9110-5.3-02.01 if-none-match-lines-reversed",
+    "R9110-5.6.1-01.01 range-leading-empty",
+    "R9112-5.1-01.02 if-none-match-tabs"
   ],
   "apache": [
+    "R9110-13.1.3-01.03 repeated-if-modified-since",
+    "R9110-13.1.4-01.02 repeated-if-unmodified-since",
     "R9110-14.2-02.02 head-range",
     "R9110-4.2.1-01.01 absolute-empty-host",
     "R9112-3.2-04.02 absolute-duplicate-host",
@@ -49,14 +70,24 @@
     "R9112-6.3-05.01 coding-without-chunked"
   ],
   "jetty": [
+    "R9110-10.2.4-02.01 get",
     "R9110-13.1.2-02.02 not-modified",
+    "R9110-13.1.3-01.03 repeated-if-modified-since",
+    "R9110-13.1.4-01.02 repeated-if-unmodified-since",
+    "R9110-13.1.5-03.01 if-range-later",
+    "R9110-14.1-04.01 range-unit-case",
+    "R9110-14.1.2-13.01 range-large-bound",
     "R9110-14.2-02.02 head-range",
     "R9110-14.2-02.03 unknown-range-unit",
+    "R9110-5.6.1-01.01 range-leading-empty",
     "R9110-8.6-04.02 if-modified-since",
+    "R9110-8.6-04.02 repeated-if-modified-since",
     "R9112-6.1-09.02 http10-coding"
   ],
   "websockets": [
     "R6455-4.2.1-01.01 opening-no-host",
-    "R6455-4.2.2-04.02 unsupported-version"
+    "R6455-4.2.2-04.02 unsupported-version",
+    "R9110-7.8-01.01 opening-no-connection",
+    "R9110-7.8-01.01 opening-no-upgrade"
   ]
 }

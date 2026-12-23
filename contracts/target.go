@@ -59,6 +59,8 @@ var categories = []string{"http1", "http2", "http3", "websocket", "sse"}
 
 type Binding struct{ ID, Protocol, Transport, Destination, Authority, ServerName, Trust, ALPN string }
 type Fixture struct {
+	UploadPath, CookiePath                                                                                             string
+	SamplePaths                                                                                                        []string
 	HasClock                                                                                                           *bool
 	NonPersistent                                                                                                      bool
 	LongestMethodBytes, TargetLimitBytes                                                                               int
@@ -132,7 +134,7 @@ func validFixture(category string, f Fixture, b Binding, container string) error
 	if category == "websocket" && (f.Mode == "upgrade") != (b.Protocol == "HTTP/1.1") {
 		return fmt.Errorf("incompatible WebSocket opening on %s", b.ID)
 	}
-	for _, path := range []string{f.Path, f.EchoPath, f.FieldPath, f.BusyPath, f.MessagePath, f.URIPath} {
+	for _, path := range append([]string{f.Path, f.EchoPath, f.FieldPath, f.BusyPath, f.MessagePath, f.URIPath, f.UploadPath, f.CookiePath}, f.SamplePaths...) {
 		if path == "" {
 			continue
 		}
@@ -150,10 +152,21 @@ func validFixture(category string, f Fixture, b Binding, container string) error
 	return nil
 }
 
-func appendFixtureJobs(jobs []Job, job Job, seen map[Fixture]bool) []Job {
+type fixtureKey struct{ endpoint, path, mode, sample, alternate string }
+
+func (f Fixture) key() fixtureKey {
+	k := fixtureKey{endpoint: f.Endpoint, path: f.Path, mode: f.Mode, sample: f.Sample}
+	if f.Mode == "alternate" {
+		k.alternate = f.AlternateAuthority
+	}
+	return k
+}
+func appendFixtureJobs(jobs []Job, job Job, seen map[fixtureKey]bool) []Job {
 	jobs = append(jobs, job)
 	f := job.Fixture
 	extras := []Fixture{
+		{Endpoint: f.Endpoint, Path: f.UploadPath, UploadPath: f.UploadPath, Mode: "upload"},
+		{Endpoint: f.Endpoint, Path: f.CookiePath, Mode: "cookie"},
 		{Endpoint: f.Endpoint, Path: f.EchoPath, Mode: "echo"},
 		{Endpoint: f.Endpoint, Path: f.FieldPath, Mode: "field"},
 		{Endpoint: f.Endpoint, Path: f.BusyPath, Mode: "busy"},
@@ -163,10 +176,13 @@ func appendFixtureJobs(jobs []Job, job Job, seen map[Fixture]bool) []Job {
 	if f.AlternateAuthority != "" {
 		extras = append(extras, Fixture{Endpoint: f.Endpoint, Path: f.URIPath, Mode: "alternate", AlternateAuthority: f.AlternateAuthority})
 	}
+	for _, path := range f.SamplePaths {
+		extras = append(extras, Fixture{Endpoint: f.Endpoint, Path: path, Mode: "sample", HasClock: f.HasClock})
+	}
 	for _, extra := range extras {
-		if extra.Path != "" && !seen[extra] {
+		if extra.Path != "" && !seen[extra.key()] {
 			jobs = append(jobs, Job{Category: job.Category, Binding: job.Binding, Fixture: extra})
-			seen[extra] = true
+			seen[extra.key()] = true
 		}
 	}
 	return jobs
@@ -198,7 +214,7 @@ func (t Target) Select(filter []string) ([]Job, error) {
 
 func (t Target) suiteJobs(category string, ids map[string]Binding, selected bool) ([]Job, error) {
 	var jobs []Job
-	seen := map[Fixture]bool{}
+	seen := map[fixtureKey]bool{}
 	for _, f := range t.Suites[category] {
 		b, ok := ids[f.Endpoint]
 		if !ok {
@@ -207,7 +223,7 @@ func (t Target) suiteJobs(category string, ids map[string]Binding, selected bool
 		if err := validFixture(category, f, b, t.Container); err != nil {
 			return nil, err
 		}
-		key := Fixture{Endpoint: f.Endpoint, Path: f.Path, Mode: f.Mode, Sample: f.Sample}
+		key := f.key()
 		if seen[key] {
 			return nil, fmt.Errorf("duplicate %s fixture %q", category, f.Path)
 		}

@@ -18,6 +18,8 @@ var entityTag = regexp.MustCompile(`^(W/)?"[^\x00-\x20\x22\x7f]*"$`)
 func (a audit) headers(m message, hasClock *bool) {
 	a.check("R9110-15-01.01", "Three digits in 100-599", strconv.Itoa(m.code), m.code >= 100 && m.code <= 599)
 	a.headerSyntax(m)
+	a.rawFields(m)
+	a.statusRequirements(m.code, m.fields)
 	a.metadata(m, hasClock)
 	a.framingFields(m)
 	a.connectionFields(m)
@@ -93,6 +95,7 @@ func (a audit) response(x observation, method string, legacy bool) {
 }
 
 type chunkResult struct {
+	fields                  []wireField
 	positive, dataOK, endOK bool
 	extension, badExt       bool
 	detail                  string
@@ -163,10 +166,9 @@ func (a audit) requiredMetadata(get, x observation) {
 func (a audit) metadata(m message, hasClock *bool) {
 	// RFC 9110 section 8.8.3. Preserve case and opaque high octets.
 	if tags := m.fields.Values("ETag"); len(tags) > 0 {
-		a.check("R9110-8.8.3-01.01", "One quoted opaque tag with optional W/ prefix", strconv.QuoteToASCII(tags[0]), len(tags) == 1 && entityTag.MatchString(tags[0]))
+		a.check("R9110-8.8.3-01.01", "One quoted opaque tag with optional W/ prefix", fmt.Sprintf("%d ETag field values", len(tags)), len(tags) == 1 && entityTag.MatchString(tags[0]))
 	}
 	a.date(m, hasClock)
-	a.singletons(m.fields)
 	if m.code == 405 {
 		var allow []string
 		for _, v := range m.fields.Values("Allow") {
@@ -174,7 +176,8 @@ func (a audit) metadata(m message, hasClock *bool) {
 				allow = append(allow, strings.TrimSpace(method))
 			}
 		}
-		a.check("R9110-10.2.1-01.01", "Allow on 405 includes the known GET method", fmt.Sprint(allow), slices.Contains(allow, "GET"))
+		known := a.scenario != "sample" && a.scenario != "get" && a.r.Scopes[a.i].Mode == "http"
+		a.check("R9110-10.2.1-01.01", "Allow lists the supported methods on 405", fmt.Sprintf("%d methods, GET support established: %t", len(allow), known), len(allow) > 0 && (!known || slices.Contains(allow, "GET")))
 	}
 	a.lengthGrammar(m.fields)
 }
@@ -215,7 +218,7 @@ func (a audit) framingFields(m message) {
 func (a audit) connectionFields(m message) {
 	for _, name := range []string{"Keep-Alive", "Upgrade", "TE"} {
 		if m.fields.Values(name) != nil {
-			a.check("R9110-7.6.1-01.01", "Nominate "+name+" in Connection", fmt.Sprint(list(m.fields, "Connection")), slices.Contains(list(m.fields, "Connection"), strings.ToLower(name)))
+			a.check("R9110-7.6.1-01.01", "Nominate "+name+" in Connection", fmt.Sprintf("%d options", len(list(m.fields, "Connection"))), slices.Contains(list(m.fields, "Connection"), strings.ToLower(name)))
 		}
 	}
 	if options := list(m.fields, "Connection"); len(options) > 0 {
@@ -225,7 +228,7 @@ func (a audit) connectionFields(m message) {
 				ok = false
 			}
 		}
-		a.check("R9110-7.6.1-02.01", "No end-to-end representation metadata as connection options", fmt.Sprint(options), ok)
+		a.check("R9110-7.6.1-02.01", "No end-to-end representation metadata as connection options", fmt.Sprintf("%d options", len(options)), ok)
 	}
 }
 
@@ -241,11 +244,11 @@ func (a audit) responseConnection(x observation, method string, legacy bool) {
 	}
 	signals := slices.Contains(list(x.fields, "Connection"), "close")
 	if x.nonPersistent && x.code >= 200 {
-		a.check("R9112-9.3-03.01", "Include close in a nonpersistent final response", fmt.Sprint(x.fields.Values("Connection")), signals)
+		a.check("R9112-9.3-03.01", "Include close in a nonpersistent final response", fmt.Sprintf("Close signalled: %t", signals), signals)
 	}
 	if !legacy {
 		a.closure("R9112-9.6-02.01", x, method)
-		a.recommend("R9112-9.6-03.01", "Repeat close in final Connection", fmt.Sprint(x.fields.Values("Connection")), signals)
+		a.recommend("R9112-9.6-03.01", "Repeat close in final Connection", fmt.Sprintf("Close signalled: %t", signals), signals)
 	}
 	// RFC 9112 section 9.6. A close option directly signals intent.
 	// Without a signal, EOF alone cannot establish that closure was planned.
@@ -364,6 +367,7 @@ func (c chunkResult) trailers(tail []byte) chunkResult {
 			c.detail = "Invalid trailer value"
 			return c
 		}
+		c.fields = append(c.fields, wireField{strings.ToLower(name), strings.Trim(value, " \t")})
 		tail = rest
 	}
 }
@@ -441,7 +445,7 @@ func parseHTTPDate(value string) (time.Time, bool) {
 func (a audit) singletons(fields http.Header) {
 	var repeated []string
 	for _, name := range []string{
-		"Age", contentLength, "Content-Location", contentRange, contentType, "Date",
+		"Deprecation", "Sunset", "Content-Disposition", "Age", contentLength, "Content-Location", contentRange, contentType, "Date",
 		"ETag", "Expires", lastModified, "Location", "Retry-After", "Server",
 	} {
 		if len(fields.Values(name)) > 1 {

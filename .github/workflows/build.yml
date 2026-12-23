@@ -59,6 +59,10 @@ jobs:
           docker compose run --rm --no-deps -T validator verify --target /input/target.json --ca-dir /trust --fail-on incomplete > report.json || code=$?
           test "$code" -eq 1
           RFC_TESTS_SMOKE_REPORT="$PWD/report.json" go test -count=1 ./cmd/rfc-tests -run '^TestPackagedValidator$'
+      - name: Check header, cookie and upload routes on the packaged origin
+        run: |
+          docker compose run --rm --no-deps -T -v "$PWD/testdata/headers.json:/input/headers.json:ro" validator verify --target /input/headers.json --ca-dir /trust > headers.json
+          RFC_TESTS_HEADER_REPORT="$PWD/headers.json" go test -count=1 ./cmd/rfc-tests -run '^TestPackagedHeaders$'
       - name: Check local verdicts when the bundled Autobahn client times out
         run: |
           CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/verify.test" ./internal/verify
