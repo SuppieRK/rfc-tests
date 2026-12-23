@@ -401,22 +401,28 @@ func TestPackagedValidator(t *testing.T) {
 	checkAutobahnCases(t, r)
 }
 
-// RFC 9113 section 6.2 requires a connection error for invalid padding.
-// The pinned Go sample only resets the affected stream.
+// RFC 9113 section 6.2 and RFC 9114 sections 7.2.3, 7.2.5 and 7.2.7.
+// Check each observed response against the pinned samples.
 func checkPackagedViolations(t *testing.T, r verify.Report) {
 	t.Helper()
-	count := 0
+	const accepted = "HTTP 200 on the affected request stream"
+	want := map[string][2]string{
+		"headers-padding":     {"R9113-6.2-02.01", "RST_STREAM PROTOCOL_ERROR"},
+		"client-push-promise": {"R9114-7.2.5-01.01", accepted},
+		"request-max-push-id": {"R9114-7.2.7-01.01", accepted},
+		"request-cancel-push": {"R9114-7.2.3-01.01", accepted},
+	}
 	for _, f := range r.Findings {
 		if f.Outcome != "fail" {
 			continue
 		}
-		count++
-		if f.Rule != "R9113-6.2-02.01" || f.Scenario != "headers-padding" || f.Observed != "RST_STREAM PROTOCOL_ERROR" {
+		if want[f.Scenario] != [2]string{f.Rule, f.Observed} {
 			t.Errorf("unexpected sample failure: %+v", f)
 		}
+		delete(want, f.Scenario)
 	}
-	if count != 1 {
-		t.Fatalf("expected one padding failure, got %d", count)
+	if len(want) != 0 {
+		t.Errorf("missing sample failures: %v", want)
 	}
 }
 

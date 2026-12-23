@@ -1,6 +1,7 @@
 package verify
 
 import (
+	"bufio"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -17,7 +18,7 @@ func frameErrorOrigin(t *testing.T, reply func(*http2.Framer, [8]byte) error) Re
 	return frameLimitOrigin(t, 16384, reply)
 }
 
-func frameLimitOrigin(t *testing.T, limit uint32, reply func(*http2.Framer, [8]byte) error) Report {
+func frameLimitOrigin(t *testing.T, limit uint32, reply func(*http2.Framer, [8]byte) error, settings ...http2.Setting) Report {
 	t.Helper()
 	s := wireServer2(t, func(f *http2.Framer, _ net.Conn) error {
 		if _, err := f.ReadFrame(); err != nil {
@@ -25,7 +26,7 @@ func frameLimitOrigin(t *testing.T, limit uint32, reply func(*http2.Framer, [8]b
 		}
 		return writeWireResponse(f, "valid")
 	}, func(f *http2.Framer, r io.Reader) error {
-		if err := f.WriteSettings(http2.Setting{ID: http2.SettingMaxFrameSize, Val: limit}, http2.Setting{ID: http2.SettingHeaderTableSize, Val: 0}); err != nil {
+		if err := f.WriteSettings(append(settings, http2.Setting{ID: http2.SettingMaxFrameSize, Val: limit}, http2.Setting{ID: http2.SettingHeaderTableSize, Val: 0})...); err != nil {
 			return err
 		}
 		first, err := f.ReadFrame()
@@ -96,6 +97,12 @@ func TestIgnoredPriorityZero(t *testing.T) {
 		return nil
 	})
 	expectRule(t, r, "R9113-6.3-01.01", "priority-zero", "fail")
+	expectRule(t, r, "R7541-2.3.3-01.01", "hpack-beyond-table", "fail")
+	expectRule(t, r, "R7541-5.1-01.01", "hpack-integer", "fail")
+	expectRule(t, r, "R7541-5.2-01.01", "hpack-padding", "fail")
+	expectRule(t, r, "R7541-5.2-02.01", "hpack-long-padding", "fail")
+	expectRule(t, r, "R7541-5.2-03.01", "hpack-eos", "fail")
+	expectRule(t, r, "R7541-6.3-01.01", "hpack-table-size", "fail")
 }
 
 // RFC 9113 sections 5.4.1 and 6.3. A connection error can replace a
@@ -173,6 +180,12 @@ func TestFrameSequenceErrors(t *testing.T) {
 		return f.WriteGoAway(1, http2.ErrCodeCompression, nil)
 	})
 	expectRule(t, r, "R9113-4.3-01.01", "hpack-index-zero", "pass")
+	expectRule(t, r, "R7541-2.3.3-01.01", "hpack-beyond-table", "pass")
+	expectRule(t, r, "R7541-5.1-01.01", "hpack-integer", "pass")
+	expectRule(t, r, "R7541-5.2-01.01", "hpack-padding", "pass")
+	expectRule(t, r, "R7541-5.2-02.01", "hpack-long-padding", "pass")
+	expectRule(t, r, "R7541-5.2-03.01", "hpack-eos", "pass")
+	expectRule(t, r, "R7541-6.3-01.01", "hpack-table-size", "pass")
 	expectRule(t, r, "R9113-5.1.1-01.01", "decreasing-stream", "warning")
 	expectRule(t, r, "R9113-6.1-02.01", "data-padding", "warning")
 	expectRule(t, r, "R9113-6.2-02.01", "headers-padding", "warning")
@@ -260,6 +273,9 @@ func TestFrameHeaderRejection(t *testing.T) {
 		}
 		var h [9]byte
 		if _, err = io.ReadFull(r, h[:]); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			} // No advertised concurrency limit to test.
 			return err
 		}
 		return f.WriteGoAway(0, http2.ErrCodeFrameSize, nil)
@@ -267,6 +283,7 @@ func TestFrameHeaderRejection(t *testing.T) {
 	defer s.Close()
 	r := evaluate(t, protocolTarget(t, s, "http2", "HTTP/2"), Options{})
 	expectRule(t, r, "R9113-4.2-02.01", "above-frame-limit", "pass")
+	expectScenarioGap(t, r, "R9113-5.1.2-01.01", "concurrent-streams", "unobservable")
 }
 
 // RFC 9113 sections 5.1, 5.1.1, 5.5 and 6.9.2.
@@ -389,4 +406,98 @@ func TestGoAwayAfterPingAck(t *testing.T) {
 	})
 	expectRule(t, r, "R9113-6.3-01.01", "priority-zero", "pass")
 	expectRule(t, r, "R9113-5.1.1-01.01", "even-stream", "pass")
+}
+
+// RFC 9113 section 6.9.2. An ACK alone cannot establish that the
+// stream was active when the change took effect.
+func TestWindowEndsBeforePing(t *testing.T) {
+	r := frameErrorOrigin(t, func(f *http2.Framer, p [8]byte) error {
+		if err := f.WriteSettingsAck(); err != nil {
+			return err
+		}
+		if err := f.WriteSettingsAck(); err != nil {
+			return err
+		}
+		if err := f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndHeaders: true, EndStream: true, BlockFragment: []byte{0x88}}); err != nil {
+			return err
+		}
+		return replyToPings(f, p)
+	})
+	expectScenarioGap(t, r, "R9113-6.9.2-01.01", "settings-overflow", "unobservable")
+}
+
+func replyToPings(f *http2.Framer, p [8]byte) error {
+	if err := f.WritePing(true, p); err != nil {
+		return err
+	}
+	fr, err := f.ReadFrame()
+	if err != nil {
+		return nil
+	}
+	if ping, ok := fr.(*http2.PingFrame); ok {
+		return f.WritePing(true, ping.Data)
+	}
+	return nil
+}
+
+// RFC 9113 sections 5.1 and 5.4.2. The peer sends the body only after new credit.
+func TestStreamContinues(t *testing.T) {
+	r := frameErrorOrigin(t, func(f *http2.Framer, p [8]byte) error {
+		if err := replyToPings(f, p); err != nil {
+			return err
+		}
+		fr, _ := f.ReadFrame()
+		if w, ok := fr.(*http2.WindowUpdateFrame); ok && w.StreamID == 1 {
+			if err := f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndHeaders: true, BlockFragment: []byte{0x88}}); err != nil {
+				return err
+			}
+			return f.WriteData(1, true, []byte("body"))
+		}
+		return nil
+	})
+	expectRule(t, r, "R9113-5.1-03.01", "data-after-end", "fail")
+	expectRule(t, r, "R9113-5.1-03.01", "headers-after-end", "fail")
+	expectRule(t, r, "R9113-6.9-02.01", "window-zero-stream", "fail")
+	expectRule(t, r, "R9113-6.9.1-01.01", "window-overflow-stream", "fail")
+	expectRule(t, r, "R9113-8.1-03.01", "trailers-without-end", "fail")
+}
+
+// RFC 9113 section 3.4. No GOAWAY is required for an invalid preface.
+func TestPingBeforeSettings(t *testing.T) {
+	for _, accept := range []bool{false, true} {
+		s := prefaceOrigin(t, func(f *http2.Framer, _ net.Conn, b *bufio.Reader) error {
+			h, err := b.Peek(4)
+			if err != nil || h[3] == byte(http2.FramePing) {
+				return nil
+			}
+			if _, err = f.ReadFrame(); err != nil {
+				return err
+			}
+			return writeWireResponse(f, "valid")
+		}, accept)
+		r := evaluate(t, protocolTarget(t, s, "http2", "HTTP/2"), Options{})
+		s.Close()
+		want := "pass"
+		if accept {
+			want = "fail"
+		}
+		expectRule(t, r, "R9113-3.4-03.01", "ping-before-settings", want)
+	}
+}
+
+// RFC 9113 section 5.1.2. Stream 1 remains open while stream 3 exceeds the limit.
+func TestConcurrentStreamLimit(t *testing.T) {
+	for _, reject := range []bool{false, true} {
+		r := frameLimitOrigin(t, 16384, func(f *http2.Framer, _ [8]byte) error {
+			if reject {
+				return f.WriteRSTStream(3, http2.ErrCodeRefusedStream)
+			}
+			return f.WriteHeaders(http2.HeadersFrameParam{StreamID: 3, EndHeaders: true, BlockFragment: []byte{0x88}})
+		}, http2.Setting{ID: http2.SettingMaxConcurrentStreams, Val: 1})
+		want := "fail"
+		if reject {
+			want = "pass"
+		}
+		expectRule(t, r, "R9113-5.1.2-01.01", "concurrent-streams", want)
+	}
 }
