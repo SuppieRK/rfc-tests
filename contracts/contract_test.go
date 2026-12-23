@@ -63,6 +63,11 @@ func TestSelections(t *testing.T) {
 }
 func TestReferences(t *testing.T) {
 	for name, edit := range map[string]func(*Target){
+		"duplicate file with different authority": func(x *Target) {
+			f := x.Suites["http1"][0]
+			f.AlternateAuthority = "new.example.test"
+			x.Suites["http1"] = append(x.Suites["http1"], f)
+		},
 		"duplicate binding": func(x *Target) { x.Endpoints = append(x.Endpoints, x.Endpoints[0]) },
 		"missing binding":   func(x *Target) { x.Suites["sse"][0].Endpoint = "absent" },
 		"wrong version":     func(x *Target) { x.Suites["http2"][0].Endpoint = "clear" },
@@ -74,5 +79,34 @@ func TestReferences(t *testing.T) {
 		if _, err := selected(x, nil); err == nil {
 			t.Error("accepted", name)
 		}
+	}
+}
+
+func TestHeaderRoutes(t *testing.T) {
+	data, err := os.ReadFile("../testdata/target.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var target map[string]any
+	if err = json.Unmarshal(data, &target); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"http1", "http2", "http3"} {
+		f := target["suites"].(map[string]any)[name].([]any)[0].(map[string]any)
+		f["samplePaths"] = []string{"/down", "/moved"}
+		f["uploadPath"] = "/upload"
+		if name != "http1" {
+			f["cookiePath"] = "/cookie"
+			f["fieldPath"] = "/field"
+		}
+	}
+	blob, _ := json.Marshal(target)
+	x, err := Parse(blob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := x.Select([]string{"http2", "http3"})
+	if err != nil || len(jobs) != 12 {
+		t.Fatalf("%d jobs: %v", len(jobs), err)
 	}
 }

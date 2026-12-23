@@ -493,8 +493,8 @@ func (r *Report) nonPersistentResponse(i int, j contracts.Job, reply observation
 	}
 	signals := slices.Contains(list(reply.fields, "Connection"), "close")
 	b.recommend(persistenceRule, "Support persistence", "Nonpersistent profile and EOF", false)
-	b.check("R9112-9.3-03.01", "Include close in a nonpersistent final response", fmt.Sprint(reply.fields.Values("Connection")), signals)
-	b.recommend("R9112-9.6-01.01", "Announce intentional closure", fmt.Sprint(reply.fields.Values("Connection")), signals)
+	b.check("R9112-9.3-03.01", "Include close in a nonpersistent final response", fmt.Sprintf("Close signalled: %t", signals), signals)
+	b.recommend("R9112-9.6-01.01", "Announce intentional closure", fmt.Sprintf("Close signalled: %t", signals), signals)
 }
 
 func (r *Report) checkTargetEscape(ctx context.Context, o Options, i int, j contracts.Job, absolute string) {

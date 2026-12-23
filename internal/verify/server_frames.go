@@ -51,24 +51,24 @@ func (s *serverFrames2) rejected(h http2.FrameHeader, err error) {
 	s.fault("R9113-6-01.01", detail)
 }
 
-// RFC 9113 sections 5.1 and 6. Only stream 1 is open on a file
+// RFC 9113 sections 5.1 and 6. Only one stream is open on a file
 // exchange. PRIORITY can name an idle stream and extensions are ignored.
-func wrongStream2(h http2.FrameHeader) bool {
+func wrongStream2(h http2.FrameHeader, streamID uint32) bool {
 	switch h.Type {
 	case http2.FrameSettings, http2.FramePing, http2.FrameGoAway:
 		return h.StreamID != 0
 	case http2.FrameData, http2.FrameHeaders, http2.FramePushPromise:
-		return h.StreamID != 1
+		return h.StreamID != streamID
 	case http2.FramePriority, http2.FrameRSTStream:
 		return h.StreamID == 0
 	case http2.FrameWindowUpdate:
-		return h.StreamID > 1
+		return h.StreamID > streamID
 	}
 	return false
 }
 
 // RFC 9113 sections 5.1, 6.5 and 6.7. Stream and length are independent.
-func (s *serverFrames2) checkHeader(h http2.FrameHeader) error {
+func (s *serverFrames2) checkHeader(h http2.FrameHeader, streamID uint32) error {
 	detail := fmt.Sprintf("%s on stream %d, length %d", h.Type, h.StreamID, h.Length)
 	// RFC 9218 section 7.1.
 	if h.Type == 0x10 {
@@ -77,7 +77,7 @@ func (s *serverFrames2) checkHeader(h http2.FrameHeader) error {
 	if h.Type == http2.FramePushPromise {
 		s.serverPush = true
 	}
-	if wrongStream2(h) {
+	if wrongStream2(h, streamID) {
 		s.fault("R9113-5.1-04.01", detail)
 	}
 	switch h.Type {

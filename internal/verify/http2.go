@@ -47,12 +47,15 @@ func (o Options) exchange2(ctx context.Context, j contracts.Job, r streamRequest
 	}
 	decoder := hpack.NewDecoder(4096, nil)
 	decoder.SetMaxStringLength(64 << 10)
-	headers, err := requestHeaders2(r.fields, r.use != nil || len(r.trailers) > 0)
+	if r.coding != "" {
+		return codedExchange2(f, input, decoder, r)
+	}
+	headers, err := requestHeaders2(r.fields, r.use != nil || len(r.trailers) > 0 || len(r.body) > 0)
 	if err != nil {
 		return exchange{}, err
 	}
 	if r.use == nil {
-		if err = writeRequest2(f, headers, r.trailers); err != nil {
+		if err = writeRequest2(f, headers, r); err != nil {
 			return exchange{}, err
 		}
 	}
@@ -152,11 +155,20 @@ func (a audit) pingReply(p *pingReply) {
 }
 
 // RFC 9113 section 8.3. Keep trailers in a separate final HEADERS frame.
-func writeRequest2(f *http2.Framer, headers http2.HeadersFrameParam, trailers []wireField) error {
-	if err := f.WriteHeaders(headers); err != nil || len(trailers) == 0 {
+func writeRequest2(f *http2.Framer, headers http2.HeadersFrameParam, r streamRequest) error {
+	if err := writeBlock2(f, headers); err != nil {
 		return err
 	}
-	last, err := requestHeaders2(trailers, false)
+	for i, chunk := range r.body {
+		end := i == len(r.body)-1 && len(r.trailers) == 0
+		if err := f.WriteData(headers.StreamID, end, chunk); err != nil {
+			return err
+		}
+	}
+	if len(r.trailers) == 0 {
+		return nil
+	}
+	last, err := requestHeaders2(r.trailers, false)
 	if err != nil {
 		return err
 	}
@@ -245,7 +257,7 @@ func (x *response2) validateHeader(header http2.FrameHeader) error {
 	if x.pushBlock != 0 && (header.Type != http2.FrameContinuation || header.StreamID != x.pushBlock) {
 		x.fault("R9113-4.3-02.01", fmt.Sprintf("Expected CONTINUATION on stream %d, received %s on stream %d", x.pushBlock, header.Type, header.StreamID))
 	}
-	return x.checkHeader(header)
+	return x.checkHeader(header, x.requestStream())
 }
 
 func (x *response2) recordFrame(header http2.FrameHeader, frame http2.Frame) {
@@ -283,6 +295,9 @@ func (x *response2) recordSetting(s http2.Setting) {
 	switch s.ID {
 	case http2.SettingEnableConnectProtocol: // RFC 8441 section 3.
 		x.recordConnectSetting(s.Val)
+	case http2.SettingMaxHeaderListSize:
+		size := uint64(s.Val)
+		x.fieldLimit = &size
 	case http2.SettingMaxConcurrentStreams:
 		x.maxStreams = s.Val
 	case http2.SettingHeaderTableSize:
@@ -355,7 +370,7 @@ func (x *response2) consume(frame http2.Frame) (bool, error) {
 		return x.content(v)
 	case *http2.RSTStreamFrame:
 		// RFC 9113 section 6.4. No other stream is open and push is disabled.
-		if v.StreamID != 1 {
+		if v.StreamID != x.requestStream() {
 			x.idleReset = v.StreamID
 			return false, errors.New("reset on idle stream")
 		}
@@ -366,7 +381,7 @@ func (x *response2) consume(frame http2.Frame) (bool, error) {
 		if v.ErrCode != http2.ErrCodeNo {
 			x.peerError = v.ErrCode.String()
 		}
-		if v.LastStreamID < 1 {
+		if v.LastStreamID < x.requestStream() {
 			return false, errors.New("response stream excluded by GOAWAY")
 		}
 	}
@@ -374,7 +389,7 @@ func (x *response2) consume(frame http2.Frame) (bool, error) {
 }
 
 func (x *response2) headers(v *http2.HeadersFrame) (bool, error) {
-	if !x.sent || v.StreamID != 1 {
+	if !x.sent || v.StreamID != x.requestStream() {
 		return false, errors.New("response on unrelated stream")
 	}
 	// RFC 9113 section 8.1. Only a final response or trailers may end the stream.
@@ -409,7 +424,7 @@ func (x *response2) headerBlock(v *http2.HeadersFrame) ([]byte, error) {
 			return nil, err
 		}
 		part, ok := next.(*http2.ContinuationFrame)
-		if !ok || part.StreamID != 1 || len(block)+len(part.HeaderBlockFragment()) > 64<<10 || x.count >= 127 {
+		if !ok || part.StreamID != x.requestStream() || len(block)+len(part.HeaderBlockFragment()) > 64<<10 || x.count >= 127 {
 			return nil, errors.New("incomplete or oversized header section")
 		}
 		x.count++
@@ -442,8 +457,8 @@ func (x *response2) decodeSection(block []byte) error {
 
 func (x *response2) content(v *http2.DataFrame) (bool, error) {
 	x.streamFIN = v.StreamEnded()
-	if v.StreamID != 1 || x.status == 0 {
-		x.earlyData = v.StreamID == 1
+	if v.StreamID != x.requestStream() || x.status == 0 {
+		x.earlyData = v.StreamID == x.requestStream()
 		return false, errors.New("unattributed DATA")
 	}
 	data := v.Data()
@@ -455,7 +470,7 @@ func (x *response2) content(v *http2.DataFrame) (bool, error) {
 		if err := x.frames.WriteWindowUpdate(0, v.Length); err != nil {
 			return false, err
 		}
-		if err := x.frames.WriteWindowUpdate(1, v.Length); err != nil {
+		if err := x.frames.WriteWindowUpdate(v.StreamID, v.Length); err != nil {
 			return false, err
 		}
 	}
@@ -534,3 +549,27 @@ func (s *webSocketStream) Write(p []byte) (int, error) {
 	}
 	return len(p), nil
 }
+
+// RFC 9113 sections 4.2 and 4.3. Keep each fragment within the default frame size.
+func writeBlock2(f *http2.Framer, h http2.HeadersFrameParam) error {
+	const size = 16384
+	rest := h.BlockFragment
+	h.BlockFragment = rest[:min(size, len(rest))]
+	rest = rest[len(h.BlockFragment):]
+	h.EndHeaders = len(rest) == 0
+	if err := f.WriteHeaders(h); err != nil {
+		return err
+	}
+	for len(rest) > 0 {
+		n := min(size, len(rest))
+		if err := f.WriteContinuation(h.StreamID, n == len(rest), rest[:n]); err != nil {
+			return err
+		}
+		rest = rest[n:]
+	}
+	return nil
+}
+
+// A preface-only exchange has no request yet. Stream 1 is the first
+// client-initiated stream on that connection.
+func (x *response2) requestStream() uint32 { return max(1, x.request.StreamID) }

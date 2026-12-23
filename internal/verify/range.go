@@ -28,6 +28,12 @@ func (f *fileChecks) checkRange(ctx context.Context) {
 	other := f.get(ctx, unit, wireField{"range", "rfc-tests-unknown=0-0"})
 	unit.ignoredGET("R9110-14.2-02.03", f.job, f.control, other, 206, 416)
 
+	state := "unobservable"
+	defer func() {
+		if !f.rangeControl {
+			f.rangeGaps(state)
+		}
+	}()
 	a := f.audit("single-range", "GET with Range bytes=0-0 after matching identity GET")
 	x := f.get(ctx, a, firstByte)
 	if x.err != nil {
@@ -35,6 +41,7 @@ func (f *fileChecks) checkRange(ctx context.Context) {
 		return
 	}
 	if x.code == 200 && x.echoesIdentity(f.job) {
+		state = "inapplicable"
 		f.report.gap(f.scope, singleRangeRule, "inapplicable", "Origin returned the full representation as permitted by RFC 9110 section 14.2")
 		return
 	}
@@ -63,6 +70,10 @@ func (f *fileChecks) checkRange(ctx context.Context) {
 		return
 	}
 	a.rangeBounds(field, x, body, want)
+	if validRange(x, want, 0, 0) {
+		f.rangeControl = true
+		f.moreRanges(ctx, want)
+	}
 }
 
 // RFC 9110 sections 14.2 and 14.4. Exercise only after a 206.

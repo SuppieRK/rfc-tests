@@ -189,7 +189,15 @@ func TestIndependentGates(t *testing.T) {
 	if r.ExitCode() != 2 || r.Complete || len(r.Scopes) != 5 || len(r.Findings) < 3 || r.Violations["RFC"] != 0 {
 		t.Fatal(r)
 	}
+	checkGateFindings(t, r)
+}
+func checkGateFindings(t *testing.T, r Report) {
+	t.Helper()
 	for _, f := range r.Findings {
+		// A readable header on a mismatched file is still evidence.
+		if (f.Scope == 1 || f.Scope == 2) && f.Scenario == "get" {
+			continue
+		}
 		if f.Scope != 0 && (f.Scope != 4 || f.Standard != "WHATWG-HTML") {
 			t.Fatal(f)
 		}

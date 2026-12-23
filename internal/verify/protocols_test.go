@@ -251,7 +251,7 @@ func serveHTTP2File(t *testing.T, w http.ResponseWriter, q *http.Request, calls 
 	if q.UserAgent() != "rfc-tests" {
 		t.Error("inconsistent selection", q.Method, q.UserAgent())
 	}
-	if q.ProtoMajor != 2 || q.Host != "app.example.test" {
+	if q.ProtoMajor != 2 || !strings.EqualFold(q.Host, "app.example.test") {
 		t.Error(q.Proto, q.Host)
 	}
 	if q.Header.Get("If-None-Match") == "*" {
@@ -381,7 +381,7 @@ func http3Fixture(t *testing.T, category string, handler http.HandlerFunc) (cont
 func TestHTTP3AndSSE(t *testing.T) {
 	var streams, attempts atomic.Int32
 	target, opt := http3Fixture(t, "http3", func(w http.ResponseWriter, q *http.Request) {
-		if q.ProtoMajor != 3 || q.Host != "app.example.test" {
+		if q.ProtoMajor != 3 || !strings.EqualFold(q.Host, "app.example.test") {
 			t.Error(q.Proto, q.Host)
 		}
 		if q.URL.Path == "/events" {

@@ -67,9 +67,16 @@ func (a audit) responseFrames(x exchange, err error) {
 		a.responseSequence2(x)
 		a.extensions2(x)
 	}
+	a.statusRequirements(x.status, x.fields)
+	if x.fields != nil {
+		a.trailers(x.fields, x.responseTrailers())
+	}
 	for n, section := range x.sections {
 		sub := a
 		sub.evidence += fmt.Sprintf(", field section %d", n+1)
+		if !section.trailer {
+			sub.responseValues(section.fields)
+		}
 		sub.fieldSyntax(section.fields, rules.syntax, x.protocol)
 		sub.responseSection(section, rules)
 	}
@@ -236,4 +243,14 @@ func (a audit) extensions2(x exchange) {
 	if x.priorityUpdate || x.status != 0 {
 		a.check("R9218-7.1-01.01", "No server PRIORITY_UPDATE", fmt.Sprintf("Observed: %t", x.priorityUpdate), !x.priorityUpdate)
 	}
+}
+
+func (x exchange) responseTrailers() []wireField {
+	var trailers []wireField
+	for _, section := range x.sections {
+		if section.trailer {
+			trailers = append(trailers, section.fields...)
+		}
+	}
+	return trailers
 }

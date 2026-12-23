@@ -32,6 +32,7 @@ const (
 // RFC 9112 sections 6.3, 7 and 7.1.1. Hold the decoded message constant.
 // Independently vary framing, coding case, and the extension.
 func (r *Report) checkEcho(ctx context.Context, o Options, i int, j contracts.Job) {
+	r.checkEchoHeaders(ctx, o, i, j)
 	if j.Binding.Transport == "tcp" {
 		r.checkTruncated(ctx, o, i, j, false)
 	}
@@ -318,6 +319,8 @@ func (r *Report) checkTransferEcho(ctx context.Context, o Options, i int, j cont
 	cases := []struct{ name, id, field, body string }{
 		{fixedRequest, "R9112-6.3-08.01", "Content-Length: 12", text},
 		{plainChunked, "R9112-7.1-03.01", "Transfer-Encoding: chunked", chunks},
+		{"transfer-lower", caseNameRule, "transfer-encoding: chunked", chunks},
+		{"transfer-upper", caseNameRule, "TRANSFER-ENCODING: chunked", chunks},
 		{"chunked-mixed-case", "R9112-7-01.01", "Transfer-Encoding: ChUnKeD", chunks},
 		{"chunked-request", "R9112-7.1.1-02.01", "Transfer-Encoding: chunked", "a;example=ok" + chunks[1:]},
 	}
@@ -368,8 +371,10 @@ func (r *Report) chunkWhitespace(ctx context.Context, o Options, i int, j contra
 		a.block(id, x.err.Error())
 	case x.echoes(text):
 		a.check(id, "Same decoded content", exactEcho, true)
-	case x.code >= 400 && x.code < 500:
-		a.recommend(id, "Parse the padded extension", strconv.Itoa(x.code), false)
+	case a.limitedRequest(id, x.code):
+		return
+	case x.code >= 400 && x.code <= 500:
+		a.check(id, "Parse the padded extension", strconv.Itoa(x.code), false)
 	default:
 		r.gap(i, id, "unobservable", a.scenario+" - No comparable echo")
 	}
@@ -385,11 +390,14 @@ func (r *Report) blockTransferChecks(i int, j contracts.Job) {
 }
 
 func (a audit) failedEcho(id, name string, x observation) {
+	if a.limitedRequest(id, x.code) {
+		return
+	}
 	if x.code == 411 {
 		a.block(id, "411 requires a known length and does not establish a decoding violation")
 		return
 	}
-	if name != fixedRequest && (x.code == 400 || x.code == 501) {
+	if name != fixedRequest && (rejectedVariant(x.code) || x.code == 501) {
 		a.check(id, "Accept this valid encoding on the echo route", strconv.Itoa(x.code), false)
 		return
 	}
@@ -485,5 +493,31 @@ func (r *Report) checkTrailerField(ctx context.Context, o Options, i int, j cont
 		a.check(id, "Keep trailer separate", "No X-Example header returned", true)
 	default:
 		r.gap(i, id, "unobservable", "No comparable field response to the chunked GET")
+	}
+}
+
+// Compare the same four-byte POST with the successful echo control.
+func (r *Report) checkEchoHeaders(ctx context.Context, o Options, i int, j contracts.Job) {
+	const length = "Content-Length: 4"
+	for _, tc := range []struct{ name, id, line, body string }{
+		{"post-range", "R9110-14.2-04.02", length + "\r\nRange: bytes=0-0", "test"},
+		{"post-content-location", "R9110-8.7-09.01", length + "\r\nContent-Location: /other", "test"},
+		{"post-content-range", "R9110-14.4-04.01", length + "\r\nContent-Range: bytes 0-1/10", "test"},
+		{"length-leading-zeros", "R9112-6.3-08.01", "Content-Length: 0004", "test"},
+		{"length-lower", caseNameRule, "content-length: 4", "test"},
+		{"length-upper", caseNameRule, "CONTENT-LENGTH: 4", "test"},
+		{"expect-lower", caseNameRule, length + "\r\nexpect: 100-continue", "test"},
+		{"expect-upper", caseNameRule, length + "\r\nEXPECT: 100-continue", "test"},
+	} {
+		a := audit{r, i, tc.name, "POST with " + strconv.Quote(tc.line)}
+		x := o.observe(ctx, j, a, requestLine(j, "POST", j.Fixture.Path, tc.line+"\r\n")+tc.body, false)
+		if a.limitedRequest(tc.id, x.code) {
+			continue
+		}
+		if x.err != nil || x.code > 500 {
+			a.uncertain(tc.id, "No comparable POST response")
+			continue
+		}
+		a.check(tc.id, exactEcho, fmt.Sprintf("Status %d, matching content %t", x.code, x.echoes("test")), x.echoes("test"))
 	}
 }

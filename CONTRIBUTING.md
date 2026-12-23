@@ -49,6 +49,7 @@ To save reports without Compose logs, run the validator separately.
 docker compose up -d --build --wait origin
 docker compose build validator
 docker compose run --rm --no-deps -T validator > report.json
+docker compose run --rm --no-deps -T -v "$PWD/testdata/headers.json:/input/headers.json:ro" validator verify --target /input/headers.json --ca-dir /trust > headers.json
 docker compose run --rm --no-deps -T -e RFC_TESTS_FORMAT=csv validator > report.csv
 docker compose run --rm --no-deps -T -e RFC_TESTS_FORMAT=markdown validator > report.md
 docker compose run --rm --no-deps -T -e RFC_TESTS_FORMAT=text validator > report.txt
@@ -86,6 +87,7 @@ CI runs four HTTP/1.1 file samples and one Python `websockets` echo sample. The 
 | Sample | Observed behavior | Requirement |
 |---|---|---|
 | Python websockets | An opening without Host returned 101. | [RFC 6455 section 4.2.1](https://www.rfc-editor.org/rfc/rfc6455.html#section-4.2.1) requires a valid Host field. |
+| Bundled Go origin on HTTP/1.1 | The plain chunk extension succeeds. Adding whitespace around its delimiters returns 400. | [RFC 9110 section 5.6.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.3) requires recipients to parse this [chunk extension syntax](https://www.rfc-editor.org/rfc/rfc9112.html#section-7.1.1). |
 | Bundled Go origin on HTTP/2 | Invalid HEADERS padding produced RST_STREAM PROTOCOL_ERROR. CI requires this single failure and exit 1 with `--fail-on incomplete`. | [RFC 9113 section 6.2](https://www.rfc-editor.org/rfc/rfc9113.html#section-6.2) requires a connection error. |
 | nginx on HTTP/2 | nginx acknowledged a later PING after DATA or RST_STREAM on an idle stream. | [RFC 9113 section 5.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-5.1) and [section 6.4](https://www.rfc-editor.org/rfc/rfc9113.html#section-6.4) require a connection error. |
 | nginx on HTTP/2 | nginx finished the file and reset the stream with NO_ERROR before acknowledging SETTINGS. | The [window overflow check](https://www.rfc-editor.org/rfc/rfc9113.html#section-6.9.2) needs an active stream. An [early reset](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.1) can leave this unobservable. |

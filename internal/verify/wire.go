@@ -22,6 +22,8 @@ import (
 // Keep raw lines until sender grammar has been checked. In particular,
 // net/http otherwise normalizes whitespace, lengths and transfer codings.
 type message struct {
+	wireFields                                               []wireField
+	extraSpace                                               string
 	line                                                     string
 	code                                                     int
 	version                                                  string
@@ -152,7 +154,7 @@ func (o Options) observe(ctx context.Context, j contracts.Job, a audit, request 
 	return a.checkedStatus(o.capture(ctx, j, request, halfClose))
 }
 
-func (o Options) capture(ctx context.Context, j contracts.Job, request string, halfClose bool) observation {
+func (o Options) capture(ctx context.Context, j contracts.Job, request string, halfClose bool, continued ...string) observation {
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
 	c, release, err := o.open(ctx, j)
@@ -163,6 +165,9 @@ func (o Options) capture(ctx context.Context, j contracts.Job, request string, h
 	if _, err = io.WriteString(c, request); err != nil {
 		return observation{err: err}
 	}
+	if len(continued) > 0 {
+		return captureUpload(ctx, j, c, continued)
+	}
 	if halfClose {
 		tcp, ok := c.(*net.TCPConn)
 		if !ok {
@@ -172,8 +177,12 @@ func (o Options) capture(ctx context.Context, j contracts.Job, request string, h
 			return observation{err: err}
 		}
 	}
+	return readCapture(ctx, j, c)
+}
+
+func readCapture(ctx context.Context, j contracts.Job, r io.Reader) observation {
 	limit := captureLimit(j)
-	data, err := io.ReadAll(io.LimitReader(c, limit))
+	data, err := io.ReadAll(io.LimitReader(r, limit))
 	x := parseWire(data)
 	x.nonPersistent = j.Fixture.NonPersistent
 	x.hasClock = j.Fixture.HasClock
@@ -247,6 +256,9 @@ func (a audit) decide(id, want, seen string, ok bool, severity string) {
 	if !ok {
 		outcome = severity
 		reason = "Observed a different outcome."
+	}
+	if outcome == "info" {
+		reason = "Informational observation. No verdict is implied."
 	}
 	a.r.Findings = append(a.r.Findings, Finding{
 		Scope: a.i, Standard: "RFC", Rule: id,
@@ -335,7 +347,12 @@ func (m *message) addField(b []byte, first bool) {
 	if !httpguts.ValidHeaderFieldValue(value) {
 		m.goodFields = false
 	}
-	m.fields.Add(name, strings.Trim(value, " \t"))
+	trimmed := strings.Trim(value, " \t")
+	if m.extraSpace == "" && value != trimmed && value != " "+trimmed {
+		m.extraSpace = name
+	}
+	m.wireFields = append(m.wireFields, wireField{strings.ToLower(name), trimmed})
+	m.fields.Add(name, trimmed)
 }
 
 var errInvalidStatus = errors.New("unrecognized status line")

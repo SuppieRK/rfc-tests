@@ -736,8 +736,8 @@ func (a audit) closeHandshake(c socket) error {
 // RFC 6455 section 4.2.2. Validate every observable acceptance field.
 func (a audit) classicOpening(status int, fields http.Header, key string) bool {
 	a.check("R6455-4.2.2-08.01", "Switch protocols", strconv.Itoa(status), status == 101)
-	a.check("R6455-4.2.2-08.02", "Upgrade to websocket", fmt.Sprint(fields.Values("Upgrade")), slices.Contains(list(fields, "Upgrade"), "websocket"))
-	a.check("R6455-4.2.2-08.03", "Connection includes Upgrade", fmt.Sprint(fields.Values("Connection")), slices.Contains(list(fields, "Connection"), "upgrade"))
+	a.check("R6455-4.2.2-08.02", "Upgrade to websocket", fmt.Sprintf("%d Upgrade lines", len(fields.Values("Upgrade"))), slices.Contains(list(fields, "Upgrade"), "websocket"))
+	a.check("R6455-4.2.2-08.03", "Connection includes Upgrade", fmt.Sprintf("%d Connection lines", len(fields.Values("Connection"))), slices.Contains(list(fields, "Connection"), "upgrade"))
 	matches := len(fields.Values(webSocketAccept)) == 1 && fields.Get(webSocketAccept) == acceptValue(key)
 	a.check("R6455-4.2.2-09.04", "Correct Sec-WebSocket-Accept", fmt.Sprintf("Matches: %t", matches), matches)
 

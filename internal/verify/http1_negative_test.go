@@ -460,7 +460,7 @@ func TestChunkExtensionWhitespace(t *testing.T) {
 		writeFixture(t, w, string(data))
 	})
 	expectRule(t, r, "R9112-7.1.1-02.01", "chunked-request", "pass")
-	expectRule(t, r, "R9110-5.6.3-01.01", "chunk-extension-bws", "warning")
+	expectRule(t, r, "R9110-5.6.3-01.01", "chunk-extension-bws", "fail")
 }
 
 // RFC 9112 section 4. A number in a non-HTTP reply cannot prove rejection.

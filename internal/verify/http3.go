@@ -40,8 +40,18 @@ func (o Options) exchange3(ctx context.Context, j contracts.Job, r streamRequest
 	if err = stream.SetDeadline(deadline); err != nil {
 		return exchange{}, err
 	}
-	if err := writeRequest3(stream, r.fields); err != nil {
+	if r.coding != "" {
+		err = writeCoded3(stream, r)
+	} else {
+		err = writeRequest3(stream, r.fields)
+	}
+	if err != nil {
 		return exchange{}, err
+	}
+	for _, chunk := range r.body {
+		if _, err := writeData3(stream, chunk); err != nil {
+			return exchange{}, err
+		}
 	}
 	// RFC 9114 section 4.3. The second HEADERS frame carries trailers.
 	if len(r.trailers) > 0 {
@@ -281,10 +291,14 @@ type webSocketStream3 struct {
 }
 
 func (s *webSocketStream3) Write(p []byte) (int, error) {
-	if _, err := s.writer.Write(quicvarint.Append([]byte{0}, uint64(len(p)))); err != nil {
+	return writeData3(s.writer, p)
+}
+
+func writeData3(w io.Writer, p []byte) (int, error) {
+	if _, err := w.Write(quicvarint.Append([]byte{0}, uint64(len(p)))); err != nil {
 		return 0, err
 	}
-	return s.writer.Write(p)
+	return w.Write(p)
 }
 
 func (s *webSocketStream3) Read(p []byte) (int, error) {

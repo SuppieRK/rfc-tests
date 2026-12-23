@@ -36,7 +36,9 @@ func TestRequestFraming(t *testing.T) {
 	}
 	// The standard server returns 501, as section 6.1 recommends.
 	expectCoverageGap(t, r, "R9112-6.3-05.01", "unobservable")
-	if !r.Complete || r.InventoryComplete || r.ExitCode() != 0 {
+	// Go rejects the padded extension independently of these framing decisions.
+	expectRule(t, r, "R9110-5.6.3-01.01", "chunk-extension-bws", "fail")
+	if !r.Complete || r.InventoryComplete || r.ExitCode() != 1 || r.Violations["RFC"] != 1 {
 		t.Fatalf("complete %v, inventory complete %v, exit %d: %v", r.Complete, r.InventoryComplete, r.ExitCode(), r.Gaps)
 	}
 }

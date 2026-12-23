@@ -22,7 +22,7 @@ func (opt Options) waitForReadiness(ctx context.Context, j contracts.Job, sample
 		if s.Gate == "ready" && last.Gate == "ready" {
 			s.retainEvidence(last)
 		}
-		if s.Gate == "ready" || last.Gate != "ready" {
+		if j.Category == "http1" || s.Gate == "ready" || last.Gate != "ready" {
 			last, *sample = s, x
 		}
 		if !retry || interval <= 0 || time.Until(until) <= interval {
@@ -55,6 +55,24 @@ func (opt Options) readiness(ctx context.Context, j contracts.Job, sample *excha
 	s := Scope{Category: j.Category, Endpoint: j.Binding.ID, Path: j.Fixture.Path,
 		Mode: cmp.Or(j.Fixture.Mode, j.Fixture.Sample, "http"), Protocol: j.Binding.Protocol,
 		Gate: "blocked", Evidence: []string{}}
+	if j.Fixture.Mode == "cookie" || j.Fixture.Mode == "field" && j.Category != "http1" {
+		opt.reflectReady(ctx, j, &s)
+		return s, s.Gate == "blocked"
+	}
+	switch j.Fixture.Mode {
+	case "upload":
+		s.Reason = "Expected the uploaded file bytes"
+		if opt.uploadReady(ctx, j) {
+			s.Gate = "ready"
+			s.Observed = &s.Protocol
+			s.Evidence = []string{"POST " + j.Fixture.Path}
+			s.Reason = "Multipart file echoed"
+		}
+		return s, s.Gate == "blocked"
+	case "sample":
+		opt.sampleReadiness(ctx, j, &s, sample)
+		return s, s.Gate == "blocked"
+	}
 	switch j.Category {
 	case "http2", "http3":
 		x, err := opt.httpExchange(ctx, j, "GET")
@@ -78,7 +96,10 @@ func (opt Options) readiness(ctx context.Context, j contracts.Job, sample *excha
 		s.Reason = "WebSocket route accepted the opening request"
 		s.Evidence = []string{s.Protocol + " " + s.Mode + " opening"}
 	case "http1":
-		opt.http1Readiness(ctx, j, &s)
+		opt.http1Readiness(ctx, j, &s, sample)
+		if sample.readErr != nil {
+			return s, true
+		}
 	default:
 		s.Reason = j.Category + " adapter not implemented in " + inventoryRevision
 	}
@@ -123,7 +144,7 @@ func (s *Scope) eventReadiness(x exchange) {
 	}
 }
 
-func (opt Options) http1Readiness(ctx context.Context, j contracts.Job, s *Scope) {
+func (opt Options) http1Readiness(ctx context.Context, j contracts.Job, s *Scope, sample *exchange) {
 	switch j.Fixture.Mode {
 	case "busy":
 		x := opt.capture(ctx, j, requestLine(j, "GET", j.Fixture.Path, ""), false)
@@ -150,8 +171,7 @@ func (opt Options) http1Readiness(ctx context.Context, j contracts.Job, s *Scope
 			s.Evidence = []string{"GET " + j.Fixture.Path}
 		}
 	case "":
-		res, err := opt.baseline(ctx, j)
-		s.baselineReadiness(res, err, len(j.Fixture.IdentityHex)/2)
+		opt.fileReadiness(ctx, j, s, sample)
 	default:
 		opt.controlReadiness(ctx, j, s)
 	}
@@ -221,4 +241,17 @@ func (x *exchange) hasFrameEvidence() bool {
 		return len(x.sections) > 0 || x.earlyData || x.responseGoAway || x.responseCancelPush || x.responseSettings || x.serverTypes != (serverFrames3{})
 	}
 	return len(x.sections) > 0 || x.earlyData || x.observedServerFrames2() || x.oversized || x.firstFrame != "" && x.firstFrame != "SETTINGS"
+}
+
+func (opt Options) fileReadiness(ctx context.Context, j contracts.Job, s *Scope, sample *exchange) {
+	res, err := opt.baseline(ctx, j)
+	s.baselineReadiness(res, err, len(j.Fixture.IdentityHex)/2)
+	if res.err == nil && res.version == http11 && res.validHTTPStatus() {
+		sample.firstHTTP1 = &res
+		sample.readErr = err
+		if err != nil {
+			s.Gate = "ready"
+			s.Reason = "Received protocol evidence, identity unavailable"
+		}
+	}
 }

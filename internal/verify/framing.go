@@ -83,11 +83,16 @@ func (a audit) checkedStatus(x observation) observation {
 			x.err = errInvalidStatus
 			return x
 		}
+		a.rawFields(m)
 	}
 	if errors.Is(x.err, errInvalidStatus) || x.err == nil {
 		if !a.recognizeStatus(x.message) {
 			x.err = errInvalidStatus
 		}
+	}
+	if x.err == nil {
+		a.rawFields(x.message)
+		a.statusRequirements(x.code, x.fields)
 	}
 	return x
 }

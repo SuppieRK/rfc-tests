@@ -16,6 +16,7 @@ import (
 )
 
 type control3 struct {
+	fieldLimit               *uint64
 	connectSetting           *uint64
 	secondControl            bool
 	streamErr                error
@@ -149,6 +150,7 @@ func (c *control3) settingPairs(data []byte) bool {
 			c.setting = id
 			continue
 		}
+		c.recordLimit(id, value)
 		seen[id] = true
 		c.count++
 	}
@@ -352,5 +354,12 @@ func (a audit) goAwayPayload3(c *control3) {
 		a.r.gap(a.i, "R9114-7.2.6-01.02", "unobservable", a.scenario+" - Incomplete GOAWAY payload")
 	} else if c.badGoAway || len(c.goAway) > 0 {
 		a.check("R9114-7.2.6-01.02", "One identifier per GOAWAY", fmt.Sprintf("Malformed GOAWAY payload: %t", c.badGoAway), !c.badGoAway)
+	}
+}
+
+// RFC 9114 section 7.2.4.1. SETTINGS_MAX_FIELD_SECTION_SIZE.
+func (c *control3) recordLimit(id, value uint64) {
+	if id == 6 {
+		c.fieldLimit = &value
 	}
 }

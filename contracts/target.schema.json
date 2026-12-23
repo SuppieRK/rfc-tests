@@ -220,6 +220,14 @@
           "type": "string",
           "pattern": "^(?:[0-9a-fA-F]{2})+$"
         },
+        "uploadPath": {"$ref": "#/$defs/path"},
+        "samplePaths": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/path"}
+        },
         "echoPath": {
           "$ref": "#/$defs/path"
         },
@@ -272,6 +280,10 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "uploadPath": {"$ref": "#/$defs/path"},
+        "samplePaths": {"$ref": "#/$defs/http1/properties/samplePaths"},
+        "fieldPath": {"$ref": "#/$defs/path"},
+        "cookiePath": {"$ref": "#/$defs/path"},
         "endpoint": {
           "$ref": "#/$defs/id"
         },
@@ -296,6 +308,10 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "uploadPath": {"$ref": "#/$defs/path"},
+        "samplePaths": {"$ref": "#/$defs/http1/properties/samplePaths"},
+        "fieldPath": {"$ref": "#/$defs/path"},
+        "cookiePath": {"$ref": "#/$defs/path"},
         "endpoint": {
           "$ref": "#/$defs/id"
         },

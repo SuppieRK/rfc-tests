@@ -134,6 +134,8 @@ func TestFileRangeSelection(t *testing.T) {
 		want          int
 	}{
 		{"GET", "bytes=0-0", 206},
+		{"GET", "Bytes=0-0", 206},
+		{"GET", "bytes=0-99999999999999999999", 206},
 		{"HEAD", "bytes=0-0", 200},
 		{"GET", "example=0-0", 200},
 	} {
@@ -166,5 +168,58 @@ func TestUnsupportedWebSocketVersion(t *testing.T) {
 	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode != 426 || res.Header.Get("Upgrade") != "websocket" || res.Header.Get("Sec-WebSocket-Version") != "13" {
 		t.Fatalf("unexpected upgrade response %d %v", res.StatusCode, res.Header)
+	}
+}
+
+func TestHeaderExamples(t *testing.T) {
+	handler := routes()
+	for _, tc := range []struct {
+		path, key string
+		code      int
+	}{
+		{"/login", "WWW-Authenticate", 401}, {"/moved", "Location", 302}, {"/down", "Retry-After", 503}, {"/headers", "Link", 200}, {"/cookie", "", 200},
+	} {
+		w := httptest.NewRecorder()
+		q := httptest.NewRequest("GET", tc.path, nil)
+		q.Header.Set("Cookie", "a=1; b=2")
+		handler.ServeHTTP(w, q)
+		if w.Code != tc.code || tc.key != "" && w.Header().Get(tc.key) == "" || tc.path == "/cookie" && w.Body.String() != "a=1; b=2" {
+			t.Error(tc, w)
+		}
+	}
+}
+func TestUploadBoundary(t *testing.T) {
+	handler := routes()
+	for _, params := range []string{";; boundary=a-b", " ; x=\";boundary=z\" ; BoUnDaRy=\"a\\-b\""} {
+		w := httptest.NewRecorder()
+		body := "--a-b\r\nContent-Disposition: form-data; name=file\r\n\r\n0123456789\r\n--a-b--\r\n"
+		q := httptest.NewRequest("POST", "/upload", strings.NewReader(body))
+		q.Header.Set("Content-Type", "Multipart/Form-Data"+params)
+		handler.ServeHTTP(w, q)
+		if w.Code != 200 || w.Body.String() != "0123456789" {
+			t.Error(params, w)
+		}
+	}
+}
+
+func TestRepeatedFileFields(t *testing.T) {
+	t.Chdir("..")
+	for _, tc := range []struct {
+		name, first, second string
+		status              int
+	}{
+		{"If-None-Match", `"other"`, `"demo-1"`, 304},
+		{"If-Match", `"other"`, `"demo-1"`, 200},
+		{"If-Modified-Since", "Sat, 01 Jan 2050 00:00:00 GMT", "Thu, 01 Jan 1970 00:00:00 GMT", 200},
+		{"If-Unmodified-Since", "Thu, 01 Jan 1970 00:00:00 GMT", "Sat, 01 Jan 2050 00:00:00 GMT", 200},
+	} {
+		q := httptest.NewRequest("GET", "/static/file", nil)
+		q.Header.Add(tc.name, tc.first)
+		q.Header.Add(tc.name, tc.second)
+		w := httptest.NewRecorder()
+		routes().ServeHTTP(w, q)
+		if w.Code != tc.status {
+			t.Error(tc.name, w.Code)
+		}
 	}
 }

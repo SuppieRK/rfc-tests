@@ -3,6 +3,7 @@ module github.com/SuppieRK/rfc-tests
 go 1.27.5
 
 require (
+	github.com/dunglas/httpsfv v1.1.2
 	github.com/gobwas/ws v1.6.1
 	github.com/quic-go/qpack v0.6.0
 	github.com/quic-go/quic-go v0.67.0
