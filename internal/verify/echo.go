@@ -17,6 +17,7 @@ import (
 )
 
 const (
+	exactEcho                = "Exact echo"
 	fixedRequest             = "fixed-request"
 	plainChunked             = "chunked-plain"
 	equalLengthRule          = "R9112-6.3-07.02"
@@ -40,7 +41,7 @@ func (r *Report) checkEcho(ctx context.Context, o Options, i int, j contracts.Jo
 	equal := o.observe(ctx, j, requestLine(j, "POST", j.Fixture.Path, "Content-Length: 4, 4\r\n")+"test", false)
 	switch {
 	case equal.echoes("test"):
-		listCase.check(equalLengthRule, "One four-byte content length", "Exact echo", true)
+		listCase.check(equalLengthRule, "One four-byte content length", exactEcho, true)
 	case equal.code == 400:
 		r.gap(i, equalLengthRule, "inapplicable", "Identical length list rejected as permitted by RFC 9110 section 8.6")
 	default:
@@ -342,7 +343,7 @@ func (r *Report) checkTransferEcho(ctx context.Context, o Options, i int, j cont
 			}
 			control = true
 			a.check("R9112-9.3-04.02", "Read the entire request or close", "Full request content echoed", true)
-			a.check(c.id, "Decode and preserve the 12 content octets", "Exact echo", true)
+			a.check(c.id, "Decode and preserve the 12 content octets", exactEcho, true)
 			continue
 		}
 		// RFC 9112 section 6.3 permits a service to require a known length.
@@ -366,7 +367,7 @@ func (r *Report) chunkWhitespace(ctx context.Context, o Options, i int, j contra
 	case x.err != nil:
 		a.block(id, x.err.Error())
 	case x.echoes(text):
-		a.check(id, "Same decoded content", "Exact echo", true)
+		a.check(id, "Same decoded content", exactEcho, true)
 	case x.code >= 400 && x.code < 500:
 		a.recommend(id, "Parse the padded extension", strconv.Itoa(x.code), false)
 	default:
