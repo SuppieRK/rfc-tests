@@ -1,6 +1,7 @@
 """Disposable origin for testdata/application.json. Use on a private network."""
 from email import policy
 from email.parser import BytesHeaderParser
+from typing import Annotated
 
 from fastapi import FastAPI, File, Request, Response, WebSocket
 
@@ -24,19 +25,28 @@ async def events():
     return Response("data: ready\n\n", media_type="text/event-stream")
 
 
+def download(data: bytes):
+    # Preserve the exact bytes without inviting a browser to interpret them as HTML.
+    return Response(
+        data,
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": "attachment", "X-Content-Type-Options": "nosniff"},
+    )
+
+
 @app.api_route("/echo", methods=["POST", "OPTIONS"])
 async def echo(request: Request):
-    return Response(await request.body())
+    return download(await request.body())
 
 
 @app.post("/upload")
-async def upload(file: bytes = File()):
-    return Response(file)
+async def upload(file: Annotated[bytes, File()]):
+    return download(file)
 
 
 @app.get("/field")
 async def field(request: Request):
-    return Response(request.headers.get("x-example", "").encode("latin-1"))
+    return download(request.headers.get("x-example", "").encode("latin-1"))
 
 
 @app.post("/message")
@@ -46,7 +56,7 @@ async def message(request: Request):
     if not separator or not status.startswith(b"HTTP/"):
         return Response(status_code=400)
     headers = BytesHeaderParser(policy=policy.default).parsebytes(fields)
-    return Response(str(headers.get("X-Example", "")).encode("latin-1"))
+    return download(str(headers.get("X-Example", "")).encode("latin-1"))
 
 
 @app.get("/self")
