@@ -58,6 +58,8 @@ func (o Options) follow(ctx context.Context, j contracts.Job, a audit, request s
 	// or transport end decides the outcome, even after a failed write.
 	_, _ = io.WriteString(c, request)
 	first, rest := readFirst(ctx, c, captureLimit(j))
+	first.hasClock = j.Fixture.HasClock
+	first.target = requestTarget(request)
 	first = a.checkedStatus(first)
 	if first.end != "" || first.err != nil {
 		return followed{observation: first}
@@ -68,12 +70,16 @@ func (o Options) follow(ctx context.Context, j contracts.Job, a audit, request s
 	if len(rest) > 0 {
 		// Finish this response within the original deadline and byte budget.
 		next, _ := readFirst(ctx, io.MultiReader(bytes.NewReader(rest), c), captureLimit(j)-int64(len(first.raw)))
+		next.hasClock = j.Fixture.HasClock
 		return followed{observation: first, next: a.checkedStatus(next), unsolicited: true}
 	}
 	// The peer may have closed already. Its transport end decides the outcome.
 	_, _ = io.WriteString(c, requestLine(j, "GET", j.Fixture.Path, ""))
 	data, err := io.ReadAll(io.LimitReader(c, captureLimit(j)))
-	next := a.checkedStatus(parseWire(data))
+	next := parseWire(data)
+	next.target = j.Fixture.Path
+	next.hasClock = j.Fixture.HasClock
+	next = a.checkedStatus(next)
 	next.end, _ = readEnd(ctx, err)
 	return followed{observation: first, next: next}
 }
@@ -247,6 +253,7 @@ func (r *Report) checkClosedReuse(ctx context.Context, o Options, i int, j contr
 	a := audit{r, i, "request-after-close", "GET with Connection: close, then a later GET on the same connection"}
 	x := o.follow(ctx, j, a, requestLine(j, "GET", j.Fixture.Path, ""))
 	a.checkCloseResponse(x)
+	r.closeVariants(ctx, o, i, j, x)
 	old := audit{r, i, "request-after-http10", "HTTP/1.0 GET without keep-alive, then a later GET on the same connection"}
 	old.followedClosure(legacyCloseRule, o.follow(ctx, j, old, "GET "+j.Fixture.Path+" HTTP/1.0\r\n"+host+"\r\n"))
 }

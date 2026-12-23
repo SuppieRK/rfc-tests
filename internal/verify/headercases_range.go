@@ -88,12 +88,13 @@ func (f *fileChecks) rangeResult(a audit, id string, x observation, data []byte,
 func (f *fileChecks) rangeSpaces(ctx context.Context) {
 	const id = "R9110-14.1.1-03.01"
 	a := f.audit("range-spaces", "GET with Range bytes=0-0 ,\\t2-2")
-	c := f.get(ctx, f.audit("range-spaces-control", "GET with Range bytes=0-0,2-2"), wireField{"range", "bytes=0-0,2-2"})
-	if a.missingResponse(id, c) {
+	control := f.audit("range-spaces-control", "GET with Range bytes=0-0,2-2")
+	c := f.get(ctx, control, wireField{"range", "bytes=0-0,2-2"})
+	if control.missingResponse(id, c) {
 		return
 	}
 	if c.err != nil || c.code != 206 || validatorsChanged(f.control, c) {
-		a.uncertain(id, "No comparable multi-range response")
+		control.uncertain(id, "No comparable multi-range response")
 		return
 	}
 	x := f.get(ctx, a, wireField{"range", "bytes=0-0 ,\t2-2"})
@@ -133,10 +134,10 @@ func (f *fileChecks) moreRangeConditions(ctx context.Context, data []byte) {
 func (f *fileChecks) zeroSuffix(ctx context.Context) {
 	a := f.audit("range-zero-suffix", "GET with Range bytes=-0")
 	x := f.get(ctx, a, wireField{"range", "bytes=-0"})
-	if a.missingResponse(unsatisfiedRangeRule, x) || a.limitedRequest(unsatisfiedRangeRule, x.code) {
+	if a.unavailable(unsatisfiedRangeRule, x) {
 		return
 	}
-	if x.err == nil && (x.code == 416 || x.code == 206) {
+	if x.code == 416 || x.code == 206 {
 		a.recommend(unsatisfiedRangeRule, "416 for a zero-length suffix", strconv.Itoa(x.code), x.code == 416)
 	}
 }

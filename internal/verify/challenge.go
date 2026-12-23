@@ -141,8 +141,17 @@ func (f responseField) checkParameter(params map[string]authParameter, param aut
 
 // RFC 7616 section 3.3 requires qop in each challenge and permits only UTF-8.
 func (c authChallenge) digestParameters() (string, int) {
-	if strings.Trim(c.params["qop"].value, " ,\t") == "" {
+	qop, present := c.params["qop"]
+	if !present {
 		return "missing Digest qop options", c.offset
+	}
+	for option := range strings.SplitSeq(qop.value, ",") {
+		if !token(strings.Trim(option, " \t")) {
+			return "invalid Digest qop option", qop.offset
+		}
+	}
+	if hash, ok := c.params["userhash"]; ok && !strings.EqualFold(hash.value, "true") && !strings.EqualFold(hash.value, "false") {
+		return "invalid Digest userhash", hash.offset
 	}
 	if charset, ok := c.params["charset"]; ok && !strings.EqualFold(charset.value, "UTF-8") {
 		return "invalid Digest charset", charset.offset

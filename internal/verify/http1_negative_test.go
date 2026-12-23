@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -165,7 +166,10 @@ func TestLostFieldsAndMissingRejections(t *testing.T) {
 	} {
 		expectRule(t, r, tc.id, tc.scenario, "fail")
 	}
-	expectRule(t, r, "R9112-3.2-02.01", "invalid-target", "warning")
+	for _, scenario := range []string{"invalid-target", "target-fragment", "target-query-control"} {
+		expectRule(t, r, "R9112-3.2-02.01", scenario, "warning")
+		expectRule(t, r, "R9112-3.2-03.01", scenario, "warning")
+	}
 }
 
 // The standard HTTP server rejects several requests before its handler runs.
@@ -609,6 +613,47 @@ func TestStatusBeforeTruncatedHeaders(t *testing.T) {
 			r := responseForMethod(t, "HEAD", line+"\r\n")
 			expectRule(t, r, statusLine, "head", "fail")
 			expectScenarioGap(t, r, "R9110-9.1-06.01", "head", "blocked")
+		})
+	}
+}
+
+// RFC 9112 section 3.2. A successful response for another resource
+// does not prove that the server silently repaired the target.
+func TestInvalidTargetEvidence(t *testing.T) {
+	r := scriptedResponseOrigin(t, 501, func(req string, _ *bufio.Reader) string {
+		switch {
+		case strings.HasPrefix(req, "GET /#x HTTP/1.1"):
+			return "HTTP/1.1 301 Moved\r\nLocation: /%23x\r\nContent-Length: 0\r\n\r\n"
+		case strings.HasPrefix(req, "GET /?q=\x01 HTTP/1.1"):
+			return "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nother"
+		}
+		return ""
+	})
+	expectRule(t, r, "R9112-3.2-02.01", "target-fragment", "pass")
+	expectRule(t, r, "R9112-3.2-03.01", "target-fragment", "pass")
+	expectScenarioGap(t, r, "R9112-3.2-03.01", "target-query-control", "unobservable")
+}
+
+// RFC 9110 section 6.2. Change only the minor version of the control GET.
+func TestHigherMinorVersion(t *testing.T) {
+	const rule = "R9110-6.2-01.01"
+	const scenario = "higher-minor"
+	for _, status := range []int{200, 400, 505, 404} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			r := scriptedResponseOrigin(t, 501, func(req string, _ *bufio.Reader) string {
+				if status != 200 && strings.HasPrefix(req, "GET / HTTP/1.2\r\n") {
+					return fmt.Sprintf("HTTP/1.1 %d %s\r\nContent-Length: 0\r\n\r\n", status, http.StatusText(status))
+				}
+				return ""
+			})
+			switch status {
+			case 200:
+				expectRule(t, r, rule, scenario, "pass")
+			case 404:
+				expectScenarioGap(t, r, rule, scenario, "unobservable")
+			default:
+				expectRule(t, r, rule, scenario, "warning")
+			}
 		})
 	}
 }

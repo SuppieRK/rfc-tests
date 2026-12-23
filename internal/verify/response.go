@@ -51,11 +51,20 @@ func (a audit) interimResponses(x observation) {
 		sub := a
 		sub.scenario += fmt.Sprintf("-interim-%d", n+1)
 		sub.headers(m, x.hasClock)
+		next := x.message
+		if n+1 < len(x.interim) {
+			next = x.interim[n+1]
+		}
+		if !next.validHTTPStatus() && !next.missingFinalSpace() {
+			sub.uncertain("R9112-6.3-01.02", "No recognizable next status line")
+			sub.uncertain("R9110-15.2-01.02", "No recognizable next status line")
+			continue
+		}
 		sub.check("R9112-6.3-01.02", "Next response immediately follows interim headers", "Next status line parsed", true)
 		sub.check("R9110-15.2-01.02", "No content before the next response", "Next status line parsed", true)
 	}
 	// RFC 9112 section 9.2. A switch is not an ordinary final response.
-	if len(x.interim) > 0 && x.code >= 200 && x.code <= 599 {
+	if len(x.interim) > 0 && x.code >= 200 && x.code <= 599 && (x.validHTTPStatus() || x.missingFinalSpace()) {
 		a.check("R9112-9.2-01.01", "Interim responses precede final status", x.line, true)
 	}
 }
@@ -85,10 +94,8 @@ func (a audit) response(x observation, method string, legacy bool) {
 	switch {
 	case method == "HEAD":
 		a.emptyResponse(x, method, "R9112-6.3-01.01")
-	case x.code == 204:
-		a.emptyResponse(x, method, "R9112-6.3-01.03")
-	case x.code == 304:
-		a.emptyResponse(x, method, "R9112-6.3-01.04")
+	case x.code == 204 || x.code == 304:
+		a.bodylessGET(x)
 	default:
 		a.responseBody(x, method, te)
 	}
@@ -176,7 +183,10 @@ func (a audit) metadata(m message, hasClock *bool) {
 				allow = append(allow, strings.TrimSpace(method))
 			}
 		}
-		known := a.scenario != "sample" && a.scenario != "get" && a.r.Scopes[a.i].Mode == "http"
+		// RFC 9110 section 15.5.6. A file GET establishes no methods on
+		// the separate missing-resource control or the server-wide target.
+		scope := a.r.Scopes[a.i]
+		known := scope.Mode == "http" && a.scenario != "get" && m.target != "" && m.target == scope.Path
 		a.check("R9110-10.2.1-01.01", "Allow lists the supported methods on 405", fmt.Sprintf("%d methods, GET support established: %t", len(allow), known), len(allow) > 0 && (!known || slices.Contains(allow, "GET")))
 	}
 	a.lengthGrammar(m.fields)
@@ -269,6 +279,14 @@ func (a audit) responseConnection(x observation, method string, legacy bool) {
 			a.check("R9112-9.3-02.03", "No persistence without HTTP/1.0 keep-alive", "Connection ended", true)
 		}
 	}
+}
+
+func (a audit) bodylessGET(x observation) {
+	id := "R9112-6.3-01.03"
+	if x.code == 304 {
+		id = "R9112-6.3-01.04"
+	}
+	a.emptyResponse(x, "GET", id)
 }
 
 func (a audit) emptyResponse(x observation, method, empty string) {

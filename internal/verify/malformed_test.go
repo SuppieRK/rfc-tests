@@ -15,18 +15,23 @@ import (
 	"golang.org/x/net/http2/hpack"
 )
 
-// RFC 9113 sections 8.1.1 to 8.3. The standard server refuses each request,
-// either with a stream error or with 400.
+// RFC 9113 sections 8.1.1 to 8.5. Pin both the refusals and the
+// malformed pseudo-fields that the standard server passes to its handler.
 func TestMalformedRequestsRefused(t *testing.T) {
 	for _, secure := range []bool{false, true} {
 		target, opt := http2Fixture(t, "http2", secure, staticRepresentation)
 		r := evaluate(t, target, opt)
 		for _, tc := range malformedFor("http2") {
-			expectRule(t, r, tc.id2, tc.name, "pass")
+			want := "pass"
+			switch tc.name {
+			case "invalid-method", "authority-space", "path-fragment", "path-space":
+				want = "fail"
+			}
+			expectRule(t, r, tc.id2, tc.name, want)
 		}
 		expectRule(t, r, "R9113-8.1.1-02.01", "missing-path", "pass")
 		expectRule(t, r, "R9113-6.2-02.01", "headers-padding", "fail")
-		if !r.Complete || r.Violations["RFC"] != 1 {
+		if !r.Complete || r.Violations["RFC"] != 2 {
 			t.Fatalf("secure %v, complete %v, violations %v", secure, r.Complete, r.Violations)
 		}
 	}
@@ -62,6 +67,8 @@ func expectRejectedFields(t *testing.T, r Report, protocol string) {
 		{"R9113-8.2.2-02.01", "R9114-4.2-04.01", "keep-alive upgrade proxy-connection"},
 		{"R9113-8.3-02.01", "R9114-4.3-03.01", "unknown-pseudo"},
 		{"R9113-8.3.1-02.01", "R9114-4.3.1-01.01", "duplicate-method duplicate-scheme duplicate-path missing-method missing-scheme empty-path"},
+		{requiredPseudoRule2, requiredPseudoRule3, "authority-userinfo authority-space empty-scheme invalid-scheme path-fragment path-relative path-space path-control empty-method invalid-method"},
+		{"R9113-8.5-01.01", "R9114-4.4-01.01", "connect-scheme-path"},
 	} {
 		id := tc.id2
 		if protocol == "http3" {
@@ -159,13 +166,18 @@ func TestMalformedRequestsRefusedHTTP3(t *testing.T) {
 	target, opt := http3Fixture(t, "http3", staticRepresentation)
 	r := evaluate(t, target, opt)
 	for _, tc := range malformedFor("http3") {
-		if !tc.undetected {
-			expectRule(t, r, tc.id3, tc.name, "pass")
+		if tc.undetected {
+			continue
 		}
+		want := "pass"
+		if tc.name == "path-fragment" || tc.name == "path-space" {
+			want = "fail"
+		}
+		expectRule(t, r, tc.id3, tc.name, want)
 	}
 	expectRule(t, r, "R9114-4.1.2-01.01", "get", "pass")
 	expectRule(t, r, "R9114-4.1.2-03.01", "missing-path", "pass")
-	expectSamplePushFailures(t, r)
+	expectSampleHTTP3Failures(t, r)
 }
 
 // Answer each request with the file and declare a different length.
@@ -191,6 +203,7 @@ func TestMalformedRequestsServedHTTP3(t *testing.T) {
 	expectRule(t, r, "R9114-4.3-04.01", "pseudo-trailer", "warning")
 	expectRule(t, r, "R9114-10.3-03.01", "empty-name", "fail")
 	expectRule(t, r, "R9114-4.3.1-01.01", "missing-authority", "fail")
+	expectRule(t, r, requiredPseudoRule3, "empty-authority", "fail")
 	expectRejectedFields(t, r, "http3")
 	for _, tc := range malformedFor("http3") {
 		expectRule(t, r, tc.id3, tc.name, tc.served("http3"))
@@ -255,14 +268,18 @@ func malformedReply3(t *testing.T, reply func(*quic.Stream)) Report {
 }
 
 // RFC 9113 sections 8.2.1 and 8.6. A rejection is still an HTTP response.
+func readFixtureFields2(f *http2.Framer) ([]hpack.HeaderField, error) {
+	block, err := fixtureBlock2(f)
+	if err != nil {
+		return nil, err
+	}
+	return hpack.NewDecoder(4096, nil).DecodeFull(block)
+}
+
 func keepAliveReply(t *testing.T, reply func(*http2.Framer) error) Report {
 	t.Helper()
 	s := wireServer(t, func(f *http2.Framer, _ net.Conn) error {
-		block, err := fixtureBlock2(f)
-		if err != nil {
-			return err
-		}
-		fields, err := hpack.NewDecoder(4096, nil).DecodeFull(block)
+		fields, err := readFixtureFields2(f)
 		if err != nil {
 			return err
 		}
@@ -437,4 +454,47 @@ func TestBlockedQPACKResponse(t *testing.T) {
 	expectRule(t, r, "R9204-2.1.2-02.01", "connection-field", "fail")
 	expectRule(t, r, "R9204-2.1.2-02.01", "get", "pass")
 	expectRule(t, r, "R9000-4.5-03.01", "get", "pass")
+}
+
+// RFC 9530 section 2. A refusal still has independently checkable content.
+func TestRejectionDigest(t *testing.T) {
+	r := keepAliveReply(t, func(f *http2.Framer) error { return writeWireResponse(f, "bad-digest") })
+	expectRule(t, r, "R9530-2-01.01", "keep-alive", "fail")
+}
+
+// RFC 9110 section 15.5.6. A control GET establishes no methods on a
+// different authority or on the authority-form target of plain CONNECT.
+func TestMalformedTargetAllow(t *testing.T) {
+	s := wireServer(t, func(f *http2.Framer, _ net.Conn) error {
+		fields, err := readFixtureFields2(f)
+		if err != nil {
+			return err
+		}
+		pseudo := map[string]string{}
+		for _, field := range fields {
+			pseudo[field.Name] = field.Value
+		}
+		if pseudo[":authority"] != "bad host" && pseudo[":method"] != "CONNECT" {
+			return writeWireResponse(f, "valid")
+		}
+		if pseudo[":scheme"] == "" || pseudo[":path"] == "" || pseudo[":protocol"] != "" {
+			t.Errorf("unexpected request %v", pseudo)
+		}
+		if err = f.WriteSettings(); err != nil {
+			return err
+		}
+		h, err := requestHeaders2([]wireField{{":status", "405"}, {"allow", "POST"}}, true)
+		if err != nil {
+			return err
+		}
+		h.EndStream = true
+		return f.WriteHeaders(h)
+	})
+	defer s.Close()
+	r := evaluate(t, protocolTarget(t, s, "http2", "HTTP/2"), Options{})
+	for _, name := range []string{"authority-space", "connect-scheme-path"} {
+		expectRule(t, r, "R9110-10.2.1-01.01", name, "pass")
+	}
+	expectScenarioGap(t, r, requiredPseudoRule2, "authority-space", "unobservable")
+	expectScenarioGap(t, r, "R9113-8.5-01.01", "connect-scheme-path", "unobservable")
 }

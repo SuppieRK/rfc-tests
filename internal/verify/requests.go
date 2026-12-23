@@ -24,6 +24,7 @@ const (
 	asteriskFormRule        = "R9112-3.2.4-01.01"
 	persistenceRule         = "R9112-9.3-01.01"
 	pipelineOrderRule       = "R9112-9.3.2-02.01"
+	higherMinorRule         = "R9110-6.2-01.01"
 	invalidTargetRule       = "R9112-3.2-02.01"
 	requestLineEnd          = " HTTP/1.1\r\n"
 	invalidLengthRule       = "R9112-6.3-07.01"
@@ -53,6 +54,7 @@ func (r *Report) checkRequests(ctx context.Context, o Options, i int, j contract
 		reason := "fresh control GET: " + err.Error()
 		r.blockHead(i, reason)
 		control.block(absoluteFormRule, reason)
+		control.block(higherMinorRule, reason)
 		control.block(ifNoneMatchRule, reason)
 	} else {
 		// Positive request grammar control only. Tolerance for other separators
@@ -62,6 +64,7 @@ func (r *Report) checkRequests(ctx context.Context, o Options, i int, j contract
 		control.check("R9112-3.2.1-01.01", "Resolve this origin-form path and optional query", path, true)
 		control.check("R9110-9.1-05.01", "Demonstrate GET support", "GET 200 with matching content", true)
 		control.media(get)
+		r.checkHigherMinor(ctx, o, i, j)
 		r.checkAbsoluteForm(ctx, o, i, j, absolute)
 		r.checkHead(ctx, o, i, j, get)
 		r.checkFile(ctx, o, i, j, get)
@@ -284,7 +287,6 @@ func (a audit) inconclusiveGET(id string, x observation, reason string) {
 
 func (r *Report) checkTargets(ctx context.Context, o Options, i int, j contracts.Job, absolute string) {
 	path := j.Fixture.Path
-	r.checkTargetEscape(ctx, o, i, j, absolute)
 	// RFC 9112 sections 2.2 and 3. Recommendations produce warnings.
 	lead := audit{r, i, "initial-empty-line", "One empty CRLF before the request line"}
 	blank := o.observe(ctx, j, lead, "\r\n"+requestLine(j, "GET", path, ""), false)
@@ -298,6 +300,7 @@ func (r *Report) checkTargets(ctx context.Context, o Options, i int, j contracts
 		sep = "&"
 	}
 	base := path + sep + "q="
+	r.checkInvalidTargets(ctx, o, i, j, absolute, base)
 	if pad := 8000 - len("GET  HTTP/1.1\r\n") - len(base); pad >= 0 {
 		capacity := audit{r, i, "request-line-8000", "8000 octets including CRLF"}
 		large := o.observe(ctx, j, capacity, requestLine(j, "GET", base+strings.Repeat("x", pad), ""), false)
@@ -498,33 +501,45 @@ func (r *Report) nonPersistentResponse(i int, j contracts.Job, reply observation
 	b.recommend("R9112-9.6-01.01", "Announce intentional closure", fmt.Sprintf("Close signalled: %t", signals), signals)
 }
 
-func (r *Report) checkTargetEscape(ctx context.Context, o Options, i int, j contracts.Job, absolute string) {
+// RFC 9112 section 3.2. Compare the redirect with the encoded target
+// without following it. Preserve any query on the control file.
+func (r *Report) checkInvalidTargets(ctx context.Context, o Options, i int, j contracts.Job, absolute, queryBase string) {
 	path := j.Fixture.Path
-	// RFC 9112 section 3.2. A trailing bare percent is not a pct-encoded
-	// octet. Never follow a redirect or guess an equivalent target.
-	route, query, hasQuery := strings.Cut(path, "?")
-	suffix := ""
-	if hasQuery {
-		suffix = "?" + query
+	route, _, _ := strings.Cut(path, "?")
+	suffix := path[len(route):]
+	origin := strings.TrimSuffix(absolute, path)
+	for _, tc := range []struct{ name, evidence, target, corrected string }{
+		{"invalid-target", "Unfinished percent escape in path", route + "%" + suffix, route + "%25" + suffix},
+		{"target-fragment", "Raw fragment delimiter in request target", path + "#x", path + "%23x"},
+		{"target-query-control", "Control octet 0x01 in query", queryBase + "\x01", queryBase + "%01"},
+	} {
+		a := audit{r, i, tc.name, tc.evidence}
+		x := o.observe(ctx, j, a, requestLine(j, "GET", tc.target, ""), false)
+		a.invalidTarget(j, x, origin, tc.corrected)
 	}
-	badPath := route + "%" + suffix
-	corrected := route + "%25" + suffix
-	invalid := audit{r, i, "invalid-target", "Unfinished percent escape in path"}
-	reply := o.observe(ctx, j, invalid, requestLine(j, "GET", badPath, ""), false)
-	if reply.err != nil {
-		invalid.block(invalidTargetRule, reply.err.Error())
+}
+
+func (a audit) invalidTarget(j contracts.Job, x observation, origin, corrected string) {
+	const repair = "R9112-3.2-03.01"
+	if x.err != nil {
+		a.block(invalidTargetRule, x.err.Error())
+		a.block(repair, x.err.Error())
+		return
+	}
+	location := x.fields.Get("Location")
+	status := strconv.Itoa(x.code)
+	if x.code == 301 && location != "" && location != corrected && location != origin+corrected {
+		a.inconclusiveGET(invalidTargetRule, x, "Cannot verify equivalence of the redirect target")
 	} else {
-		location := reply.fields.Get("Location")
-		if reply.code == 301 && location != "" && location != corrected && location != strings.TrimSuffix(absolute, path)+corrected {
-			invalid.block(invalidTargetRule, "Cannot verify equivalence of the redirect target")
-		} else {
-			invalid.recommend(invalidTargetRule, "400 or 301 with corrected location", strconv.Itoa(reply.code), reply.code == 400 || reply.code == 301 && location != "")
-		}
-		if reply.code == 400 || reply.code == 301 {
-			invalid.recommend("R9112-3.2-03.01", "Avoid silent repair", strconv.Itoa(reply.code), true)
-		} else {
-			r.gap(i, "R9112-3.2-03.01", "unobservable", fmt.Sprintf("Status %d does not reveal which path was processed", reply.code))
-		}
+		a.recommend(invalidTargetRule, "400 or 301 with corrected location", status, x.code == 400 || x.code == 301 && location != "")
+	}
+	switch {
+	case x.code == 400 || x.code == 301:
+		a.recommend(repair, "Avoid silent repair", status, true)
+	case x.echoesIdentity(j):
+		a.recommend(repair, "Avoid silent repair", "200 with the control file and no redirect", false)
+	default:
+		a.inconclusiveGET(repair, x, "Status "+status+" does not reveal which target was processed")
 	}
 }
 
@@ -552,5 +567,21 @@ func (r *Report) checkTargetLimit(ctx context.Context, o Options, i int, j contr
 			return
 		}
 		a.check(targetLimitRule, "414 on target length refusal", strconv.Itoa(x.code), x.code == 414)
+	}
+}
+
+// RFC 9110 section 6.2. Repeat a successful GET with a higher minor version.
+func (r *Report) checkHigherMinor(ctx context.Context, o Options, i int, j contracts.Job) {
+	const want = "Process HTTP/1.2 as the highest supported HTTP/1.x version"
+	a := audit{r, i, "higher-minor", "Repeat the control GET with HTTP/1.2"}
+	line := strings.Replace(requestLine(j, "GET", j.Fixture.Path, ""), requestLineEnd, " HTTP/1.2\r\n", 1)
+	x := o.observe(ctx, j, a, line, false)
+	switch {
+	case x.echoesIdentity(j):
+		a.recommend(higherMinorRule, want, "200 with the control file", true)
+	case x.code == 400 || x.code == 505:
+		a.recommend(higherMinorRule, want, strconv.Itoa(x.code), false)
+	default:
+		a.inconclusiveGET(higherMinorRule, x, "Could not confirm how the higher minor version was handled")
 	}
 }

@@ -1,6 +1,7 @@
 package verify
 
 import (
+	"bufio"
 	"bytes"
 	"io"
 	"net"
@@ -180,13 +181,13 @@ func TestHeaderCasesGzipCaptureLimit(t *testing.T) {
 // alternate literal encoding. The application still handles repeated tags.
 func TestLiteralHPACKRejection(t *testing.T) {
 	r := codingOrigin2(t, false)
-	expectRule(t, r, "R7541-6.2.1-01.01", "hpack-incremental", "fail")
+	expectScenarioGap(t, r, "R7541-6.2.1-01.01", "hpack-incremental", "unobservable")
 	expectRule(t, r, "R7541-6.2.2-01.01", "hpack-literal", "fail")
-	expectRule(t, r, "R7541-6.2.3-01.01", "hpack-never", "fail")
-	expectRule(t, r, "R7541-5.2-04.01", "hpack-huffman", "fail")
-	expectRule(t, r, "R7541-6.3-02.01", "hpack-zero", "fail")
-	expectRule(t, r, "R9113-6.10-02.01", "hpack-continuation", "fail")
-	expectRule(t, r, "R9113-6.2-03.01", "hpack-padded-priority", "fail")
+	expectScenarioGap(t, r, "R7541-6.2.3-01.01", "hpack-never", "unobservable")
+	expectScenarioGap(t, r, "R7541-5.2-04.01", "hpack-huffman", "unobservable")
+	expectScenarioGap(t, r, "R7541-6.3-02.01", "hpack-zero", "unobservable")
+	expectScenarioGap(t, r, "R9113-6.10-02.01", "hpack-continuation", "unobservable")
+	expectScenarioGap(t, r, "R9113-6.2-03.01", "hpack-padded-priority", "unobservable")
 }
 
 func TestIndexedHPACKRejection(t *testing.T) {
@@ -239,6 +240,21 @@ func codingReply2(f *http2.Framer, id uint32, status int) error {
 }
 
 func TestLiteralQPACKRejection(t *testing.T) {
+	r := qpackOrigin(t, false)
+	expectScenarioGap(t, r, "R9204-4.5.2-01.01", "qpack-static", "unobservable")
+	expectScenarioGap(t, r, "R9204-4.5.4-01.01", "qpack-name", "unobservable")
+	expectRule(t, r, "R9204-4.5.6-01.01", "qpack-literal", "fail")
+}
+
+func TestQPACKVariantRejection(t *testing.T) {
+	r := qpackOrigin(t, true)
+	expectRule(t, r, "R9204-4.5.6-01.01", "qpack-literal", "pass")
+	expectRule(t, r, "R9204-4.5.2-01.01", "qpack-static", "fail")
+	expectRule(t, r, "R9204-4.5.4-01.01", "qpack-name", "fail")
+}
+
+func qpackOrigin(t *testing.T, acceptLiteral bool) Report {
+	t.Helper()
 	target, opt := rawHTTP3Fixture(t, "http3", func(t *testing.T, c *quic.Conn) {
 		s, err := c.AcceptStream(t.Context())
 		if err != nil {
@@ -249,20 +265,18 @@ func TestLiteralQPACKRejection(t *testing.T) {
 		if err != nil {
 			return
 		}
-		status := codingStatus3(data)
+		status := codingStatus3(data, acceptLiteral)
 		if writeFields3(s, []hpack.HeaderField{{Name: ":status", Value: status}, {Name: "etag", Value: "\"v1\""}}) == nil && status == "200" {
 			_, _ = io.WriteString(s, "\x00\x0a"+identity)
 		}
 	})
 	opt.Timeout = 500 * time.Millisecond
-	r := evaluate(t, target, opt)
-	expectRule(t, r, "R9204-4.5.2-01.01", "qpack-static", "fail")
-	expectRule(t, r, "R9204-4.5.4-01.01", "qpack-name", "fail")
-	expectRule(t, r, "R9204-4.5.6-01.01", "qpack-literal", "fail")
+	return evaluate(t, target, opt)
 }
 
-func codingStatus3(data []byte) string {
-	if bytes.Contains(data, []byte(":scheme")) {
+func codingStatus3(data []byte, acceptLiteral bool) string {
+	plain := bytes.Contains(data, []byte(":method")) && bytes.Contains(data, []byte("if-none-match"))
+	if bytes.Contains(data, []byte(":scheme")) && (!acceptLiteral || !plain) {
 		return "400"
 	}
 	r := bytes.NewReader(data)
@@ -304,4 +318,95 @@ func conditionalReply2(f *http2.Framer, block []byte, indexed bool) error {
 		}
 	}
 	return codingReply2(f, 1, 200)
+}
+
+// RFC 9110 section 15.4.5. Both streams are conditional GETs, so both
+// responses must carry the ETag sent with the corresponding 200.
+func TestFirstHPACKResponse(t *testing.T) {
+	server := wireServer(t, func(f *http2.Framer, _ net.Conn) error {
+		block, err := fixtureBlock2(f)
+		if err != nil {
+			return nil
+		}
+		if err = f.WriteSettings(); err != nil {
+			return err
+		}
+		if !bytes.Contains(block, []byte("\x40\x0dif-none-match")) {
+			return conditionalReply2(f, block, true)
+		}
+		if err = f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndHeaders: true, EndStream: true, BlockFragment: []byte{0x8b}}); err != nil {
+			return nil
+		}
+		return validSecondResponse(f)
+	})
+	defer server.Close()
+	r := evaluate(t, protocolTarget(t, server, "http2", "HTTP/2"), Options{Timeout: 500 * time.Millisecond})
+	expectRule(t, r, "R9110-15.4.5-06.01", "hpack-dynamic-first", "fail")
+	expectRule(t, r, "R9110-15.4.5-06.01", dynamicHPACK, "pass")
+}
+
+func validSecondResponse(f *http2.Framer) error {
+	for {
+		frame, err := f.ReadFrame()
+		if err != nil {
+			return nil
+		}
+		if h, ok := frame.(*http2.HeadersFrame); ok && h.StreamID == 3 {
+			return codingReply2(f, 3, 304)
+		}
+	}
+}
+
+func TestSilentCodingVariant(t *testing.T) {
+	server := wireServer(t, func(f *http2.Framer, _ net.Conn) error {
+		block, err := fixtureBlock2(f)
+		if err != nil {
+			return nil
+		}
+		if err = f.WriteSettings(); err != nil {
+			return err
+		}
+		if bytes.Contains(block, []byte("\x10\x0dif-none-match")) {
+			for {
+				if _, err := f.ReadFrame(); err != nil {
+					return nil
+				}
+			}
+		}
+		return conditionalReply2(f, block, true)
+	})
+	defer server.Close()
+	r := evaluate(t, protocolTarget(t, server, "http2", "HTTP/2"), Options{Timeout: 500 * time.Millisecond})
+	expectScenarioGap(t, r, "R7541-6.2.3-01.01", "hpack-never", "blocked")
+}
+
+// The origin accepts the plain literal control. Only the changes to the
+// conditional field representation or frame layout trigger rejection.
+func TestHPACKVariantRejection(t *testing.T) {
+	server := wireOrigin(t, func(f *http2.Framer, _ net.Conn, in *bufio.Reader) error {
+		header, err := in.Peek(5)
+		if err != nil || header[3] != byte(http2.FrameHeaders) {
+			return nil
+		}
+		flags := http2.Flags(header[4])
+		block, err := fixtureBlock2(f)
+		if err != nil || len(block) == 0 {
+			return nil
+		}
+		if err = f.WriteSettings(); err != nil {
+			return err
+		}
+		plain := flags.Has(http2.FlagHeadersEndHeaders) && !flags.Has(http2.FlagHeadersPadded) &&
+			block[0] == 0 && bytes.Contains(block, []byte("\x00\x0dif-none-match"))
+		return conditionalReply2(f, block, plain)
+	})
+	defer server.Close()
+	r := evaluate(t, protocolTarget(t, server, "http2", "HTTP/2"), Options{Timeout: 500 * time.Millisecond})
+	expectRule(t, r, "R7541-6.2.2-01.01", "hpack-literal", "pass")
+	expectRule(t, r, "R7541-6.2.1-01.01", "hpack-incremental", "fail")
+	expectRule(t, r, "R7541-6.2.3-01.01", "hpack-never", "fail")
+	expectRule(t, r, "R7541-5.2-04.01", "hpack-huffman", "fail")
+	expectRule(t, r, "R7541-6.3-02.01", "hpack-zero", "fail")
+	expectRule(t, r, "R9113-6.10-02.01", "hpack-continuation", "fail")
+	expectRule(t, r, "R9113-6.2-03.01", "hpack-padded-priority", "fail")
 }

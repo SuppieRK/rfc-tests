@@ -416,9 +416,11 @@ func checkPackagedViolations(t *testing.T, r verify.Report) {
 	// RFC 9110 section 6.6.1. The clock-enabled Go origin omits
 	// Date on these 400 responses before dispatch to a handler.
 	for _, scenario := range []string{
-		"invalid-target", "initial-empty-line", "missing-host", "absolute-no-host",
+		"invalid-target", "target-query-control", "initial-empty-line", "missing-host", "absolute-no-host",
 		"absolute-duplicate-host", "absolute-invalid-host", "duplicate-host", "host-userinfo",
 		"host-slash", "invalid-host", "space-before-colon", "missing-colon",
+		"plus-length", "negative-length", "underscore-length", "invalid-length",
+		"differing-lengths", "differing-length-list",
 	} {
 		want[scenario] = [2]string{"R9110-6.6.1-01.01", "Status 400, Date present false"}
 	}

@@ -125,7 +125,7 @@ func (f *fileChecks) exactCondition(ctx context.Context, name, id, line string, 
 	a := f.audit(name, "GET using "+name+" spelling")
 	req := requestLine(f.job, "GET", f.job.Fixture.Path, line+"\r\n")
 	x := f.options.observe(ctx, f.job, a, req, false)
-	f.notModified(a, x, true)
+	f.notModified(a, f.control, x, true)
 	f.conditionalResult(a, id, x, want)
 }
 
@@ -146,6 +146,18 @@ func rejectedVariant(status int) bool {
 
 // A missing response blocks the check. A received response can still
 // leave the behavior unobservable (for example, changed validators).
+// Compare a variant only when the status can be attributed to this request.
+func (a audit) unavailable(id string, x observation) bool {
+	if a.missingResponse(id, x) || a.limitedRequest(id, x.code) {
+		return true
+	}
+	if x.err != nil {
+		a.block(id, "No usable response to the request")
+		return true
+	}
+	return false
+}
+
 func (a audit) missingResponse(id string, x observation) bool {
 	if x.err == nil || x.code != 0 {
 		return false

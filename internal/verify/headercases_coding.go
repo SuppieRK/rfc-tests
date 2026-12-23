@@ -53,7 +53,7 @@ func (f *fileChecks) negotiated(ctx context.Context, a audit, value string, part
 	if err == nil && (len(x.data) > limit || !x.streamFIN) {
 		err = io.ErrUnexpectedEOF
 	}
-	return observation{version: x.protocol, code: x.status, fields: x.fields, body: x.data, err: err, hasClock: j.Fixture.HasClock}
+	return x.observation(err, j.Fixture.HasClock)
 }
 
 func (f *fileChecks) gzipFile(x observation) []byte {

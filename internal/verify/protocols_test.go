@@ -237,6 +237,7 @@ func TestHTTP2(t *testing.T) {
 		}
 		expectRule(t, r, headLength, "head", "fail")
 		expectRule(t, r, noBody, "head", "pass")
+		expectRule(t, r, requiredPseudoRule2, "authority-space", "fail")
 		expectRule(t, r, "R9113-3.4-02.01", "head", "pass")
 		expectRule(t, r, "R9113-6.7-02.01", "ping", "pass")
 	}
@@ -251,7 +252,7 @@ func serveHTTP2File(t *testing.T, w http.ResponseWriter, q *http.Request, calls 
 	if q.UserAgent() != "rfc-tests" {
 		t.Error("inconsistent selection", q.Method, q.UserAgent())
 	}
-	if q.ProtoMajor != 2 || !strings.EqualFold(q.Host, "app.example.test") {
+	if q.ProtoMajor != 2 || (!strings.EqualFold(q.Host, "app.example.test") && q.Host != "bad host") {
 		t.Error(q.Proto, q.Host)
 	}
 	if q.Header.Get("If-None-Match") == "*" {
@@ -398,6 +399,10 @@ func TestHTTP3AndSSE(t *testing.T) {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
+		if q.Method == "OPTIONS" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		w.Header().Set("Content-Length", "10")
 		if q.Method == "GET" {
 			writeFixture(t, w, identity)
@@ -407,7 +412,7 @@ func TestHTTP3AndSSE(t *testing.T) {
 	target.Suites["sse"] = []contracts.Fixture{{Endpoint: b.ID, Path: "/events", Sample: "finite"}}
 	opt.Wait = 2 * time.Second
 	r := evaluate(t, target, opt)
-	expectSamplePushFailures(t, r)
+	expectSampleHTTP3Failures(t, r)
 	if r.ExitCode() != 1 || streams.Load() != 1 || len(r.Scopes) != 2 {
 		t.Fatal(r.Scopes, r.Gaps)
 	}
@@ -419,15 +424,17 @@ func TestHTTP3AndSSE(t *testing.T) {
 	expectRule(t, r, "SSE-06", "event-stream", "pass")
 }
 
-// RFC 9114 sections 7.2.3, 7.2.5 and 7.2.7. The pinned sample
-// accepts all three push frames on the request stream.
-func expectSamplePushFailures(t *testing.T, r Report) {
+// RFC 9114 sections 4.3.1, 7.2.3, 7.2.5 and 7.2.7. The pinned sample
+// accepts two invalid paths and three push frames on the request stream.
+func expectSampleHTTP3Failures(t *testing.T, r Report) {
 	t.Helper()
 	expectRule(t, r, "R9114-7.2.5-01.01", "client-push-promise", "fail")
 	expectRule(t, r, "R9114-7.2.7-01.01", "request-max-push-id", "fail")
 	expectRule(t, r, "R9114-7.2.3-01.01", "request-cancel-push", "fail")
 
-	if !r.Complete || r.Violations["RFC"] != 3 {
+	expectRule(t, r, requiredPseudoRule3, "path-fragment", "fail")
+	expectRule(t, r, requiredPseudoRule3, "path-space", "fail")
+	if !r.Complete || r.Violations["RFC"] != 4 {
 		t.Fatalf("complete %v, violations %v, gaps %v", r.Complete, r.Violations, r.Gaps)
 	}
 }
@@ -922,6 +929,8 @@ func writeWireBody(f *http2.Framer, name string) error {
 
 func wireResponseFields(name string) []hpack.HeaderField {
 	switch name {
+	case "bad-digest":
+		return []hpack.HeaderField{{Name: ":status", Value: "400"}, {Name: "content-digest", Value: "sha-256=:AAAA:"}}
 	case "short-rejection":
 		return []hpack.HeaderField{{Name: ":status", Value: "400"}, {Name: "content-length", Value: "12"}}
 	case "bad-rejection":
@@ -931,6 +940,10 @@ func wireResponseFields(name string) []hpack.HeaderField {
 	case "101", "205", "600":
 		return []hpack.HeaderField{{Name: ":status", Value: name}}
 	}
+	return wireOKFields(name)
+}
+
+func wireOKFields(name string) []hpack.HeaderField {
 	var fields []hpack.HeaderField
 	if name == "order" {
 		fields = append(fields, hpack.HeaderField{Name: "x-before", Value: "1"})

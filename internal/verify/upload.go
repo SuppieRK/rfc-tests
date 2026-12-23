@@ -195,7 +195,7 @@ func (o Options) streamUpload(ctx context.Context, j contracts.Job, a audit, c u
 	if err == nil && (!x.streamFIN || len(x.data) > 4096) {
 		err = errors.New("incomplete multipart response")
 	}
-	return observation{version: x.protocol, code: x.status, fields: x.fields, body: x.data, err: err, hasClock: j.Fixture.HasClock}
+	return x.observation(err, j.Fixture.HasClock)
 }
 
 func uploadPartChange(name, id, old, replacement string) uploadCase {

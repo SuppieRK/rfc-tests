@@ -413,7 +413,16 @@ func TestMalformedFollowupInterim(t *testing.T) {
 
 func followupOrigin(t *testing.T, status string) Report {
 	t.Helper()
+	return reuseOrigin(t, status, false)
+}
+
+func reuseOrigin(t *testing.T, status string, mixedOnly bool) Report {
+	t.Helper()
 	return publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if mixedOnly && q.Header.Get("Connection") != "Close" {
+			serveIdentity(w, q)
+			return
+		}
 		if q.Method != "GET" || !q.Close || q.ProtoMinor != 1 || q.RequestURI != "/file" || len(q.Header) > 2 {
 			serveIdentity(w, q)
 			return
@@ -493,4 +502,18 @@ func checkSplitReply(t *testing.T, end string) {
 	expectRule(t, r, "R9112-9.6-02.01", "request-after-close", "fail")
 	expectRule(t, r, "R9112-9.6-04.01", "request-after-close", "fail")
 	expectScenarioGap(t, r, "R9112-9.6-02.02", "request-after-close", "unobservable")
+}
+
+// RFC 9112 section 6.3. EOF does not supply a successor to a 1xx response.
+func TestUnfinishedInterimResponse(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.Method == "OPTIONS" && q.RequestURI == "/file" {
+			raw(t, w, "HTTP/1.1 100 Continue\r\n\r\n")
+			return
+		}
+		serveIdentity(w, q)
+	})
+	for _, id := range []string{"R9112-6.3-01.02", "R9110-15.2-01.02"} {
+		expectScenarioGap(t, r, id, "options-control-interim-1", "unobservable")
+	}
 }

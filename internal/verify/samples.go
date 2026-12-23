@@ -33,6 +33,13 @@ func (r *Report) sampleHeaders(i int, j contracts.Job, x exchange) {
 	if res := x.firstHTTP1; res != nil {
 		a.interimResponses(*res)
 		a.headers(res.message, j.Fixture.HasClock)
+		// RFC 9110 sections 15.3.5, 15.3.6 and 15.4.5.
+		switch res.code {
+		case 204, 304:
+			a.bodylessGET(*res)
+		case 205:
+			a.resetContent(*res)
+		}
 		a.knownContent(*res)
 		return
 	}
