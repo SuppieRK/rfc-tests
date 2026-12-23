@@ -1,6 +1,7 @@
 package verify
 
 import (
+	"bufio"
 	"net"
 	"testing"
 
@@ -10,7 +11,7 @@ import (
 // Send a server frame on the same connection as a normal file response.
 func serverFrameReport(t *testing.T, send func(*http2.Framer) error) Report {
 	t.Helper()
-	s := wireServer(t, func(f *http2.Framer, _ net.Conn) error {
+	s := wireServer(t, func(f *http2.Framer, c net.Conn) error {
 		if _, err := f.ReadFrame(); err != nil {
 			return err
 		}
@@ -20,10 +21,17 @@ func serverFrameReport(t *testing.T, send func(*http2.Framer) error) Report {
 		if err := f.WriteSettingsAck(); err != nil {
 			return err
 		}
-		if err := send(f); err != nil {
+		// The client may close as soon as it sees the invalid frame.
+		// Flush it together with the file, so a later write cannot race that close.
+		out := bufio.NewWriter(c)
+		reply := http2.NewFramer(out, nil)
+		if err := send(reply); err != nil {
 			return err
 		}
-		if err := writeWireBody(f, "valid"); err != nil {
+		if err := writeWireBody(reply, "valid"); err != nil {
+			return err
+		}
+		if err := out.Flush(); err != nil {
 			return err
 		}
 		return replyToNextPing(f)
