@@ -52,7 +52,7 @@ func (o Options) reflected(ctx context.Context, j contracts.Job, fields, trailer
 }
 
 func (o Options) reflectReady(ctx context.Context, j contracts.Job, s *Scope) {
-	field := wireField{"x-example", "normal"}
+	field := wireField{exampleField, "normal"}
 	if j.Fixture.Mode == "cookie" {
 		field = wireField{"cookie", cookieValue}
 	}
@@ -93,8 +93,8 @@ func (r *Report) checkFramedField(ctx context.Context, o Options, i int, j contr
 		name, id, want   string
 		fields, trailers []wireField
 	}{
-		{"opaque-field", "R9112-1.2-02.01", "\x80", []wireField{{"x-example", "\x80"}}, nil},
-		{"trailer-as-header", "R9112-7.1.2-01.01", "", []wireField{{"trailer", "x-example"}}, []wireField{{"x-example", "trailer-only"}}},
+		{"opaque-field", "R9112-1.2-02.01", "\x80", []wireField{{exampleField, "\x80"}}, nil},
+		{"trailer-as-header", "R9112-7.1.2-01.01", "", []wireField{{"trailer", exampleField}}, []wireField{{exampleField, "trailer-only"}}},
 	} {
 		a := audit{r, i, tc.name, "X-Example on the field echo route"}
 		x, err := o.reflected(ctx, j, tc.fields, tc.trailers)

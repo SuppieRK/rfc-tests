@@ -6,12 +6,14 @@ import (
 	"strings"
 )
 
+const testExtensionField = "x-rfc-tests"
+
 func (f *fileChecks) extensionCases(ctx context.Context) {
 	for _, tc := range []struct{ name, id, field, value, severity string }{
-		{"unknown-field", "R9110-5.1-06.01", "x-rfc-tests", "1", "warning"},
+		{"unknown-field", "R9110-5.1-06.01", testExtensionField, "1", "warning"},
 		{"token-field", "R9110-5.1-03.01", "x!#$%&'*+-.^_\x60|~1", "1", "fail"},
-		{"empty-field", "R9110-5.5-02.01", "x-rfc-tests", "", "fail"},
-		{"opaque-field", "R9110-5.5-04.01", "x-rfc-tests", "\x80", "warning"},
+		{"empty-field", "R9110-5.5-02.01", testExtensionField, "", "fail"},
+		{"opaque-field", "R9110-5.5-04.01", testExtensionField, "\x80", "warning"},
 		{"unknown-preference", "R7240-2-01.01", "prefer", "rfc-tests-unknown", "fail"},
 	} {
 		a := f.audit(tc.name, "GET with "+tc.field+" "+strconv.QuoteToASCII(tc.value))

@@ -8,6 +8,7 @@ import (
 )
 
 const (
+	ifMatch          = "if-match"
 	caseNameRule     = "R9110-5.1-01.01"
 	repeatedListRule = "R9110-5.3-02.01"
 	emptyMemberRule  = "R9110-5.6.1-01.01"
@@ -75,8 +76,8 @@ func (f *fileChecks) tagListValues(ctx context.Context, tag, n string, ok bool) 
 		{"if-none-match-leading-empty", emptyMemberRule, ifNoneMatch, ", " + tag, ""},
 		{"if-none-match-trailing-empty", emptyMemberRule, ifNoneMatch, tag + " ,", ""},
 		{"if-none-match-quoted-comma", "R9110-8.8.3-02.01", ifNoneMatch, comma + ", " + tag, ""},
-		{"if-match-second", matchRule, "if-match", n + ", " + tag, ""},
-		{"if-match-lines", repeatedListRule, "if-match", n, tag},
+		{"if-match-second", matchRule, ifMatch, n + ", " + tag, ""},
+		{"if-match-lines", repeatedListRule, ifMatch, n, tag},
 	} {
 		fields := []wireField{{tc.field, tc.value}}
 		if tc.second != "" {
@@ -84,7 +85,7 @@ func (f *fileChecks) tagListValues(ctx context.Context, tag, n string, ok bool) 
 		}
 		a := f.audit(tc.name, fmt.Sprintf("GET with %d %s field lines", len(fields), tc.field))
 		want := 304
-		if tc.field == "if-match" {
+		if tc.field == ifMatch {
 			if !f.matchControl || strings.HasPrefix(tag, "W/") {
 				a.uncertain(tc.id, "No strong tag with a successful If-Match control")
 				continue
@@ -109,7 +110,7 @@ func (f *fileChecks) tagSpellings(ctx context.Context, tag, n string, ok bool) {
 		}
 	}
 	if f.matchControl {
-		f.casePair(ctx, "if-match", n, 412)
+		f.casePair(ctx, ifMatch, n, 412)
 	}
 }
 

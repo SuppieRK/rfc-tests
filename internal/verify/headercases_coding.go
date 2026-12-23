@@ -12,7 +12,10 @@ import (
 	"strings"
 )
 
-const gzipWeights = "R9110-12.5.3-12.01"
+const (
+	gzipWeights = "R9110-12.5.3-12.01"
+	gzipAlias   = "x-gzip"
+)
 
 // Replace the default identity field instead of appending to it. Keep
 // compressed input and decoded output bounded independently.
@@ -54,7 +57,7 @@ func (f *fileChecks) negotiated(ctx context.Context, a audit, value string, part
 }
 
 func (f *fileChecks) gzipFile(x observation) []byte {
-	if x.err != nil || x.code != 200 || !slices.Equal(list(x.fields, "Content-Encoding"), []string{"gzip"}) {
+	if x.err != nil || x.code != 200 || !slices.Equal(list(x.fields, contentEncoding), []string{"gzip"}) {
 		return nil
 	}
 	limit := int(captureLimit(f.job))
@@ -112,7 +115,7 @@ func (f *fileChecks) compareGzipTag(c observation) {
 
 func (f *fileChecks) encodingVariants(ctx context.Context) {
 	for _, tc := range []struct{ name, value string }{
-		{"gzip-upper", "GZIP"}, {"gzip-alias", "x-gzip"}, {"gzip-zero", "gzip;q=0"}, {"gzip-zero-uppercase-q", "gzip;Q=0"}, {"gzip-zero-space", "gzip ; q=0"}, {"gzip-zero-decimal", "gzip;q=0.000"}, {"gzip-empty", ""},
+		{"gzip-upper", "GZIP"}, {"gzip-alias", gzipAlias}, {"gzip-zero", "gzip;q=0"}, {"gzip-zero-uppercase-q", "gzip;Q=0"}, {"gzip-zero-space", "gzip ; q=0"}, {"gzip-zero-decimal", "gzip;q=0.000"}, {"gzip-empty", ""},
 	} {
 		b := f.audit(tc.name, "Accept-Encoding "+strconv.Quote(tc.value)+" after matching gzip response")
 		x := f.negotiated(ctx, b, tc.value, false)
@@ -131,17 +134,17 @@ func codingRule(value string) string {
 	switch value {
 	case "GZIP":
 		id = "R9110-8.4.1-03.01"
-	case "x-gzip":
+	case gzipAlias:
 		id = "R9110-8.4.1.3-01.01"
 	}
 	return id
 }
 
 func (f *fileChecks) codingResult(b audit, x observation, value, id string) {
-	codings := list(x.fields, "Content-Encoding")
-	seen := fmt.Sprintf("Status %d, %d coding tokens, gzip present: %t", x.code, len(codings), slices.Contains(codings, "gzip") || slices.Contains(codings, "x-gzip"))
+	codings := list(x.fields, contentEncoding)
+	seen := fmt.Sprintf("Status %d, %d coding tokens, gzip present: %t", x.code, len(codings), slices.Contains(codings, "gzip") || slices.Contains(codings, gzipAlias))
 	switch value {
-	case "GZIP", "x-gzip":
+	case "GZIP", gzipAlias:
 		if rejectedVariant(x.code) || x.code == 406 || x.echoesIdentity(f.job) || f.gzipFile(x) != nil {
 			if value == "GZIP" {
 				b.check(id, "Accept uppercase GZIP", seen, x.code == 200)
@@ -155,7 +158,7 @@ func (f *fileChecks) codingResult(b audit, x observation, value, id string) {
 		}
 	default:
 		if x.code == 200 {
-			b.recommend(gzipWeights, "Avoid gzip when excluded", seen, !slices.Contains(codings, "gzip") && !slices.Contains(codings, "x-gzip"))
+			b.recommend(gzipWeights, "Avoid gzip when excluded", seen, !slices.Contains(codings, "gzip") && !slices.Contains(codings, gzipAlias))
 		}
 	}
 }
@@ -182,10 +185,10 @@ func (f *fileChecks) codedRange(ctx context.Context, c observation, data []byte)
 	if x.code != 206 {
 		return
 	}
-	if len(x.fields.Values("Content-Encoding")) == 0 {
+	if len(x.fields.Values(contentEncoding)) == 0 {
 		plain, _ := hex.DecodeString(f.job.Fixture.IdentityHex)
 		f.rangeResult(a, id, x, plain, 0, 0)
-	} else if slices.Equal(list(x.fields, "Content-Encoding"), []string{"gzip"}) && !validatorsChanged(c, x) {
+	} else if slices.Equal(list(x.fields, contentEncoding), []string{"gzip"}) && !validatorsChanged(c, x) {
 		a.check(id, "Byte zero of the gzip representation with matching Content-Range", fmt.Sprintf("206 with %d Content-Range fields and %d body octets", len(x.fields.Values(contentRange)), len(x.body)), validRange(x, data, 0, 0))
 	}
 }

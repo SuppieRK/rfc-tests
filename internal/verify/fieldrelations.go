@@ -15,6 +15,11 @@ import (
 	"golang.org/x/net/http/httpguts"
 )
 
+const (
+	contentEncoding  = "Content-Encoding"
+	encodingWireName = "content-encoding"
+)
+
 type fieldObservation struct {
 	scopeRule
 	digest [32]byte
@@ -72,7 +77,7 @@ func headerFields(h http.Header) []wireField {
 
 // RFC 9110 section 15.3.7. If-Range reverses the recommendation
 // for representation fields that aren't required on every 206.
-var representationFields = []string{contentType, "Content-Language", "Content-Encoding"}
+var representationFields = []string{contentType, "Content-Language", contentEncoding}
 
 func (a audit) rangeRelations(base, x observation, ifRange bool) {
 	if validatorsChanged(base, x) {
@@ -101,7 +106,7 @@ func (a audit) rangeRelations(base, x observation, ifRange bool) {
 
 // RFC 9530 sections 2 and 3. A range carries only part of the representation.
 func (a audit) rangeDigests(base, x observation) {
-	if x.fields.Get("Content-Encoding") != "" || (!x.framedStream() && !x.delimited("GET")) {
+	if x.fields.Get(contentEncoding) != "" || (!x.framedStream() && !x.delimited("GET")) {
 		return
 	}
 	partial, err := x.content(1 << 20)
@@ -124,7 +129,7 @@ func (a audit) headFields(get, head http.Header) {
 			continue
 		}
 		equal := before == after
-		if name == "Content-Language" || name == "Content-Encoding" || name == "Accept-Ranges" {
+		if name == "Content-Language" || name == contentEncoding || name == "Accept-Ranges" {
 			equal = strings.EqualFold(before, after)
 		}
 		if !equal {
@@ -159,7 +164,7 @@ func (a audit) knownContent(x observation, trailers ...wireField) {
 		trailers = x.responseTrailers()
 	}
 	a.digests(append(fields, trailers...), content, content)
-	codings := list(x.fields, "Content-Encoding")
+	codings := list(x.fields, contentEncoding)
 	for _, coding := range slices.Backward(codings) {
 		var supported bool
 		content, supported, err = decodeContent(coding, content)
@@ -167,12 +172,12 @@ func (a audit) knownContent(x observation, trailers ...wireField) {
 			return
 		}
 		if err != nil {
-			a.fieldResult("R9110-8.4-05.01", fields, "content-encoding", "content cannot be decoded", 0, "fail")
+			a.fieldResult("R9110-8.4-05.01", fields, encodingWireName, "content cannot be decoded", 0, "fail")
 			return
 		}
 	}
 	if len(codings) > 0 {
-		a.fieldResult("R9110-8.4-05.01", fields, "content-encoding", "", 0, "fail")
+		a.fieldResult("R9110-8.4-05.01", fields, encodingWireName, "", 0, "fail")
 	}
 }
 
@@ -247,7 +252,7 @@ func (a audit) trailers(h http.Header, trailers []wireField) {
 		name := strings.ToLower(f.name)
 		combined.Add(name, f.value)
 		switch name {
-		case "content-length", "transfer-encoding", "host", "authorization", "www-authenticate", "content-type", "content-encoding", "content-language", "content-range", "cache-control", "location", "retry-after", "vary", "age", "expires", "date", "trailer", "connection", "upgrade":
+		case "content-length", "transfer-encoding", "host", "authorization", "www-authenticate", "content-type", encodingWireName, "content-language", "content-range", "cache-control", "location", "retry-after", "vary", "age", "expires", "date", "trailer", "connection", "upgrade":
 			forbidden = append(forbidden, name)
 		}
 		if !slices.Contains(announced, name) {
@@ -264,7 +269,7 @@ func decodeContent(coding string, content []byte) ([]byte, bool, error) {
 	var err error
 	var reader io.ReadCloser
 	switch coding {
-	case "gzip", "x-gzip":
+	case "gzip", gzipAlias:
 		reader, err = gzip.NewReader(bytes.NewReader(content))
 	case "deflate":
 		reader, err = zlib.NewReader(bytes.NewReader(content))

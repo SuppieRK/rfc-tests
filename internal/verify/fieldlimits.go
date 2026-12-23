@@ -33,7 +33,6 @@ func (r *Report) fieldSizes(ctx context.Context, o Options, i int, j contracts.J
 }
 
 func sizeFields(j contracts.Job, count, size int, limit *uint64) []wireField {
-	const name = "x-rfc-tests"
 	if limit != nil && *limit < 1<<20 {
 		available := int(*limit)
 		if req, err := request(context.Background(), j.Binding, "GET", j.Fixture.Path); err == nil {
@@ -41,15 +40,15 @@ func sizeFields(j contracts.Job, count, size int, limit *uint64) []wireField {
 				available -= len(f.name) + len(f.value) + 32
 			}
 		}
-		if count*(size+len(name)+32) > available {
-			size = max(1, available-len(name)-32+1)
+		if count*(size+len(testExtensionField)+32) > available {
+			size = max(1, available-len(testExtensionField)-32+1)
 			count = 1
 		}
 	}
 	fields := make([]wireField, count)
 	value := strings.Repeat("a", size)
 	for i := range fields {
-		fields[i] = wireField{name, value}
+		fields[i] = wireField{testExtensionField, value}
 	}
 	return fields
 }

@@ -10,6 +10,12 @@ import (
 	"time"
 )
 
+const (
+	rangeEndRule      = "R9110-14.1.2-06.01"
+	rangeSuffixRule   = "R9110-14.1.2-07.01"
+	noComparableRange = "No comparable range response"
+)
+
 // RFC 9110 sections 14.1.2 and 14.4. Compare both the interval and
 // the bytes. A sender might not know the total and may use an asterisk.
 func validRange(x observation, data []byte, start, end int) bool {
@@ -32,10 +38,10 @@ func (f *fileChecks) moreRanges(ctx context.Context, data []byte) {
 	}{
 		{"range-unit-case", "R9110-14.1-04.01", "Bytes=0-0", 0, 0},
 		{"range-leading-empty", emptyMemberRule, "bytes=,0-0", 0, 0},
-		{"range-open", "R9110-14.1.2-06.01", "bytes=5-", 5, size - 1},
-		{"range-past-end", "R9110-14.1.2-06.01", "bytes=5-99", 5, min(99, size-1)},
-		{"range-suffix", "R9110-14.1.2-07.01", "bytes=-3", max(0, size-3), size - 1},
-		{"range-long-suffix", "R9110-14.1.2-07.01", "bytes=-99", max(0, size-99), size - 1},
+		{"range-open", rangeEndRule, "bytes=5-", 5, size - 1},
+		{"range-past-end", rangeEndRule, "bytes=5-99", 5, min(99, size-1)},
+		{"range-suffix", rangeSuffixRule, "bytes=-3", max(0, size-3), size - 1},
+		{"range-long-suffix", rangeSuffixRule, "bytes=-99", max(0, size-99), size - 1},
 		{"range-large-bound", "R9110-14.1.2-13.01", "bytes=0-99999999999999999999", 0, size - 1},
 	} {
 		if tc.lo >= size {
@@ -65,7 +71,7 @@ func (f *fileChecks) moreRanges(ctx context.Context, data []byte) {
 func (f *fileChecks) rangeResult(a audit, id string, x observation, data []byte, lo, hi int) {
 	switch {
 	case x.err != nil || validatorsChanged(f.control, x):
-		a.uncertain(id, "No comparable range response")
+		a.uncertain(id, noComparableRange)
 	case x.echoesIdentity(f.job):
 		f.report.gap(f.scope, id, "inapplicable", a.scenario+" - Origin ignored Range")
 	case rejectedVariant(x.code) || x.code == 416:
@@ -73,7 +79,7 @@ func (f *fileChecks) rangeResult(a audit, id string, x observation, data []byte,
 	case x.code == 206 && comparableRepresentation(f.control, x):
 		a.check(id, fmt.Sprintf("Bytes %d through %d of the fixture", lo, hi), fmt.Sprintf("206 with %d Content-Range fields and %d body octets", len(x.fields.Values(contentRange)), len(x.body)), validRange(x, data, lo, hi))
 	default:
-		a.uncertain(id, "No comparable range response")
+		a.uncertain(id, noComparableRange)
 	}
 }
 
@@ -105,7 +111,7 @@ func (f *fileChecks) moreRangeConditions(ctx context.Context, data []byte) {
 		if x.err == nil && !validatorsChanged(f.control, x) && (x.echoesIdentity(f.job) || x.code == 206 && validRange(x, data, 0, 0)) {
 			a.recommend(id, "Process the matching range", strconv.Itoa(x.code), x.code == 206)
 		} else {
-			a.uncertain(id, "No comparable range response")
+			a.uncertain(id, noComparableRange)
 		}
 	}
 	if m, ok := parseHTTPDate(f.control.fields.Get(lastModified)); ok && m.Year() < 9999 {
@@ -146,7 +152,7 @@ func (f *fileChecks) rangeGaps(state string) {
 	if state == "inapplicable" {
 		reason = "Origin returned the whole file for the byte-zero control"
 	}
-	for _, id := range []string{"R9110-14.2-03.01", "R9110-14.1-04.01", "R9110-14.1.1-03.01", "R9110-14.1.2-03.01", "R9110-14.1.2-06.01", "R9110-14.1.2-07.01", "R9110-14.1.2-13.01", "R9110-13.1.5-13.01"} {
+	for _, id := range []string{"R9110-14.2-03.01", "R9110-14.1-04.01", "R9110-14.1.1-03.01", "R9110-14.1.2-03.01", rangeEndRule, rangeSuffixRule, "R9110-14.1.2-13.01", "R9110-13.1.5-13.01"} {
 		f.report.gap(f.scope, id, state, reason)
 	}
 }

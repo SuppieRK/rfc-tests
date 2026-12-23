@@ -7,6 +7,8 @@ import (
 	"time"
 )
 
+const missingPreconditionRule = "R9110-13.2.1-01.01"
+
 // RFC 9110 section 13.2.1. Compare only after observing the status
 // the origin selects without any precondition on the same resource.
 func (f *fileChecks) methodConditions(ctx context.Context) {
@@ -15,7 +17,7 @@ func (f *fileChecks) methodConditions(ctx context.Context) {
 	opt := a.fileRequest(ctx, f.options, j, "OPTIONS")
 	if opt.err == nil && opt.code >= 200 && opt.code < 300 {
 		b := f.audit("options-if-match", "OPTIONS with a different tag after successful OPTIONS")
-		x := b.fileRequest(ctx, f.options, j, "OPTIONS", wireField{"if-match", differentTag(f.control.fields.Get("ETag"))})
+		x := b.fileRequest(ctx, f.options, j, "OPTIONS", wireField{ifMatch, differentTag(f.control.fields.Get("ETag"))})
 		if x.err == nil && !b.limitedRequest("R9110-13.2.1-02.01", x.code) && (x.code == opt.code || x.code == 412 || rejectedVariant(x.code)) {
 			b.check("R9110-13.2.1-02.01", strconv.Itoa(opt.code), strconv.Itoa(x.code), x.code == opt.code)
 		}
@@ -30,17 +32,17 @@ func (f *fileChecks) missingConditions(ctx context.Context) {
 	c := f.audit("missing-control", "GET for "+j.Fixture.Path)
 	missing := c.fileRequest(ctx, f.options, j, "GET")
 	if missing.err != nil || missing.code != 404 {
-		c.uncertain("R9110-13.2.1-01.01", "No 404 control")
+		c.uncertain(missingPreconditionRule, "No 404 control")
 		return
 	}
-	for _, name := range []string{"if-match", ifNoneMatch} {
+	for _, name := range []string{ifMatch, ifNoneMatch} {
 		b := f.audit("missing-"+name, "GET on the 404 control with "+name+" *")
 		x := b.fileRequest(ctx, f.options, j, "GET", wireField{name, "*"})
-		if b.limitedRequest("R9110-13.2.1-01.01", x.code) {
+		if b.limitedRequest(missingPreconditionRule, x.code) {
 			continue
 		}
 		if x.err == nil && (x.code == 404 || x.code == 304 || x.code == 412) {
-			b.check("R9110-13.2.1-01.01", "404", strconv.Itoa(x.code), x.code == 404)
+			b.check(missingPreconditionRule, "404", strconv.Itoa(x.code), x.code == 404)
 		}
 	}
 }
@@ -58,7 +60,7 @@ func (f *fileChecks) conditionalHead(ctx context.Context, tag string, none bool)
 		ok              bool
 	}{
 		{ifNoneMatch, tag, ifNoneMatchRule, 304, none},
-		{"if-match", differentTag(tag), "R9110-13.2.1-03.01", 412, f.matchControl},
+		{ifMatch, differentTag(tag), "R9110-13.2.1-03.01", 412, f.matchControl},
 	} {
 		if !tc.ok {
 			continue

@@ -8,6 +8,8 @@ import (
 	"unicode/utf8"
 )
 
+const maxAgeDirective = "max-age"
+
 func (a audit) extendedFields(fields []wireField, secure bool) {
 	a.links(fields)
 	a.transportFields(fields, secure)
@@ -66,7 +68,7 @@ func stsProblem(value string) (string, int) {
 			return "expected semicolon", p.pos
 		}
 	}
-	if !seen["max-age"] {
+	if !seen[maxAgeDirective] {
 		return "missing max-age", 0
 	}
 	return "", 0
@@ -74,11 +76,11 @@ func stsProblem(value string) (string, int) {
 
 func stsValue(p *fieldCursor, key string) bool {
 	if !p.take('=') {
-		return key != "max-age"
+		return key != maxAgeDirective
 	}
 	p.ows()
 	v, ok := p.parameterValue()
-	return ok && key != "includesubdomains" && (key != "max-age" || digits(v))
+	return ok && key != "includesubdomains" && (key != maxAgeDirective || digits(v))
 }
 
 // RFC 5789 section 3.1 requires at least one media type.
