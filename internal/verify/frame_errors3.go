@@ -21,6 +21,11 @@ type frameCase3 struct {
 	want                    http3.ErrCode
 }
 
+const (
+	reservedSettingRule3 = "R9114-7.2.4.1-01.01"
+	reservedFrameRule3   = "R9114-7.2.8-01.01"
+)
+
 var frameCases3 = []frameCase3{
 	// RFC 9114 sections 4.1 and 7.2, RFC 9204 section 3.1 (static indices end at 98).
 	{name: "request-settings", rule: "R9114-7.2.4-04.02", request: []byte{4, 0}, want: http3.ErrCodeFrameUnexpected},
@@ -32,14 +37,14 @@ var frameCases3 = []frameCase3{
 	// RFC 9114 sections 7.1 and 7.2.
 	{name: "missing-payload", rule: "R9114-7.1-02.01", request: []byte{1, 4, 0, 0, 0xd1}, want: http3.ErrCodeFrameError},
 	{name: "extra-payload", rule: "R9114-7.1-02.01", control: []byte{0, 4, 0, 13, 2, 1, 1}, want: http3.ErrCodeFrameError},
-	{name: "reserved-setting", rule: "R9114-7.2.4.1-01.01", control: []byte{0, 4, 2, 2, 0}, want: http3.ErrCodeSettingsError},
-	{name: "reserved-setting-3", rule: "R9114-7.2.4.1-01.01", control: []byte{0, 4, 2, 3, 0}, want: http3.ErrCodeSettingsError},
-	{name: "reserved-setting-4", rule: "R9114-7.2.4.1-01.01", control: []byte{0, 4, 2, 4, 0}, want: http3.ErrCodeSettingsError},
-	{name: "reserved-setting-5", rule: "R9114-7.2.4.1-01.01", control: []byte{0, 4, 2, 5, 0}, want: http3.ErrCodeSettingsError},
-	{name: "reserved-frame-2", rule: "R9114-7.2.8-01.01", control: []byte{0, 4, 0, 2, 0}, want: http3.ErrCodeFrameUnexpected},
-	{name: "reserved-frame-6", rule: "R9114-7.2.8-01.01", control: []byte{0, 4, 0, 6, 0}, want: http3.ErrCodeFrameUnexpected},
-	{name: "reserved-frame-8", rule: "R9114-7.2.8-01.01", control: []byte{0, 4, 0, 8, 0}, want: http3.ErrCodeFrameUnexpected},
-	{name: "reserved-frame-9", rule: "R9114-7.2.8-01.01", control: []byte{0, 4, 0, 9, 0}, want: http3.ErrCodeFrameUnexpected},
+	{name: "reserved-setting", rule: reservedSettingRule3, control: []byte{0, 4, 2, 2, 0}, want: http3.ErrCodeSettingsError},
+	{name: "reserved-setting-3", rule: reservedSettingRule3, control: []byte{0, 4, 2, 3, 0}, want: http3.ErrCodeSettingsError},
+	{name: "reserved-setting-4", rule: reservedSettingRule3, control: []byte{0, 4, 2, 4, 0}, want: http3.ErrCodeSettingsError},
+	{name: "reserved-setting-5", rule: reservedSettingRule3, control: []byte{0, 4, 2, 5, 0}, want: http3.ErrCodeSettingsError},
+	{name: "reserved-frame-2", rule: reservedFrameRule3, control: []byte{0, 4, 0, 2, 0}, want: http3.ErrCodeFrameUnexpected},
+	{name: "reserved-frame-6", rule: reservedFrameRule3, control: []byte{0, 4, 0, 6, 0}, want: http3.ErrCodeFrameUnexpected},
+	{name: "reserved-frame-8", rule: reservedFrameRule3, control: []byte{0, 4, 0, 8, 0}, want: http3.ErrCodeFrameUnexpected},
+	{name: "reserved-frame-9", rule: reservedFrameRule3, control: []byte{0, 4, 0, 9, 0}, want: http3.ErrCodeFrameUnexpected},
 	{name: "decreasing-push-id", rule: "R9114-7.2.7-01.02", control: []byte{0, 4, 0, 13, 1, 1, 13, 1, 0}, want: http3.ErrCodeIDError},
 	{name: "cancel-above-limit", rule: "R9114-7.2.3-01.02", control: []byte{0, 4, 0, 13, 1, 0, 3, 1, 1}, want: http3.ErrCodeIDError},
 	{name: "cancel-unpromised", rule: "R9114-7.2.3-01.03", control: []byte{0, 4, 0, 13, 1, 1, 3, 1, 0}, want: http3.ErrCodeIDError},
