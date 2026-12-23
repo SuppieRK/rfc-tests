@@ -497,3 +497,17 @@ func TestSilentHTTPSOverCleartext(t *testing.T) {
 	})
 	expectScenarioGap(t, r, "R9110-7.4-01.01", "https-over-cleartext", "unobservable")
 }
+
+// RFC 9112 section 4. A number in a non-HTTP reply cannot establish HEAD support.
+func TestNonHTTPHead(t *testing.T) {
+	for _, code := range []string{"501", "200"} {
+		r := scriptedResponseOrigin(t, 0, func(h string, _ *bufio.Reader) string {
+			if strings.HasPrefix(h, "HEAD ") {
+				return "NOTHTTP " + code + " Bad\r\n\r\n"
+			}
+			return ""
+		})
+		expectRule(t, r, "R9112-2.3-01.01", "head", "fail")
+		expectScenarioGap(t, r, "R9110-9.1-06.01", "head", "blocked")
+	}
+}

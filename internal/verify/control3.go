@@ -14,13 +14,15 @@ import (
 )
 
 type control3 struct {
-	goAway    []uint64
-	first     uint64
-	hasFirst  bool
-	duplicate bool
-	setting   uint64
-	count     int
-	err       error
+	goAway           []uint64
+	reserved         []uint64
+	first            uint64
+	hasFirst         bool
+	duplicate        bool
+	repeatedSettings bool
+	setting          uint64
+	count            int
+	err              error
 }
 
 // RFC 9114 section 6.2.1. The server may open QPACK streams first.
@@ -89,10 +91,14 @@ func (c *control3) settings(r *bufio.Reader) error {
 		if _, err = quicvarint.Read(values); err != nil {
 			return err
 		}
+		// RFC 9114 section 7.2.4.1. Other unknown identifiers are allowed.
+		if id >= 2 && id <= 5 {
+			c.reserved = append(c.reserved, id)
+		}
 		if seen[id] {
 			c.duplicate = true
 			c.setting = id
-			return nil
+			continue
 		}
 		seen[id] = true
 		c.count++
@@ -105,15 +111,7 @@ func (a audit) controlStream(c *control3) {
 	const unique = "R9114-7.2.4-03.01"
 	a.scenario = "control-stream"
 	a.evidence = "HTTP/3 server control stream on the HEAD connection"
-	if len(c.goAway) > 1 {
-		increasing := false
-		for i, v := range c.goAway[1:] {
-			if v > c.goAway[i] {
-				increasing = true
-			}
-		}
-		a.check("R9114-5.2-06.02", "Non-increasing GOAWAY identifiers", fmt.Sprint(c.goAway), !increasing)
-	}
+	a.checkGoAway3(c.goAway)
 	if !c.hasFirst {
 		a.block(first, c.err.Error())
 		a.block(unique, "No initial SETTINGS available")
@@ -127,6 +125,8 @@ func (a audit) controlStream(c *control3) {
 		a.block(unique, "Incomplete SETTINGS: "+c.err.Error())
 		return
 	}
+	a.check("R9114-7.2.4.1-02.01", "Omit reserved HTTP/2 settings", fmt.Sprintf("Reserved IDs %v", c.reserved), len(c.reserved) == 0)
+	a.check("R9114-7.2.4-05.01", "Only the initial SETTINGS", fmt.Sprintf("Repeated SETTINGS observed: %t", c.repeatedSettings), !c.repeatedSettings)
 	observed := fmt.Sprintf("%d distinct setting IDs", c.count)
 	if c.duplicate {
 		observed = fmt.Sprintf("Repeated setting ID 0x%x", c.setting)
@@ -136,11 +136,15 @@ func (a audit) controlStream(c *control3) {
 
 // RFC 9114 sections 5.2 and 7.2.6. Ignore unrelated frames and
 // compare only complete single-varint identifiers.
-func (c *control3) readGoAway(r *bufio.Reader) {
+func (c *control3) readControlTail(r *bufio.Reader) {
 	for range 16 {
 		kind, size, err := frameHeader3(r)
 		if err != nil {
 			return
+		}
+		// RFC 9114 section 7.2.4. SETTINGS cannot recur.
+		if kind == 4 {
+			c.repeatedSettings = true
 		}
 		if kind != 7 {
 			if skipFrame3(r, size) != nil {
@@ -148,15 +152,8 @@ func (c *control3) readGoAway(r *bufio.Reader) {
 			}
 			continue
 		}
-		if size > 8 {
-			return
-		}
-		var buf [8]byte
-		if _, err = io.ReadFull(r, buf[:size]); err != nil {
-			return
-		}
-		id, n, err := quicvarint.Parse(buf[:size])
-		if err != nil || uint64(n) != size {
+		id, ok := goAwayID(r, size)
+		if !ok {
 			return
 		}
 		c.goAway = append(c.goAway, id)
@@ -170,7 +167,42 @@ func observeSettings3(r *bufio.Reader, stream *quic.ReceiveStream, deadline time
 		if end := time.Now().Add(50 * time.Millisecond); end.Before(deadline) {
 			_ = stream.SetReadDeadline(end)
 		}
-		control.readGoAway(r)
+		control.readControlTail(r)
 	}
 	return control
+}
+
+// RFC 9114 sections 7.2.6 and 5.2. The low two bits identify the stream type.
+func (a audit) checkGoAway3(ids []uint64) {
+	if len(ids) == 0 {
+		return
+	}
+	valid, ordered := true, true
+	for i, id := range ids {
+		if id%4 != 0 {
+			valid = false
+		}
+		if i > 0 && id > ids[i-1] {
+			ordered = false
+		}
+	}
+	a.check("R9114-7.2.6-01.01", "Client-initiated bidirectional stream IDs", fmt.Sprint(ids), valid)
+	if len(ids) > 1 {
+		a.check("R9114-5.2-06.02", "Non-increasing GOAWAY identifiers", fmt.Sprint(ids), ordered)
+	}
+}
+
+func goAwayID(r *bufio.Reader, size uint64) (uint64, bool) {
+	if size > 8 {
+		return 0, false
+	}
+	var buf [8]byte
+	if _, err := io.ReadFull(r, buf[:size]); err != nil {
+		return 0, false
+	}
+	id, n, err := quicvarint.Parse(buf[:size])
+	if err != nil || uint64(n) != size {
+		return 0, false
+	}
+	return id, true
 }

@@ -1,10 +1,11 @@
 package verify
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/SuppieRK/rfc-tests/contracts"
@@ -15,18 +16,34 @@ import (
 // Each exchange has its own QUIC connection. The control bytes include
 // the unidirectional stream type, followed by HTTP/3 frames.
 type frameCase3 struct {
-	name, rule              string
-	control, extra, request []byte
-	closeControl            bool
-	want                    http3.ErrCode
+	name, rule                    string
+	control, extra, request, tail []byte
+	closeControl, duplicate       bool
+	want                          http3.ErrCode
 }
 
 const (
-	reservedSettingRule3 = "R9114-7.2.4.1-01.01"
-	reservedFrameRule3   = "R9114-7.2.8-01.01"
+	// RFC 9204 section 6. The HTTP/3 library only names the decompression error.
+	encoderError3        http3.ErrCode = 0x201
+	decoderError3        http3.ErrCode = 0x202
+	reservedSettingRule3               = "R9114-7.2.4.1-01.01"
+	reservedFrameRule3                 = "R9114-7.2.8-01.01"
 )
 
 var frameCases3 = []frameCase3{
+	// RFC 9114 section 4.1. An empty QPACK field section carries two zero prefixes.
+	{name: "data-after-trailers", rule: "R9114-4.1-01.02", tail: []byte{1, 2, 0, 0, 0, 0}, want: http3.ErrCodeFrameUnexpected},
+	{name: "headers-after-trailers", rule: "R9114-4.1-01.03", tail: []byte{1, 2, 0, 0, 1, 2, 0, 0}, want: http3.ErrCodeFrameUnexpected},
+	// RFC 9114 section 5.2 and RFC 9204 sections 3.1, 4.2, 4.3.2 and 4.4.3.
+	{name: "increasing-goaway", rule: "R9114-5.2-06.03", control: []byte{0, 4, 0, 7, 1, 0, 7, 1, 1}, want: http3.ErrCodeIDError},
+	{name: "second-encoder", rule: "R9204-4.2-01.01", extra: []byte{2}, duplicate: true, want: http3.ErrCodeStreamCreationError},
+	{name: "second-decoder", rule: "R9204-4.2-01.02", extra: []byte{3}, duplicate: true, want: http3.ErrCodeStreamCreationError},
+	{name: "invalid-encoder-index", rule: "R9204-3.1-01.02", extra: []byte{2, 0xff, 36, 0}, want: encoderError3},
+	{name: "zero-increment", rule: "R9204-4.4.3-01.01", extra: []byte{3, 0}, want: decoderError3},
+	// RFC 9114 sections 6.2.3 and 9. Reserved identifiers exercise extension handling.
+	{name: "unknown-frame", rule: "R9114-9-01.01", request: []byte{0x21, 0}},
+	{name: "unknown-setting", rule: "R9114-9-01.02", control: []byte{0, 4, 2, 0x21, 1}},
+	{name: "unknown-stream", rule: "R9114-6.2.3-01.01", extra: []byte{0x21, 1}},
 	// RFC 9114 sections 4.1 and 7.2, RFC 9204 section 3.1 (static indices end at 98).
 	{name: "request-settings", rule: "R9114-7.2.4-04.02", request: []byte{4, 0}, want: http3.ErrCodeFrameUnexpected},
 	{name: "client-push-promise", rule: "R9114-7.2.5-01.01", request: []byte{5, 3, 0, 0, 0}, want: http3.ErrCodeFrameUnexpected},
@@ -59,22 +76,12 @@ var frameCases3 = []frameCase3{
 	{name: "control-headers", rule: "R9114-7.2.2-01.01", control: []byte{0, 4, 0, 1, 2, 0, 0}, want: http3.ErrCodeFrameUnexpected},
 }
 
-func frameRules3() []string {
-	var rules []string
-	for _, tc := range frameCases3 {
-		if !slices.Contains(rules, tc.rule) {
-			rules = append(rules, tc.rule)
-		}
-	}
-	return rules
-}
-
 func (r *Report) checkFrameErrors3(ctx context.Context, o Options, i int, j contracts.Job) {
 	for _, tc := range frameCases3 {
 		if tc.control == nil {
 			tc.control = []byte{0, 4, 0}
 		}
-		a := audit{r, i, tc.name, fmt.Sprintf("HTTP/3 control %x, extra stream %x, request %x, control FIN %t", tc.control, tc.extra, tc.request, tc.closeControl)}
+		a := audit{r, i, tc.name, fmt.Sprintf("HTTP/3 control %x, extra stream %x, request prefix %x, tail %x, duplicate %t, control FIN %t", tc.control, tc.extra, tc.request, tc.tail, tc.duplicate, tc.closeControl)}
 		a.checkFrameError3(ctx, o, j, tc)
 	}
 }
@@ -88,32 +95,97 @@ func (a audit) checkFrameError3(ctx context.Context, o Options, j contracts.Job,
 		return
 	}
 	defer func() { _ = c.CloseWithError(0x100, "") }()
-	err = tc.send(ctx, c)
-	if err == nil {
-		// QUIC streams are unordered. Activity on a second stream cannot
-		// prove acceptance. Silence gives no verdict on a connection code.
-		select {
-		case <-c.Context().Done():
-			err = context.Cause(c.Context())
-		case <-ctx.Done():
-			err = ctx.Err()
-		case <-time.After(150 * time.Millisecond):
-			a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - No connection error observed")
+
+	req, err := request(ctx, j.Binding, "GET", j.Fixture.Path)
+	if err != nil {
+		a.block(tc.rule, err.Error())
+		return
+	}
+	var buf bytes.Buffer
+	buf.Write(tc.request)
+	if tc.request == nil || tc.want == 0 || tc.want == http3.ErrCodeFrameUnexpected {
+		if err = writeRequest3(&buf, requestFields(req)); err != nil {
+			a.block(tc.rule, err.Error())
 			return
 		}
 	}
-	a.frameCode3(tc, err)
+	buf.Write(tc.tail)
+	if err = tc.send(ctx, c); err != nil {
+		a.block(tc.rule, "Probe was not submitted: "+err.Error())
+		return
+	}
+	a.observeFrame3(ctx, c, tc, buf.Bytes())
+}
+
+func (a audit) observeFrame3(ctx context.Context, c *quic.Conn, tc frameCase3, data []byte) {
+	wait, stop := context.WithTimeout(ctx, 150*time.Millisecond)
+	defer stop()
+	sendCtx := ctx
+	if tc.request == nil && tc.tail == nil {
+		sendCtx = wait
+	}
+	stream, err := tc.sendRequest(sendCtx, c, data)
+	if err != nil && (tc.request != nil || tc.tail != nil) {
+		a.block(tc.rule, "Request was not submitted: "+err.Error())
+		return
+	}
+	status := 0
+	if err == nil {
+		deadline, _ := wait.Deadline()
+		if stream.SetReadDeadline(deadline) == nil {
+			x, _ := readResponse3(bufio.NewReader(stream), 0, true)
+			status = x.status
+		}
+	}
+	// RFC 9114 section 4.1. Allow a connection error to overtake an
+	// early response. Different QUIC streams have no relative ordering.
+	select {
+	case <-c.Context().Done():
+	case <-wait.Done():
+	}
+	if cause := context.Cause(c.Context()); cause != nil {
+		a.frameCode3(tc, cause)
+	} else if ctx.Err() != nil {
+		a.block(tc.rule, ctx.Err().Error())
+	} else {
+		a.frameStatus3(tc, status)
+	}
+}
+
+func (a audit) frameStatus3(tc frameCase3, status int) {
+	if status < 200 || status >= 300 {
+		a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - No connection error or successful response observed")
+		return
+	}
+	if tc.want == 0 {
+		a.check(tc.rule, "Ignore the extension", fmt.Sprintf("GET returned %d", status), true)
+		return
+	}
+	want := "Connection error " + frameCodeName3(tc.want) + " or H3_GENERAL_PROTOCOL_ERROR"
+	if tc.tail != nil {
+		a.recommend(tc.rule, want, fmt.Sprintf("GET returned %d, possibly before the trailers arrived", status), false)
+		return
+	}
+	if tc.request == nil {
+		a.recommend(tc.rule, want, fmt.Sprintf("GET on another stream returned %d. Processing order is unknown.", status), false)
+		return
+	}
+	a.check(tc.rule, want, fmt.Sprintf("HTTP %d on the affected request stream", status), false)
 }
 
 func (a audit) frameCode3(tc frameCase3, err error) {
 	if e, ok := errors.AsType[*quic.ApplicationError](err); ok && e.Remote {
 		code := http3.ErrCode(e.ErrorCode)
+		if tc.want == 0 {
+			a.extensionCode3(tc, code)
+			return
+		}
 		// RFC 9114 section 8. Ignore unknown or out-of-context codes.
 		if code != tc.want && code != http3.ErrCodeGeneralProtocolError && code != http3.ErrCodeInternalError {
 			a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - "+code.String())
 			return
 		}
-		a.errorCode3(tc.rule, tc.want.String(), code.String())
+		a.errorCode3(tc.rule, frameCodeName3(tc.want), frameCodeName3(code))
 		return
 	}
 	a.block(tc.rule, err.Error())
@@ -134,33 +206,65 @@ func (tc frameCase3) send(ctx context.Context, c *quic.Conn) error {
 	if tc.closeControl {
 		return control.Close()
 	}
-	if tc.extra != nil {
-		extra, err := c.OpenUniStreamSync(ctx)
-		if err != nil {
-			return err
-		}
-		if err = extra.SetWriteDeadline(deadline); err != nil {
-			return err
-		}
-		_, err = extra.Write(tc.extra)
-		return err
-	}
-	if tc.request == nil {
+	if tc.extra == nil {
 		return nil
 	}
-	return tc.sendRequest(ctx, c, deadline)
+	if tc.duplicate {
+		if err = tc.sendExtra(ctx, c, deadline); err != nil {
+			return err
+		}
+	}
+	return tc.sendExtra(ctx, c, deadline)
 }
 
-func (tc frameCase3) sendRequest(ctx context.Context, c *quic.Conn, deadline time.Time) error {
-	stream, err := c.OpenStreamSync(ctx)
+func (tc frameCase3) sendExtra(ctx context.Context, c *quic.Conn, deadline time.Time) error {
+	extra, err := c.OpenUniStreamSync(ctx)
 	if err != nil {
 		return err
 	}
+	if err = extra.SetWriteDeadline(deadline); err != nil {
+		return err
+	}
+	_, err = extra.Write(tc.extra)
+	return err
+}
+
+func (tc frameCase3) sendRequest(ctx context.Context, c *quic.Conn, data []byte) (*quic.Stream, error) {
+	stream, err := c.OpenStreamSync(ctx)
+	if err != nil {
+		return nil, err
+	}
+	deadline, _ := ctx.Deadline()
 	if err = stream.SetWriteDeadline(deadline); err != nil {
-		return err
+		return nil, err
 	}
-	if _, err = stream.Write(tc.request); err != nil {
-		return err
+	if _, err = stream.Write(data); err != nil {
+		return nil, err
 	}
-	return stream.Close()
+	// Only a truncated frame needs FIN to trigger the error (RFC 9114 section 7.1).
+	err = stream.Close()
+	if tc.want == http3.ErrCodeFrameError {
+		return stream, err
+	}
+	return stream, nil
+}
+
+func (a audit) extensionCode3(tc frameCase3, code http3.ErrCode) {
+	switch code {
+	case http3.ErrCodeGeneralProtocolError, http3.ErrCodeFrameUnexpected, http3.ErrCodeStreamCreationError, http3.ErrCodeSettingsError:
+		a.check(tc.rule, "Ignore the extension", code.String(), false)
+	default:
+		a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - "+code.String())
+	}
+}
+
+func frameCodeName3(code http3.ErrCode) string {
+	switch code {
+	case encoderError3:
+		return "QPACK_ENCODER_STREAM_ERROR"
+	case decoderError3:
+		return "QPACK_DECODER_STREAM_ERROR"
+	default:
+		return code.String()
+	}
 }

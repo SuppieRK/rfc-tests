@@ -11,6 +11,7 @@ import (
 	"slices"
 
 	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/hpack"
 
 	"github.com/SuppieRK/rfc-tests/contracts"
 )
@@ -28,6 +29,9 @@ const (
 	settingsOverflow
 	evenStream
 	extension
+	concurrentLimit
+	aboveTableLimit
+	invalidPreface
 )
 
 type frameCase2 struct {
@@ -42,6 +46,10 @@ type frameCase2 struct {
 
 // Each entry changes one property on a new connection.
 var frameCases2 = []frameCase2{
+	// RFC 9113 section 5.1.2.
+	{"concurrent-streams", "R9113-5.1.2-01.01", http2.FrameHeaders, 1, 0, nil, http2.ErrCodeRefusedStream, concurrentLimit},
+	// RFC 9113 section 3.4.
+	{"ping-before-settings", "R9113-3.4-03.01", http2.FramePing, 0, 0, nil, http2.ErrCodeProtocol, invalidPreface},
 	// RFC 9113 sections 4.1, 5.5 and 6.5.2.
 	{"unknown-frame", "R9113-5.5-02.01", http2.FrameType(0xee), 0, 0, nil, 0, extension},
 	{"unknown-setting", "R9113-6.5.2-02.01", http2.FrameSettings, 0, 0, settingBytes(0xf0f0, 1), 0, extension},
@@ -84,6 +92,13 @@ var frameCases2 = []frameCase2{
 	{"window-overflow-connection", "R9113-6.9.1-01.02", http2.FrameWindowUpdate, 0, 0, []byte{127, 255, 255, 255}, http2.ErrCodeFlowControl, connectionError},
 	// RFC 9113 sections 4.3 and 5.1.1. Prefix raw field blocks with a zero table size update (0x20). HPACK index zero is invalid (RFC 7541 section 6.1).
 	{"hpack-index-zero", "R9113-4.3-01.01", http2.FrameHeaders, 1, http2.FlagHeadersEndHeaders | http2.FlagHeadersEndStream, []byte{0x20, 0x80}, http2.ErrCodeCompression, connectionError},
+	// RFC 7541 sections 2.3.3, 5.1, 5.2 and 6.3. Empty the dynamic table first.
+	{"hpack-beyond-table", "R7541-2.3.3-01.01", http2.FrameHeaders, 1, http2.FlagHeadersEndHeaders | http2.FlagHeadersEndStream, []byte{0x20, 0xbe}, http2.ErrCodeCompression, connectionError},
+	{"hpack-integer", "R7541-5.1-01.01", http2.FrameHeaders, 1, http2.FlagHeadersEndHeaders | http2.FlagHeadersEndStream, []byte{0x20, 0xff, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 1}, http2.ErrCodeCompression, connectionError},
+	{"hpack-padding", "R7541-5.2-01.01", http2.FrameHeaders, 1, http2.FlagHeadersEndHeaders | http2.FlagHeadersEndStream, []byte{0x20, 1, 0x81, 0x18}, http2.ErrCodeCompression, connectionError},
+	{"hpack-long-padding", "R7541-5.2-02.01", http2.FrameHeaders, 1, http2.FlagHeadersEndHeaders | http2.FlagHeadersEndStream, []byte{0x20, 1, 0x81, 0xff}, http2.ErrCodeCompression, connectionError},
+	{"hpack-eos", "R7541-5.2-03.01", http2.FrameHeaders, 1, http2.FlagHeadersEndHeaders | http2.FlagHeadersEndStream, []byte{0x20, 1, 0x84, 0xff, 0xff, 0xff, 0xff}, http2.ErrCodeCompression, connectionError},
+	{"hpack-table-size", "R7541-6.3-01.01", http2.FrameHeaders, 1, http2.FlagHeadersEndHeaders | http2.FlagHeadersEndStream, nil, http2.ErrCodeCompression, aboveTableLimit},
 	{"decreasing-stream", "R9113-5.1.1-01.01", http2.FrameHeaders, 1, http2.FlagHeadersEndHeaders | http2.FlagHeadersEndStream, nil, http2.ErrCodeProtocol, higherStream},
 	// RFC 9113 sections 6.1 and 6.2. The single pad length octet leaves no padding.
 	{"data-padding", "R9113-6.1-02.01", http2.FrameData, 1, http2.FlagDataPadded, []byte{1}, http2.ErrCodeProtocol, openStream},
@@ -99,16 +114,6 @@ var frameCases2 = []frameCase2{
 	{"above-frame-limit", "R9113-4.2-02.01", http2.FrameType(0xee), 0, 0, nil, http2.ErrCodeFrameSize, aboveFrameLimit},
 }
 
-func frameRules2() []string {
-	var rules []string
-	for _, tc := range frameCases2 {
-		if !slices.Contains(rules, tc.rule) {
-			rules = append(rules, tc.rule)
-		}
-	}
-	return rules
-}
-
 func (tc frameCase2) allowReset() bool { return tc.mode == streamError || tc.mode == endedStream }
 
 // RFC 9113 section 6.9. Hold the response open. A stream overflow
@@ -118,7 +123,7 @@ func (tc frameCase2) settings() []http2.Setting {
 		return nil
 	}
 	switch tc.mode {
-	case openStream, streamError, endedStream, higherStream, settingsOverflow:
+	case concurrentLimit, openStream, streamError, endedStream, higherStream, settingsOverflow:
 		return []http2.Setting{{ID: http2.SettingInitialWindowSize, Val: 1}}
 	}
 	return nil
@@ -142,12 +147,16 @@ func (a audit) checkFrameError2(ctx context.Context, o Options, j contracts.Job,
 		return
 	}
 	defer release()
+	if tc.mode == invalidPreface {
+		a.invalidPreface2(c, tc)
+		return
+	}
 	f, err := startHTTP2(c, tc.settings()...)
 	if err != nil {
 		a.block(tc.rule, err.Error())
 		return
 	}
-	x := response2{frames: f, maxFrameSize: 16384}
+	x := response2{frames: f, maxFrameSize: 16384, tableSize: 4096, maxStreams: ^uint32(0)}
 	p := x.ping2(false)
 	if p.err != nil {
 		a.block(tc.rule, "Control PING failed: "+p.err.Error())
@@ -157,6 +166,14 @@ func (a audit) checkFrameError2(ctx context.Context, o Options, j contracts.Job,
 		a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - No matching control PING acknowledgement")
 		return
 	}
+	if tc.mode == concurrentLimit {
+		a.concurrentStreams2(ctx, j, x, tc)
+		return
+	}
+	if tc.mode == aboveTableLimit {
+		tc.payload = tableUpdate2(uint64(x.tableSize) + 1)
+		a.evidence = fmt.Sprintf("HPACK table size %d, peer limit %d", uint64(x.tableSize)+1, x.tableSize)
+	}
 	if tc.mode == aboveFrameLimit {
 		if x.maxFrameSize < 16384 || x.maxFrameSize >= 64<<10 {
 			a.r.gap(a.i, tc.rule, "unobservable", fmt.Sprintf("%s - Advertised limit %d outside bounded test range", a.scenario, x.maxFrameSize))
@@ -165,6 +182,9 @@ func (a audit) checkFrameError2(ctx context.Context, o Options, j contracts.Job,
 		tc.payload = make([]byte, x.maxFrameSize+1)
 		a.evidence = fmt.Sprintf("HTTP/2 frame size %d, peer limit %d", len(tc.payload), x.maxFrameSize)
 	}
+	a.submitFrame2(ctx, j, c, f, tc)
+}
+func (a audit) submitFrame2(ctx context.Context, j contracts.Job, c io.Writer, f *http2.Framer, tc frameCase2) {
 	// Keep the setup and probe in a single write. A peer can reject
 	// the frame header while the rest of the payload is still in flight.
 	var nonce [8]byte
@@ -173,11 +193,11 @@ func (a audit) checkFrameError2(ctx context.Context, o Options, j contracts.Job,
 		tc.payload = nonce[:]
 	}
 	var buf bytes.Buffer
-	if err = tc.send(ctx, j, http2.NewFramer(&buf, nil)); err != nil {
+	if err := tc.send(ctx, j, http2.NewFramer(&buf, nil)); err != nil {
 		a.block(tc.rule, err.Error())
 		return
 	}
-	if _, err = c.Write(buf.Bytes()); err != nil && !peerStoppedReading(err) {
+	if _, err := c.Write(buf.Bytes()); err != nil && !peerStoppedReading(err) {
 		a.block(tc.rule, err.Error())
 		return
 	}
@@ -191,31 +211,32 @@ func (a audit) checkFrameError2(ctx context.Context, o Options, j contracts.Job,
 // RFC 9113 sections 5.4.1 and 5.4.2. Connection errors can stand in for
 // stream errors, but only a reset on the affected stream is attributable.
 func (a audit) frameReply2(f *http2.Framer, tc frameCase2, nonce [8]byte) {
+	retired := false
 	second := false
 	for range 128 {
 		frame, err := readFrame(f)
 		if err != nil {
-			if errors.Is(err, io.EOF) || connectionReset(err) || errors.Is(err, errTCPOnly) {
-				a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - Rejected by closure without an error code")
-			} else {
-				a.block(tc.rule, err.Error())
-			}
+			a.frameReadError2(tc.rule, err)
 			return
 		}
-		if ping, ok := frame.(*http2.PingFrame); ok && tc.allowReset() && !second && ping.IsAck() && ping.Data == nonce {
+		if tc.mode == settingsOverflow || tc.allowReset() {
+			retired = retired || responseEnded2(frame, 1)
+		}
+		// RFC 9113 section 6.7. An ACK can overtake GOAWAY or RST_STREAM.
+		if ping, ok := frame.(*http2.PingFrame); ok && tc.mode != extension && !retired && !second && ping.IsAck() && ping.Data == nonce {
 			second = true
 			rand.Read(nonce[:])
 			_ = f.WritePing(false, nonce)
 			continue
 		}
-		if a.frameVerdict2(frame, tc, nonce) {
+		if a.frameVerdict2(f, frame, tc, nonce, retired) {
 			return
 		}
 	}
 	a.block(tc.rule, errFrameLimit.Error())
 }
 
-func (a audit) frameVerdict2(frame http2.Frame, tc frameCase2, nonce [8]byte) bool {
+func (a audit) frameVerdict2(f *http2.Framer, frame http2.Frame, tc frameCase2, nonce [8]byte, retired bool) bool {
 	switch v := frame.(type) {
 	case *http2.GoAwayFrame:
 		a.frameCode2(tc, "GOAWAY", v.ErrCode, true)
@@ -226,10 +247,12 @@ func (a audit) frameVerdict2(frame http2.Frame, tc frameCase2, nonce [8]byte) bo
 		if v.IsAck() && v.Data == nonce {
 			if tc.mode == extension {
 				a.check(tc.rule, "Ignore the extension", "Matching PING ACK", true)
+			} else if retired {
+				a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - END_STREAM before the confirming PING reply")
 			} else if tc.allowReset() {
-				a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - Connection PING cannot prove stream handling")
+				a.resumeStream2(f, tc)
 			} else {
-				a.check(tc.rule, "GOAWAY "+expectedError2(tc.want.String()), "Acknowledged a later PING", false)
+				a.check(tc.rule, "GOAWAY "+expectedError2(tc.want), "Acknowledged two successive PINGs after the frame", false)
 			}
 			return true
 		}
@@ -251,26 +274,34 @@ func (a audit) frameCode2(tc frameCase2, kind string, code http2.ErrCode, scopeO
 	if tc.allowReset() {
 		want = "RST_STREAM or GOAWAY "
 	}
-	a.errorCode2(tc.rule, want, tc.want.String(), seen, code.String(), scopeOK)
+	expected := want + expectedError2(tc.want)
+	if !scopeOK {
+		a.check(tc.rule, expected, seen, false)
+		return
+	}
+	a.errorCode2(tc.rule, tc.want, code.String(), errorScope2{expected: want, observed: kind + " "})
 }
 
 // RFC 9113 section 5.4. Generic codes can replace a specific code,
 // without changing which stream or connection must be closed.
-func (a audit) errorCode2(rule, scope, want, seen, code string, scopeOK bool) {
-	expected := scope + expectedError2(want)
-	if scopeOK && code != want && code != http2.ErrCodeProtocol.String() && code != http2.ErrCodeInternal.String() {
+type errorScope2 struct{ expected, observed string }
+
+func (a audit) errorCode2(rule string, want http2.ErrCode, code string, scope errorScope2) {
+	expected := scope.expected + expectedError2(want)
+	seen := scope.observed + code
+	if code != want.String() && code != http2.ErrCodeProtocol.String() && code != http2.ErrCodeInternal.String() {
 		// The peer can have detected another applicable error.
 		a.recommend(rule, expected, seen, false)
 		return
 	}
-	a.check(rule, expected, seen, scopeOK)
+	a.check(rule, expected, seen, true)
 }
 
-func expectedError2(code string) string {
-	if code == http2.ErrCodeProtocol.String() {
+func expectedError2(code http2.ErrCode) string {
+	if code == http2.ErrCodeProtocol {
 		return "PROTOCOL_ERROR or INTERNAL_ERROR"
 	}
-	return code + " or a generic HTTP/2 error"
+	return code.String() + " or a generic HTTP/2 error"
 }
 
 func settingBytes(id http2.SettingID, value uint32) []byte {
@@ -352,4 +383,176 @@ func (a audit) frameReset2(tc frameCase2, v *http2.RSTStreamFrame) bool {
 	}
 
 	return false
+}
+
+// RFC 9113 sections 5.1 and 6.9.2. An ended response no longer needs a sending window.
+func responseEnded2(frame http2.Frame, stream uint32) bool {
+	switch v := frame.(type) {
+	case *http2.DataFrame:
+		return v.StreamID == stream && v.StreamEnded()
+	case *http2.HeadersFrame:
+		return v.StreamID == stream && v.StreamEnded()
+	}
+	return false
+}
+
+func (a audit) frameReadError2(rule string, err error) {
+	if errors.Is(err, io.EOF) || connectionReset(err) || errors.Is(err, errTCPOnly) {
+		a.r.gap(a.i, rule, "unobservable", a.scenario+" - Rejected by closure without an error code")
+	} else {
+		a.block(rule, err.Error())
+	}
+}
+
+// RFC 9113 sections 5.4.2 and 6.9. Only resumed delivery on this
+// stream demonstrates continued processing. A connection ACK cannot.
+func (a audit) resumeStream2(f *http2.Framer, tc frameCase2) {
+	_ = f.WriteWindowUpdate(tc.stream, 65535)
+	for range 128 {
+		frame, err := readFrame(f)
+		if err != nil {
+			break
+		}
+		switch v := frame.(type) {
+		case *http2.GoAwayFrame:
+			a.frameCode2(tc, "GOAWAY", v.ErrCode, true)
+			return
+		case *http2.RSTStreamFrame:
+			if a.frameReset2(tc, v) {
+				return
+			}
+		}
+		if responseEnded2(frame, tc.stream) {
+			a.check(tc.rule, "Reset the stream or close the connection", "Completed the response after two PING replies and WINDOW_UPDATE", false)
+			return
+		}
+	}
+	a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - No confirmation of continued stream processing")
+}
+
+// RFC 9113 section 3.4. Send the magic and PING together. A server may
+// omit GOAWAY if it cannot be sure the client is speaking HTTP/2.
+func (a audit) invalidPreface2(c io.ReadWriter, tc frameCase2) {
+	var b bytes.Buffer
+	b.WriteString(http2.ClientPreface)
+	var nonce [8]byte
+	rand.Read(nonce[:])
+	if err := http2.NewFramer(&b, nil).WritePing(false, nonce); err != nil {
+		a.block(tc.rule, err.Error())
+		return
+	}
+	if _, err := c.Write(b.Bytes()); err != nil && !peerStoppedReading(err) {
+		a.block(tc.rule, err.Error())
+		return
+	}
+	f := http2.NewFramer(c, c)
+	f.SetMaxReadFrameSize(16384)
+	a.prefaceReply2(f, tc, nonce)
+}
+func (a audit) prefaceReply2(f *http2.Framer, tc frameCase2, nonce [8]byte) {
+	for range 128 {
+		frame, err := f.ReadFrame()
+		if err != nil {
+			if errors.Is(err, io.EOF) || connectionReset(err) || errors.Is(err, errTCPOnly) {
+				a.check(tc.rule, "Reject the invalid preface", "Connection closed", true)
+			} else {
+				a.block(tc.rule, err.Error())
+			}
+			return
+		}
+		switch v := frame.(type) {
+		case *http2.GoAwayFrame:
+			a.frameCode2(tc, "GOAWAY", v.ErrCode, true)
+			return
+		case *http2.PingFrame:
+			if v.IsAck() && v.Data == nonce {
+				a.check(tc.rule, "Reject the invalid preface", "Acknowledged PING before SETTINGS", false)
+				return
+			}
+		}
+	}
+	a.block(tc.rule, errFrameLimit.Error())
+}
+
+// RFC 7541 sections 5.1 and 6.3. The first five bits hold the
+// integer prefix. The remaining octets use base 128, low bits first.
+func tableUpdate2(size uint64) []byte {
+	if size < 31 {
+		return []byte{0x20, 0x20 | byte(size)}
+	}
+	return binary.AppendUvarint([]byte{0x20, 0x3f}, size-31)
+}
+
+// RFC 9113 section 5.1.2. Hold at most eight requests open on one
+// connection. No END_STREAM on earlier requests, even for an empty file.
+func (a audit) concurrentStreams2(ctx context.Context, j contracts.Job, x response2, tc frameCase2) {
+	if x.maxStreams > 8 {
+		a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - No advertised limit of eight streams or less")
+		return
+	}
+	req, err := request(ctx, j.Binding, "GET", j.Fixture.Path)
+	if err != nil {
+		a.block(tc.rule, err.Error())
+		return
+	}
+	h, err := requestHeaders2(requestFields(req), true)
+	if err != nil {
+		a.block(tc.rule, err.Error())
+		return
+	}
+	tc.stream = 2*x.maxStreams + 1
+	a.evidence = fmt.Sprintf("HTTP/2 limit %d, opening stream %d", x.maxStreams, tc.stream)
+	f := x.frames
+	for h.StreamID = 1; h.StreamID <= tc.stream; h.StreamID += 2 {
+		h.EndStream = h.StreamID == tc.stream
+		if err = f.WriteHeaders(h); err != nil {
+			if peerStoppedReading(err) && h.EndStream {
+				break
+			}
+			a.block(tc.rule, err.Error())
+			return
+		}
+	}
+	_ = f.WritePing(false, [8]byte{})
+	a.concurrentReply2(f, tc)
+}
+func (a audit) concurrentReply2(f *http2.Framer, tc frameCase2) {
+	f.ReadMetaHeaders = hpack.NewDecoder(4096, nil)
+	f.MaxHeaderListSize = 64 << 10
+	for range 128 {
+		frame, err := readFrame(f)
+		if err != nil {
+			break
+		}
+		switch v := frame.(type) {
+		case *http2.SettingsFrame:
+			if _, ok := v.Value(http2.SettingMaxConcurrentStreams); ok {
+				a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - Limit changed during the exchange")
+				return
+			}
+		case *http2.RSTStreamFrame:
+			if v.StreamID != tc.stream {
+				a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - Earlier stream reset")
+				return
+			}
+			a.limitError2(tc, v.ErrCode, "RST_STREAM")
+			return
+		case *http2.GoAwayFrame:
+			a.limitError2(tc, v.ErrCode, "GOAWAY")
+			return
+		case *http2.MetaHeadersFrame:
+			if v.StreamID == tc.stream && len(v.PseudoValue("status")) == 3 && v.PseudoValue("status")[0] == '2' {
+				a.check(tc.rule, "Reject the excess stream", "Successful response on the excess stream", false)
+				return
+			}
+		}
+	}
+	a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - No attributable answer on the excess stream")
+}
+func (a audit) limitError2(tc frameCase2, code http2.ErrCode, kind string) {
+	if code == http2.ErrCodeRefusedStream {
+		a.check(tc.rule, "Reject the excess stream", kind+" REFUSED_STREAM", true)
+		return
+	}
+	a.frameCode2(tc, kind, code, true)
 }

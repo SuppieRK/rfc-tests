@@ -464,6 +464,12 @@ func TestAmbiguousRejectionStatus(t *testing.T) {
 
 // RFC 9112 section 9.6. A second final response can span TLS records.
 func TestSplitUnsolicitedReply(t *testing.T) {
+	for _, end := range []string{"Content-Length: 0\r\n\r\n", "\r\nbody"} {
+		t.Run(end, func(t *testing.T) { checkSplitReply(t, end) })
+	}
+}
+func checkSplitReply(t *testing.T, end string) {
+	t.Helper()
 	s := httptest.NewTLSServer(closeCoded(func(w http.ResponseWriter, q *http.Request) {
 		if q.Method != "GET" || !q.Close {
 			staticRepresentation(w, q)
@@ -476,7 +482,7 @@ func TestSplitUnsolicitedReply(t *testing.T) {
 		}
 		defer closeFixture(t, c)
 		writeFixture(t, c, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n"+identity+"HTTP/1.1 200")
-		writeFixture(t, c, " OK\r\nContent-Length: 0\r\n\r\n")
+		writeFixture(t, c, " OK\r\n"+end)
 	}))
 	defer s.Close()
 	target := fixture(t, s, "/")

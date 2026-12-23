@@ -183,6 +183,10 @@ func frameHeader3(r *bufio.Reader) (uint64, uint64, error) {
 }
 
 func (x *exchange) frame3(r io.Reader, kind, size uint64, limit int) error {
+	// RFC 9114 section 4.1. An extension does not end the trailer state.
+	if (kind == 0 || kind == 1) && len(x.sections) > 0 && x.sections[len(x.sections)-1].trailer {
+		x.afterTrailers = true
+	}
 	switch kind {
 	case 0: // DATA. One actual content octet is enough to contradict HEAD.
 		if x.status == 0 {
@@ -194,6 +198,9 @@ func (x *exchange) frame3(r io.Reader, kind, size uint64, limit int) error {
 		return err
 	case 1:
 		return x.headers3(r, size)
+	case 4: // RFC 9114 section 7.2.4. SETTINGS is control-only.
+		x.responseSettings = true
+		return skipFrame3(r, size)
 	default:
 		return skipFrame3(r, size)
 	}
@@ -318,6 +325,12 @@ func (a audit) errorCode3(id, want, seen string) {
 }
 
 func (a audit) streamLimits3(x exchange) {
+	if x.streamFIN || x.responseSettings {
+		a.check("R9114-7.2.4-05.02", "No SETTINGS on the response stream", fmt.Sprintf("SETTINGS observed: %t", x.responseSettings), !x.responseSettings)
+	}
+	if x.afterTrailers || (x.streamFIN && len(x.sections) > 0 && x.sections[len(x.sections)-1].trailer) {
+		a.check("R9114-4.1-02.01", "No DATA or HEADERS after trailers", fmt.Sprintf("Further DATA or HEADERS: %t", x.afterTrailers), !x.afterTrailers)
+	}
 	if x.qpackPrefix {
 		a.check("R9204-2.1.2-02.01", "Zero Required Insert Count", fmt.Sprintf("Nonzero insert count: %t", x.needsInsert), !x.needsInsert)
 	}

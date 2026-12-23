@@ -153,13 +153,13 @@ func requestHeaders2(fields []wireField, more bool) (http2.HeadersFrameParam, er
 // against the same observation budget as every other frame.
 type response2 struct {
 	exchange
-	frames       *http2.Framer
-	decoder      *hpack.Decoder
-	limit, count int
-	maxFrameSize uint32
-	request      http2.HeadersFrameParam
-	sent         bool
-	use          func(socket) error
+	frames                              *http2.Framer
+	decoder                             *hpack.Decoder
+	limit, count                        int
+	maxFrameSize, tableSize, maxStreams uint32
+	request                             http2.HeadersFrameParam
+	sent                                bool
+	use                                 func(socket) error
 }
 
 // Retain preface evidence even if it arrives after the response body.
@@ -174,7 +174,13 @@ func (x *response2) nextFrame() (http2.Frame, error) {
 			x.ack = true
 		}
 		for i := 0; i < s.NumSettings(); i++ {
-			if setting := s.Setting(i); setting.ID == http2.SettingMaxFrameSize {
+			setting := s.Setting(i)
+			switch setting.ID {
+			case http2.SettingMaxConcurrentStreams:
+				x.maxStreams = setting.Val
+			case http2.SettingHeaderTableSize:
+				x.tableSize = setting.Val
+			case http2.SettingMaxFrameSize:
 				x.maxFrameSize = setting.Val
 			}
 		}

@@ -404,7 +404,8 @@ func TestHTTP3AndSSE(t *testing.T) {
 	target.Suites["sse"] = []contracts.Fixture{{Endpoint: b.ID, Path: "/events", Sample: "finite"}}
 	opt.Wait = 2 * time.Second
 	r := evaluate(t, target, opt)
-	if r.ExitCode() != 0 || streams.Load() != 1 || len(r.Scopes) != 2 {
+	expectSamplePushFailures(t, r)
+	if r.ExitCode() != 1 || streams.Load() != 1 || len(r.Scopes) != 2 {
 		t.Fatal(r.Scopes, r.Gaps)
 	}
 	expectRule(t, r, "R9114-3.2-01.02", "get", "pass")
@@ -413,6 +414,19 @@ func TestHTTP3AndSSE(t *testing.T) {
 	expectRule(t, r, headLength, "head", "pass")
 	expectRule(t, r, noBody, "head", "pass")
 	expectRule(t, r, "SSE-06", "event-stream", "pass")
+}
+
+// RFC 9114 sections 7.2.3, 7.2.5 and 7.2.7. The pinned sample
+// accepts all three push frames on the request stream.
+func expectSamplePushFailures(t *testing.T, r Report) {
+	t.Helper()
+	expectRule(t, r, "R9114-7.2.5-01.01", "client-push-promise", "fail")
+	expectRule(t, r, "R9114-7.2.7-01.01", "request-max-push-id", "fail")
+	expectRule(t, r, "R9114-7.2.3-01.01", "request-cancel-push", "fail")
+
+	if !r.Complete || r.Violations["RFC"] != 3 {
+		t.Fatalf("complete %v, violations %v, gaps %v", r.Complete, r.Violations, r.Gaps)
+	}
 }
 
 func echoMessages(rw io.ReadWriter) {
@@ -817,6 +831,11 @@ func wireServer2(t *testing.T, reply func(*http2.Framer, net.Conn) error, frames
 
 func wireOrigin(t *testing.T, serve func(*http2.Framer, net.Conn, *bufio.Reader) error) *httptest.Server {
 	t.Helper()
+	return prefaceOrigin(t, serve, false)
+}
+
+func prefaceOrigin(t *testing.T, serve func(*http2.Framer, net.Conn, *bufio.Reader) error, accept bool) *httptest.Server {
+	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		c, b, err := w.(http.Hijacker).Hijack()
 		if err != nil {
@@ -829,7 +848,15 @@ func wireOrigin(t *testing.T, serve func(*http2.Framer, net.Conn, *bufio.Reader)
 			return
 		}
 		f := http2.NewFramer(c, b.Reader)
-		if _, err = f.ReadFrame(); err != nil {
+		first, err := f.ReadFrame()
+		if err != nil {
+			return
+		}
+		if p, ok := first.(*http2.PingFrame); ok {
+			if accept {
+				_ = f.WriteSettings()
+				_ = f.WritePing(true, p.Data)
+			}
 			return
 		}
 		err = serve(f, c, b.Reader)
@@ -927,11 +954,15 @@ func wireResponseFields(name string) []hpack.HeaderField {
 
 func rawHTTP3Fixture(t *testing.T, category string, serve func(*testing.T, *quic.Conn)) (contracts.Target, Options) {
 	t.Helper()
+	return configuredHTTP3Fixture(t, category, nil, serve)
+}
+func configuredHTTP3Fixture(t *testing.T, category string, config *quic.Config, serve func(*testing.T, *quic.Conn)) (contracts.Target, Options) {
+	t.Helper()
 	cert := httptest.NewTLSServer(http.HandlerFunc(serveIdentity))
 	t.Cleanup(cert.Close)
 	cfg := cert.TLS.Clone()
 	cfg.NextProtos = []string{"h3"}
-	listener, err := quic.ListenAddr("127.0.0.1:0", cfg, nil)
+	listener, err := quic.ListenAddr("127.0.0.1:0", cfg, config)
 	if err != nil {
 		t.Fatal(err)
 	}

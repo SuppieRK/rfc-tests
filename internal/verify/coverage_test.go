@@ -1329,3 +1329,39 @@ func TestTrailerSeparation(t *testing.T) {
 		expectRule(t, r, "R9112-7.1.2-01.01", "trailer-as-header", want)
 	}
 }
+
+// RFC 9112 sections 4, 3.3 and 10.1. Optional routes need HTTP status evidence too.
+func TestOptionalRouteInvalidStatus(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		switch q.URL.Path {
+		case "/message":
+			body, err := io.ReadAll(q.Body)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if strings.Contains(string(body), "X-Example: normal") {
+				writeFixture(t, w, "normal")
+				return
+			}
+			raw(t, w, "NOTHTTP 200 Bad\r\nContent-Length: 3\r\n\r\na b")
+		case "/self":
+			if q.Host == "" {
+				raw(t, w, "NOTHTTP 400 Bad\r\nContent-Length: 0\r\n\r\n")
+				return
+			}
+			writeFixture(t, w, "http://"+q.Host+q.URL.RequestURI())
+		default:
+			serveIdentity(w, q)
+		}
+	}))
+	defer s.Close()
+	target := fixture(t, s, "/")
+	target.Suites["http1"][0].URIPath = "/self"
+	target.Suites["http1"][0].MessagePath = "/message"
+	r := evaluate(t, target, Options{})
+	for _, tc := range []struct{ name, id string }{{"embedded-fold", "R9112-10.1-01.03"}, {"empty-authority", emptyAuthorityRule}} {
+		expectRule(t, r, statusLine, tc.name, "fail")
+		expectScenarioGap(t, r, tc.id, tc.name, "blocked")
+	}
+}

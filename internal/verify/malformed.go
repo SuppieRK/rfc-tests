@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 
+	"golang.org/x/net/http2"
+
 	"github.com/SuppieRK/rfc-tests/contracts"
 )
 
@@ -183,10 +185,6 @@ func (tc malformedRequest) warningOnly(category string) bool {
 func (a audit) malformedReply(tc malformedRequest, category string, x exchange, err error) {
 	const want = "Treat the request as malformed"
 	id := tc.rule(category)
-	errorRule, errorType := "R9113-8.1.1-02.01", "PROTOCOL_ERROR"
-	if category == "http3" {
-		errorRule, errorType = "R9114-4.1.2-03.01", "H3_MESSAGE_ERROR"
-	}
 	decide := a.check
 	if tc.warningOnly(category) {
 		decide = a.recommend
@@ -200,9 +198,9 @@ func (a audit) malformedReply(tc malformedRequest, category string, x exchange, 
 	case x.peerError != "" && !slices.Contains(unrelatedErrors, x.peerError):
 		a.check(id, want, "Stream or connection error "+x.peerError, true)
 		if category == "http2" {
-			a.errorCode2(errorRule, "", errorType, x.peerError, x.peerError, true)
+			a.errorCode2("R9113-8.1.1-02.01", http2.ErrCodeProtocol, x.peerError, errorScope2{})
 		} else {
-			a.errorCode3(errorRule, errorType, x.peerError)
+			a.errorCode3("R9114-4.1.2-03.01", "H3_MESSAGE_ERROR", x.peerError)
 		}
 	case x.status >= 200 && x.status < 300:
 		decide(id, want, strconv.Itoa(x.status), false)

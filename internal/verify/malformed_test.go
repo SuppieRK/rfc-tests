@@ -141,9 +141,7 @@ func TestMalformedRequestsRefusedHTTP3(t *testing.T) {
 	}
 	expectRule(t, r, "R9114-4.1.2-01.01", "get", "pass")
 	expectRule(t, r, "R9114-4.1.2-03.01", "missing-path", "pass")
-	if !r.Complete || r.Violations["RFC"] != 0 {
-		t.Fatalf("complete %v, violations %v, gaps %v", r.Complete, r.Violations, r.Gaps)
-	}
+	expectSamplePushFailures(t, r)
 }
 
 // Answer each request with the file and declare a different length.
