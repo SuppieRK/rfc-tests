@@ -85,7 +85,7 @@ jobs:
               (if $protocol == "HTTP/2" then
                 $code == 1 and ([.findings[] | select(.outcome == "fail") | [.rule, .scenario, .observed]] | sort) ==
                   [["R9113-6.2-02.01", "headers-padding", "RST_STREAM PROTOCOL_ERROR"],
-                   ["R9113-8.3.1-02.01", "path-space", "200"]])
+                   ["R9113-8.3.1-02.01", "path-space", "200"]]
               else
                 $code == 1 and ([.findings[] | select(.outcome == "fail") | [.rule, .scenario, .observed]] | sort) ==
                   [["R9114-4.3.1-01.01", "path-space", "200"],
