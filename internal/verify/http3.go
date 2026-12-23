@@ -187,6 +187,7 @@ func (x *exchange) frame3(r io.Reader, kind, size uint64, limit int) error {
 	if (kind == 0 || kind == 1) && len(x.sections) > 0 && x.sections[len(x.sections)-1].trailer {
 		x.afterTrailers = true
 	}
+	x.serverTypes.record(kind)
 	switch kind {
 	case 0: // DATA. One actual content octet is enough to contradict HEAD.
 		if x.status == 0 {
@@ -198,6 +199,9 @@ func (x *exchange) frame3(r io.Reader, kind, size uint64, limit int) error {
 		return err
 	case 1:
 		return x.headers3(r, size)
+	case 7: // RFC 9114 section 7.2.6.
+		x.responseGoAway = true
+		return skipFrame3(r, size)
 	case 4: // RFC 9114 section 7.2.4. SETTINGS is control-only.
 		x.responseSettings = true
 		return skipFrame3(r, size)
@@ -325,6 +329,10 @@ func (a audit) errorCode3(id, want, seen string) {
 }
 
 func (a audit) streamLimits3(x exchange) {
+	x.serverTypes.check(a, x.streamFIN)
+	if x.streamFIN || x.responseGoAway {
+		a.check("R9114-7.2.6-01.03", "No GOAWAY on the response stream", fmt.Sprintf("GOAWAY observed: %t", x.responseGoAway), !x.responseGoAway)
+	}
 	if x.streamFIN || x.responseSettings {
 		a.check("R9114-7.2.4-05.02", "No SETTINGS on the response stream", fmt.Sprintf("SETTINGS observed: %t", x.responseSettings), !x.responseSettings)
 	}
@@ -357,4 +365,32 @@ func (o Options) dialHTTP3(ctx context.Context, j contracts.Job) (*quic.Conn, er
 	}
 
 	return conn, nil
+}
+
+// RFC 9114 sections 7.2.7 and 7.2.8. These restrictions apply on control and response streams.
+type serverFrames3 struct {
+	maxPush      bool
+	reservedType uint64
+}
+
+func (s *serverFrames3) record(kind uint64) {
+	switch kind {
+	case 13:
+		s.maxPush = true
+	case 2, 6, 8, 9:
+		s.reservedType = kind
+	}
+}
+
+func (s serverFrames3) check(a audit, complete bool) {
+	if complete || s.reservedType != 0 {
+		seen := "No HTTP/2-only type observed"
+		if s.reservedType != 0 {
+			seen = fmt.Sprintf("Frame type 0x%x", s.reservedType)
+		}
+		a.check("R9114-7.2.8-02.01", "No HTTP/2-only frame types", seen, s.reservedType == 0)
+	}
+	if complete || s.maxPush {
+		a.check("R9114-7.2.7-02.01", "No server MAX_PUSH_ID", fmt.Sprintf("MAX_PUSH_ID observed: %t", s.maxPush), !s.maxPush)
+	}
 }

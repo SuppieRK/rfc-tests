@@ -474,10 +474,15 @@ func (a audit) opening(c socket) bool {
 		}
 		a.check("R8441-5-02.03", "Omit Sec-WebSocket-Accept", "Checked response field presence", c.fields.Values(webSocketAccept) == nil)
 	}
+	return a.negotiation(c.fields)
+}
+
+// RFC 6455 section 4.2.2. The client offered no protocols or extensions.
+func (a audit) negotiation(fields http.Header) bool {
 	ok := true
 	for _, rule := range []struct{ field, id string }{{"Sec-WebSocket-Protocol", "R6455-4.2.2-06.02"}, {"Sec-WebSocket-Extensions", "R6455-4.2.2-07.02"}} {
 		field, id := rule.field, rule.id
-		absent := c.fields.Values(field) == nil
+		absent := fields.Values(field) == nil
 		a.check(id, "Omit unoffered "+field, fmt.Sprintf("Present: %t", !absent), absent)
 		ok = ok && absent
 	}

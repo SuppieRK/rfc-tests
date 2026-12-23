@@ -90,14 +90,14 @@ var frameCases2 = []frameCase2{
 	{"window-length", "R9113-6.9-02.03", http2.FrameWindowUpdate, 0, 0, make([]byte, 3), http2.ErrCodeFrameSize, connectionError},
 	{"window-overflow-stream", "R9113-6.9.1-01.01", http2.FrameWindowUpdate, 1, 0, []byte{127, 255, 255, 255}, http2.ErrCodeFlowControl, streamError},
 	{"window-overflow-connection", "R9113-6.9.1-01.02", http2.FrameWindowUpdate, 0, 0, []byte{127, 255, 255, 255}, http2.ErrCodeFlowControl, connectionError},
-	// RFC 9113 sections 4.3 and 5.1.1. Prefix raw field blocks with a zero table size update (0x20). HPACK index zero is invalid (RFC 7541 section 6.1).
-	{"hpack-index-zero", "R9113-4.3-01.01", http2.FrameHeaders, 1, http2.FlagHeadersEndHeaders | http2.FlagHeadersEndStream, []byte{0x20, 0x80}, http2.ErrCodeCompression, connectionError},
-	// RFC 7541 sections 2.3.3, 5.1, 5.2 and 6.3. Empty the dynamic table first.
-	{"hpack-beyond-table", "R7541-2.3.3-01.01", http2.FrameHeaders, 1, http2.FlagHeadersEndHeaders | http2.FlagHeadersEndStream, []byte{0x20, 0xbe}, http2.ErrCodeCompression, connectionError},
-	{"hpack-integer", "R7541-5.1-01.01", http2.FrameHeaders, 1, http2.FlagHeadersEndHeaders | http2.FlagHeadersEndStream, []byte{0x20, 0xff, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 1}, http2.ErrCodeCompression, connectionError},
-	{"hpack-padding", "R7541-5.2-01.01", http2.FrameHeaders, 1, http2.FlagHeadersEndHeaders | http2.FlagHeadersEndStream, []byte{0x20, 1, 0x81, 0x18}, http2.ErrCodeCompression, connectionError},
-	{"hpack-long-padding", "R7541-5.2-02.01", http2.FrameHeaders, 1, http2.FlagHeadersEndHeaders | http2.FlagHeadersEndStream, []byte{0x20, 1, 0x81, 0xff}, http2.ErrCodeCompression, connectionError},
-	{"hpack-eos", "R7541-5.2-03.01", http2.FrameHeaders, 1, http2.FlagHeadersEndHeaders | http2.FlagHeadersEndStream, []byte{0x20, 1, 0x84, 0xff, 0xff, 0xff, 0xff}, http2.ErrCodeCompression, connectionError},
+	// RFC 9113 sections 4.3 and 5.1.1. HPACK index zero is invalid (RFC 7541 section 6.1).
+	{"hpack-index-zero", "R9113-4.3-01.01", http2.FrameHeaders, 1, http2.FlagHeadersEndHeaders | http2.FlagHeadersEndStream, []byte{0x80}, http2.ErrCodeCompression, connectionError},
+	// RFC 7541 sections 2.3.3, 5.1, 5.2 and 6.3. Corrupt only the index or the value of the regular field x.
+	{"hpack-beyond-table", "R7541-2.3.3-01.01", http2.FrameHeaders, 1, http2.FlagHeadersEndHeaders | http2.FlagHeadersEndStream, []byte{0xbe}, http2.ErrCodeCompression, connectionError},
+	{"hpack-integer", "R7541-5.1-01.01", http2.FrameHeaders, 1, http2.FlagHeadersEndHeaders | http2.FlagHeadersEndStream, []byte{0xff, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 1}, http2.ErrCodeCompression, connectionError},
+	{"hpack-padding", "R7541-5.2-01.01", http2.FrameHeaders, 1, http2.FlagHeadersEndHeaders | http2.FlagHeadersEndStream, []byte{0, 1, 'x', 0x81, 0x18}, http2.ErrCodeCompression, connectionError},
+	{"hpack-long-padding", "R7541-5.2-02.01", http2.FrameHeaders, 1, http2.FlagHeadersEndHeaders | http2.FlagHeadersEndStream, []byte{0, 1, 'x', 0x81, 0xff}, http2.ErrCodeCompression, connectionError},
+	{"hpack-eos", "R7541-5.2-03.01", http2.FrameHeaders, 1, http2.FlagHeadersEndHeaders | http2.FlagHeadersEndStream, []byte{0, 1, 'x', 0x84, 0xff, 0xff, 0xff, 0xff}, http2.ErrCodeCompression, connectionError},
 	{"hpack-table-size", "R7541-6.3-01.01", http2.FrameHeaders, 1, http2.FlagHeadersEndHeaders | http2.FlagHeadersEndStream, nil, http2.ErrCodeCompression, aboveTableLimit},
 	{"decreasing-stream", "R9113-5.1.1-01.01", http2.FrameHeaders, 1, http2.FlagHeadersEndHeaders | http2.FlagHeadersEndStream, nil, http2.ErrCodeProtocol, higherStream},
 	// RFC 9113 sections 6.1 and 6.2. The single pad length octet leaves no padding.
@@ -184,6 +184,7 @@ func (a audit) checkFrameError2(ctx context.Context, o Options, j contracts.Job,
 	}
 	a.submitFrame2(ctx, j, c, f, tc)
 }
+
 func (a audit) submitFrame2(ctx context.Context, j contracts.Job, c io.Writer, f *http2.Framer, tc frameCase2) {
 	// Keep the setup and probe in a single write. A peer can reject
 	// the frame header while the rest of the payload is still in flight.
@@ -212,6 +213,7 @@ func (a audit) submitFrame2(ctx context.Context, j contracts.Job, c io.Writer, f
 // stream errors, but only a reset on the affected stream is attributable.
 func (a audit) frameReply2(f *http2.Framer, tc frameCase2, nonce [8]byte) {
 	retired := false
+	var used uint64
 	second := false
 	for range 128 {
 		frame, err := readFrame(f)
@@ -221,6 +223,7 @@ func (a audit) frameReply2(f *http2.Framer, tc frameCase2, nonce [8]byte) {
 		}
 		if tc.mode == settingsOverflow || tc.allowReset() {
 			retired = retired || responseEnded2(frame, 1)
+			used += streamData2(frame, tc.stream)
 		}
 		// RFC 9113 section 6.7. An ACK can overtake GOAWAY or RST_STREAM.
 		if ping, ok := frame.(*http2.PingFrame); ok && tc.mode != extension && !retired && !second && ping.IsAck() && ping.Data == nonce {
@@ -229,14 +232,14 @@ func (a audit) frameReply2(f *http2.Framer, tc frameCase2, nonce [8]byte) {
 			_ = f.WritePing(false, nonce)
 			continue
 		}
-		if a.frameVerdict2(f, frame, tc, nonce, retired) {
+		if a.frameVerdict2(f, frame, tc, nonce, retired, used) {
 			return
 		}
 	}
 	a.block(tc.rule, errFrameLimit.Error())
 }
 
-func (a audit) frameVerdict2(f *http2.Framer, frame http2.Frame, tc frameCase2, nonce [8]byte, retired bool) bool {
+func (a audit) frameVerdict2(f *http2.Framer, frame http2.Frame, tc frameCase2, nonce [8]byte, retired bool, used uint64) bool {
 	switch v := frame.(type) {
 	case *http2.GoAwayFrame:
 		a.frameCode2(tc, "GOAWAY", v.ErrCode, true)
@@ -250,7 +253,7 @@ func (a audit) frameVerdict2(f *http2.Framer, frame http2.Frame, tc frameCase2, 
 			} else if retired {
 				a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - END_STREAM before the confirming PING reply")
 			} else if tc.allowReset() {
-				a.resumeStream2(f, tc)
+				a.resumeStream2(f, tc, used)
 			} else {
 				a.check(tc.rule, "GOAWAY "+expectedError2(tc.want), "Acknowledged two successive PINGs after the frame", false)
 			}
@@ -311,6 +314,9 @@ func settingBytes(id http2.SettingID, value uint32) []byte {
 // Use the configured file and authority for every request. Keep the stream
 // open until the frame under test arrives.
 func (tc frameCase2) send(ctx context.Context, j contracts.Job, f *http2.Framer) error {
+	if tc.want == http2.ErrCodeCompression {
+		return tc.sendHPACK(ctx, j, f)
+	}
 	switch tc.mode {
 	case unfinishedBlock:
 		if err := f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, BlockFragment: []byte{0x20, 0x82, 0x86, 0x84}}); err != nil {
@@ -404,9 +410,22 @@ func (a audit) frameReadError2(rule string, err error) {
 	}
 }
 
+// RFC 9113 section 6.1. Padding and the pad length consume credit too.
+func streamData2(frame http2.Frame, stream uint32) uint64 {
+	if d, ok := frame.(*http2.DataFrame); ok && d.StreamID == stream {
+		return uint64(d.Length)
+	}
+	return 0
+}
+
 // RFC 9113 sections 5.4.2 and 6.9. Only resumed delivery on this
 // stream demonstrates continued processing. A connection ACK cannot.
-func (a audit) resumeStream2(f *http2.Framer, tc frameCase2) {
+func (a audit) resumeStream2(f *http2.Framer, tc frameCase2, used uint64) {
+	credit := uint64(65535)
+	if settings := tc.settings(); len(settings) > 0 {
+		credit = uint64(settings[0].Val)
+	}
+	before := used
 	_ = f.WriteWindowUpdate(tc.stream, 65535)
 	for range 128 {
 		frame, err := readFrame(f)
@@ -422,10 +441,12 @@ func (a audit) resumeStream2(f *http2.Framer, tc frameCase2) {
 				return
 			}
 		}
-		if responseEnded2(frame, tc.stream) {
-			a.check(tc.rule, "Reset the stream or close the connection", "Completed the response after two PING replies and WINDOW_UPDATE", false)
-			return
-		}
+		// RFC 9113 section 8.1.1 permits a response before a reset.
+		used += streamData2(frame, tc.stream)
+	}
+	if used > credit && used > before {
+		a.check(tc.rule, "Reset the stream or close the connection", fmt.Sprintf("%d DATA octets used beyond the initial %d after WINDOW_UPDATE", used-credit, credit), false)
+		return
 	}
 	a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - No confirmation of continued stream processing")
 }
@@ -449,6 +470,7 @@ func (a audit) invalidPreface2(c io.ReadWriter, tc frameCase2) {
 	f.SetMaxReadFrameSize(16384)
 	a.prefaceReply2(f, tc, nonce)
 }
+
 func (a audit) prefaceReply2(f *http2.Framer, tc frameCase2, nonce [8]byte) {
 	for range 128 {
 		frame, err := f.ReadFrame()
@@ -516,6 +538,7 @@ func (a audit) concurrentStreams2(ctx context.Context, j contracts.Job, x respon
 	_ = f.WritePing(false, [8]byte{})
 	a.concurrentReply2(f, tc)
 }
+
 func (a audit) concurrentReply2(f *http2.Framer, tc frameCase2) {
 	f.ReadMetaHeaders = hpack.NewDecoder(4096, nil)
 	f.MaxHeaderListSize = 64 << 10
@@ -541,7 +564,9 @@ func (a audit) concurrentReply2(f *http2.Framer, tc frameCase2) {
 			a.limitError2(tc, v.ErrCode, "GOAWAY")
 			return
 		case *http2.MetaHeadersFrame:
-			if v.StreamID == tc.stream && len(v.PseudoValue("status")) == 3 && v.PseudoValue("status")[0] == '2' {
+			// RFC 9113 section 8.3.2. Only a three-digit success status proves acceptance.
+			status := v.PseudoValue("status")
+			if v.StreamID == tc.stream && len(status) == 3 && digits(status) && status[0] == '2' {
 				a.check(tc.rule, "Reject the excess stream", "Successful response on the excess stream", false)
 				return
 			}
@@ -549,10 +574,31 @@ func (a audit) concurrentReply2(f *http2.Framer, tc frameCase2) {
 	}
 	a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - No attributable answer on the excess stream")
 }
+
 func (a audit) limitError2(tc frameCase2, code http2.ErrCode, kind string) {
 	if code == http2.ErrCodeRefusedStream {
 		a.check(tc.rule, "Reject the excess stream", kind+" REFUSED_STREAM", true)
 		return
 	}
 	a.frameCode2(tc, kind, code, true)
+}
+
+// RFC 9113 sections 4.3 and 8.3.1. Keep the fixture GET intact so a
+// missing pseudo-field cannot be mistaken for an HPACK rejection.
+func (tc frameCase2) sendHPACK(ctx context.Context, j contracts.Job, f *http2.Framer) error {
+	req, err := request(ctx, j.Binding, "GET", j.Fixture.Path)
+	if err != nil {
+		return err
+	}
+	h, err := requestHeaders2(requestFields(req), false)
+	if err != nil {
+		return err
+	}
+	if tc.mode == aboveTableLimit {
+		// RFC 7541 section 6.3. Replace the initial zero update with the two updates.
+		h.BlockFragment = append(tc.payload, h.BlockFragment[1:]...)
+	} else {
+		h.BlockFragment = append(h.BlockFragment, tc.payload...)
+	}
+	return f.WriteHeaders(h)
 }

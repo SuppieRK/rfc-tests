@@ -157,6 +157,12 @@ func (a audit) frameStatus3(tc frameCase3, status int) {
 		a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - No connection error or successful response observed")
 		return
 	}
+	// RFC 9114 sections 6.2.3 and 9. A successful GET cannot establish
+	// how the peer processed an extension on another QUIC stream.
+	if tc.want == 0 && tc.request == nil {
+		a.r.gap(a.i, tc.rule, "unobservable", fmt.Sprintf("%s - GET returned %d on an independent stream", a.scenario, status))
+		return
+	}
 	if tc.want == 0 {
 		a.check(tc.rule, "Ignore the extension", fmt.Sprintf("GET returned %d", status), true)
 		return

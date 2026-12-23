@@ -4,6 +4,7 @@ package verify
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -89,7 +90,7 @@ func (r Report) ExitCode() int {
 	return 0
 }
 
-const inventoryRevision = "origin-wire-26"
+const inventoryRevision = "origin-wire-27"
 const statusLine = "R9112-4-01.01"
 const noBody = "R9110-9.3.2-01.01"
 const headLength = "R9110-8.6-03.02"
@@ -185,18 +186,21 @@ func (r *Report) blockHead(i int, reason string) {
 func (r *Report) checkHead(ctx context.Context, opt Options, i int, j contracts.Job, get observation) {
 	// RFC 9112 sections 4-6. Preserve each header before any normalization.
 	head := opt.capture(ctx, j, requestLine(j, "HEAD", j.Fixture.Path, ""), false)
-	if head.err != nil {
+	if head.err != nil && !errors.Is(head.err, errInvalidStatus) {
 		r.blockHead(i, "HEAD: "+head.err.Error())
 		return
 	}
 	a := audit{r, i, "head", fmt.Sprintf("GET 200 (%d identity octets), HEAD %d on a separate connection", len(j.Fixture.IdentityHex)/2, head.code)}
 	// RFC 9112 section 4. Preserve syntax evidence, but only use a
 	// recognizable HTTP response to judge HEAD support and its metadata.
-	if checked := a.checkedStatus(head); checked.err != nil {
-		a.headers(head.message, head.hasClock)
-		a.block("R9110-9.1-06.01", checked.err.Error())
-		a.block(noBody, checked.err.Error())
-		a.block(headLength, checked.err.Error())
+	if bad, ok := unrecognizedHeadStatus(head); ok {
+		a.recognizeStatus(bad)
+		if bad.version != "" {
+			a.versionSyntax(bad)
+		}
+		a.block("R9110-9.1-06.01", errInvalidStatus.Error())
+		a.block(noBody, errInvalidStatus.Error())
+		a.block(headLength, errInvalidStatus.Error())
 		return
 	}
 	a.response(head, "HEAD", false)
@@ -266,4 +270,15 @@ func (r *Report) checkHTTP1(ctx context.Context, opt Options, i int, j contracts
 	default:
 		r.checkRequests(ctx, opt, i, j)
 	}
+}
+
+// RFC 9112 section 4. Leave recognizable lines to the normal header
+// checks, which report syntax once for each interim or final response.
+func unrecognizedHeadStatus(head observation) (message, bool) {
+	for _, m := range head.interim {
+		if !m.validHTTPStatus() && !m.missingFinalSpace() {
+			return m, true
+		}
+	}
+	return head.message, !head.validHTTPStatus() && !head.missingFinalSpace()
 }

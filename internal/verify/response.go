@@ -21,7 +21,7 @@ func (a audit) headers(m message, hasClock *bool) {
 	a.check("R9112-2.1-01.01", "All response head lines terminated with CRLF", fmt.Sprintf("CRLF %t", m.crlf), m.crlf)
 	a.check("R9112-2.2-03.01", "No bare CR outside content", fmt.Sprintf("Bare CR %t", m.bareCR), !m.bareCR)
 	a.check("R9112-2.2-06.01", "No whitespace before first field", fmt.Sprintf("Leading space %t", m.firstSpace), !m.firstSpace)
-	a.check("R9112-2.3-01.01", "HTTP/ and one decimal digit each side of the period", m.version, len(m.version) == 8 && strings.HasPrefix(m.version, "HTTP/") && m.version[6] == '.' && digits(m.version[5:6]+m.version[7:]))
+	a.versionSyntax(m)
 	if m.version == http11 || m.version == "HTTP/1.0" {
 		a.check(statusLine, "Version SP status SP optional phrase and CRLF", line, m.validHTTPStatus())
 		if len(m.line) == 12 || len(m.line) == 13 && m.line[12] == ' ' {
@@ -451,4 +451,8 @@ func (a audit) resetContent(x observation) {
 	} else {
 		a.check("R9110-15.3.6-01.02", "No decoded content", fmt.Sprintf("Content present %t", len(body) > 0), len(body) == 0)
 	}
+}
+
+func (a audit) versionSyntax(m message) {
+	a.check("R9112-2.3-01.01", "HTTP/ and one decimal digit each side of the period", m.version, len(m.version) == 8 && strings.HasPrefix(m.version, "HTTP/") && m.version[6] == '.' && digits(m.version[5:6]+m.version[7:]))
 }

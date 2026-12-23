@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/hpack"
 )
 
 // Read framing as bytes so the library cannot reject the test input for us.
@@ -71,8 +72,8 @@ func readProbe2(t *testing.T, f *http2.Framer, r io.Reader, limit uint32, reply 
 		// size update after the client acknowledges a zero table limit.
 		if firstBlock && h[3] == byte(http2.FrameHeaders) && h[4]&byte(http2.FlagHeadersPadded) == 0 && h[8] != 0 {
 			firstBlock = false
-			if len(payload) == 0 || payload[0] != 0x20 {
-				return f.WriteGoAway(0, http2.ErrCodeCompression, nil)
+			if code := fixtureBlockError2(payload, http2.Flags(h[4])); code != http2.ErrCodeNo {
+				return f.WriteGoAway(0, code, nil)
 			}
 		}
 		if h[3] == byte(http2.FramePing) && binary.BigEndian.Uint32(h[5:]) == 0 && len(payload) == 8 {
@@ -83,20 +84,9 @@ func readProbe2(t *testing.T, f *http2.Framer, r io.Reader, limit uint32, reply 
 
 // RFC 9113 section 6.3. Continuing after PRIORITY on stream zero is invalid.
 func TestIgnoredPriorityZero(t *testing.T) {
-	r := frameErrorOrigin(t, func(f *http2.Framer, ping [8]byte) error {
-		if err := f.WritePing(true, ping); err != nil {
-			return err
-		}
-		fr, err := f.ReadFrame()
-		if err != nil {
-			return nil
-		}
-		if p, ok := fr.(*http2.PingFrame); ok {
-			return f.WritePing(true, p.Data)
-		}
-		return nil
-	})
+	r := frameErrorOrigin(t, replyToPings)
 	expectRule(t, r, "R9113-6.3-01.01", "priority-zero", "fail")
+	expectRule(t, r, "R9113-4.3-01.01", "hpack-index-zero", "fail")
 	expectRule(t, r, "R7541-2.3.3-01.01", "hpack-beyond-table", "fail")
 	expectRule(t, r, "R7541-5.1-01.01", "hpack-integer", "fail")
 	expectRule(t, r, "R7541-5.2-01.01", "hpack-padding", "fail")
@@ -129,6 +119,9 @@ func TestFrameErrorScope(t *testing.T) {
 				return
 			}
 			expectRule(t, r, id, "priority-length", tc.outcome)
+			if tc.name == "reset" {
+				expectRule(t, r, "R9113-6.9.1-01.01", "window-overflow-stream", "warning")
+			}
 		})
 	}
 }
@@ -322,6 +315,7 @@ func TestWindowAndHeaderLimits(t *testing.T) {
 	r = limitReply2(t, "a")
 	expectRule(t, r, "R9113-6.9-01.01", "one-byte-window", "fail")
 }
+
 func limitReply2(t *testing.T, data string) Report {
 	t.Helper()
 	s := wireServer2(t, func(f *http2.Framer, _ net.Conn) error {
@@ -458,7 +452,8 @@ func TestStreamContinues(t *testing.T) {
 	expectRule(t, r, "R9113-5.1-03.01", "data-after-end", "fail")
 	expectRule(t, r, "R9113-5.1-03.01", "headers-after-end", "fail")
 	expectRule(t, r, "R9113-6.9-02.01", "window-zero-stream", "fail")
-	expectRule(t, r, "R9113-6.9.1-01.01", "window-overflow-stream", "fail")
+	// This case used the default window. Four bytes need no new credit.
+	expectScenarioGap(t, r, "R9113-6.9.1-01.01", "window-overflow-stream", "unobservable")
 	expectRule(t, r, "R9113-8.1-03.01", "trailers-without-end", "fail")
 }
 
@@ -500,4 +495,81 @@ func TestConcurrentStreamLimit(t *testing.T) {
 		}
 		expectRule(t, r, "R9113-5.1.2-01.01", "concurrent-streams", want)
 	}
+}
+
+// RFC 9113 section 8.1.1 permits an error response before a reset.
+func TestTrailersRejectedAfterResponse(t *testing.T) {
+	r := frameErrorOrigin(t, func(f *http2.Framer, p [8]byte) error {
+		if err := replyToPings(f, p); err != nil {
+			return err
+		}
+		fr, _ := f.ReadFrame()
+		if w, ok := fr.(*http2.WindowUpdateFrame); ok && w.StreamID == 1 {
+			if err := f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndHeaders: true, EndStream: true, BlockFragment: []byte{0x8c}}); err != nil {
+				return err
+			}
+			_ = f.WriteRSTStream(1, http2.ErrCodeProtocol)
+		}
+		return nil
+	})
+	expectRule(t, r, "R9113-8.1-03.01", "trailers-without-end", "pass")
+}
+
+// RFC 9113 section 6.9. Count DATA before and after WINDOW_UPDATE,
+// including padding. Response headers alone consume no flow credit.
+func TestStreamCreditEvidence(t *testing.T) {
+	for _, sendData := range []bool{false, true} {
+		r := frameErrorOrigin(t, func(f *http2.Framer, p [8]byte) error { return creditReply2(f, p, sendData) })
+		if sendData {
+			expectRule(t, r, "R9113-5.1-03.01", "data-after-end", "fail")
+		} else {
+			expectScenarioGap(t, r, "R9113-5.1-03.01", "data-after-end", "unobservable")
+		}
+	}
+}
+
+// RFC 9113 section 8.3.2 and RFC 9110 section 15 require numeric :status.
+func TestConcurrentStreamInvalidStatus(t *testing.T) {
+	r := frameLimitOrigin(t, 16384, func(f *http2.Framer, _ [8]byte) error {
+		return f.WriteHeaders(http2.HeadersFrameParam{StreamID: 3, EndHeaders: true, BlockFragment: []byte{0x08, 3, '2', 'x', 'x'}})
+	}, http2.Setting{ID: http2.SettingMaxConcurrentStreams, Val: 1})
+	expectScenarioGap(t, r, "R9113-5.1.2-01.01", "concurrent-streams", "unobservable")
+}
+
+// RFC 9113 section 8.3.1. Retain the fields decoded before a bad literal.
+// Deliberately allow table sizes above the advertised zero.
+func fixtureBlockError2(block []byte, flags http2.Flags) http2.ErrCode {
+	if len(block) == 0 || block[0] != 0x20 {
+		return http2.ErrCodeCompression
+	}
+	if !flags.Has(http2.FlagHeadersEndStream) {
+		return http2.ErrCodeNo
+	}
+	fields := map[string]string{}
+	dec := hpack.NewDecoder(4096, func(f hpack.HeaderField) { fields[f.Name] = f.Value })
+	_, _ = dec.Write(block)
+	if fields[":method"] != "GET" || fields[":scheme"] == "" || fields[":path"] == "" || fields[":authority"] == "" {
+		return http2.ErrCodeProtocol
+	}
+	return http2.ErrCodeNo
+}
+
+func creditReply2(f *http2.Framer, p [8]byte, sendData bool) error {
+	if err := f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndHeaders: true, BlockFragment: []byte{0x88}}); err != nil {
+		return err
+	}
+	if sendData {
+		_ = f.WriteData(1, false, []byte("a"))
+	}
+	if err := replyToPings(f, p); err != nil {
+		return err
+	}
+	fr, _ := f.ReadFrame()
+	if w, ok := fr.(*http2.WindowUpdateFrame); ok && w.StreamID == 1 {
+		if sendData {
+			return f.WriteDataPadded(1, false, nil, []byte{0})
+		}
+		return f.WriteData(1, true, nil)
+	}
+	return nil
 }

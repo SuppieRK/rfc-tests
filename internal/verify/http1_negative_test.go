@@ -511,3 +511,44 @@ func TestNonHTTPHead(t *testing.T) {
 		expectScenarioGap(t, r, "R9110-9.1-06.01", "head", "blocked")
 	}
 }
+
+// RFC 9112 section 4. A malformed status line cannot establish a 405.
+func TestMalformedHeadStatus(t *testing.T) {
+	for _, line := range []string{"NOTHTTP 405 Nope", "HTTP/1.1  405 Nope", "HTTP/1.1 40X Bad"} {
+
+		r := responseForMethod(t, "HEAD", line+"\r\n\r\n")
+		expectRule(t, r, statusLine, "head", "fail")
+		expectScenarioGap(t, r, "R9110-9.1-06.01", "head", "blocked")
+		n := 0
+		for _, f := range r.Findings {
+			if f.Scenario != "head" {
+				continue
+			}
+			if f.Rule == "R9110-10.2.1-01.01" {
+				t.Error("judged Allow on an unrecognized status")
+			}
+			if f.Rule == statusLine {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Errorf("%q status verdicts: %d", line, n)
+		}
+	}
+}
+
+// RFC 9112 section 4. A missing final space leaves the status recognizable.
+func TestHeadMissingStatusSpace(t *testing.T) {
+	r := responseForMethod(t, "HEAD", "HTTP/1.1 200\r\nContent-Length: 10\r\n\r\n")
+	expectRule(t, r, statusLine, "head", "fail")
+	expectRule(t, r, "R9110-9.1-06.01", "head", "pass")
+	n := 0
+	for _, f := range r.Findings {
+		if f.Scenario == "head" && f.Rule == statusLine {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("status verdicts: %d", n)
+	}
+}

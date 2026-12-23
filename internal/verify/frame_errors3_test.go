@@ -23,10 +23,19 @@ func frameOriginControl3(t *testing.T, code http3.ErrCode, control []byte) Repor
 	t.Helper()
 	return frameOriginTail3(t, code, control, nil)
 }
+
 func frameOriginTail3(t *testing.T, code http3.ErrCode, control, tail []byte) Report {
 	t.Helper()
+	return frameOriginStream3(t, code, control, tail, nil)
+}
+
+func frameOriginStream3(t *testing.T, code http3.ErrCode, control, tail []byte, end func(*quic.SendStream)) Report {
+	t.Helper()
 	target, opt := rawHTTP3Fixture(t, "http3", func(t *testing.T, c *quic.Conn) {
-		writeUni3(t, c, control)
+		stream := writeUni3(t, c, control)
+		if end != nil && stream != nil {
+			end(stream)
+		}
 		reject := func() { _ = c.CloseWithError(quic.ApplicationErrorCode(code), "fixture") }
 		go readControls3(c, reject)
 		s, err := c.AcceptStream(t.Context())
@@ -261,6 +270,7 @@ func permissiveHTTP3(t *testing.T) Report {
 	})
 	return evaluate(t, target, opt)
 }
+
 func TestIgnoredRequestFrames3(t *testing.T) {
 	r := permissiveHTTP3(t)
 	expectRule(t, r, "R9114-7.2.4-04.02", "request-settings", "fail")
@@ -275,8 +285,8 @@ func TestIgnoredRequestFrames3(t *testing.T) {
 func TestExtensions3(t *testing.T) {
 	r := permissiveHTTP3(t)
 	expectRule(t, r, "R9114-9-01.01", "unknown-frame", "pass")
-	expectRule(t, r, "R9114-9-01.02", "unknown-setting", "pass")
-	expectRule(t, r, "R9114-6.2.3-01.01", "unknown-stream", "pass")
+	expectScenarioGap(t, r, "R9114-9-01.02", "unknown-setting", "unobservable")
+	expectScenarioGap(t, r, "R9114-6.2.3-01.01", "unknown-stream", "unobservable")
 	r = frameOrigin3(t, http3.ErrCodeGeneralProtocolError)
 	expectRule(t, r, "R9114-9-01.01", "unknown-frame", "fail")
 	expectRule(t, r, "R9114-9-01.02", "unknown-setting", "fail")
@@ -311,4 +321,74 @@ func TestRequestAfterTrailers3(t *testing.T) {
 	r = permissiveHTTP3(t)
 	expectRule(t, r, "R9114-4.1-01.02", "data-after-trailers", "warning")
 	expectRule(t, r, "R9114-4.1-01.03", "headers-after-trailers", "warning")
+}
+
+// RFC 9114 sections 7.2.4 and 7.2.4.1. A dangling identifier cannot
+// erase the fully decoded duplicate and reserved entries before it.
+func TestBadSettingsSuffix3(t *testing.T) {
+	r := frameOriginControl3(t, http3.ErrCodeGeneralProtocolError, []byte{0, 4, 5, 2, 0, 2, 0, 1})
+	expectRule(t, r, "R9114-7.2.4-03.01", "control-stream", "fail")
+	expectRule(t, r, "R9114-7.2.4.1-02.01", "control-stream", "fail")
+	expectRule(t, r, "R9114-7.2.4-05.03", "control-stream", "fail")
+}
+
+// RFC 9114 sections 7.2.4 and 7.2.6. A GOAWAY payload contains one
+// identifier. Its length still establishes the next frame boundary.
+func TestBadGoAwayBeforeSettings3(t *testing.T) {
+	for _, payload := range [][]byte{nil, {0, 0}, {0x40}, make([]byte, 9)} {
+		control := append([]byte{0, 4, 0, 7, byte(len(payload))}, payload...)
+		r := frameOriginControl3(t, http3.ErrCodeGeneralProtocolError, append(control, 4, 0))
+		expectRule(t, r, "R9114-7.2.4-05.01", "control-stream", "fail")
+		expectRule(t, r, "R9114-7.2.6-01.02", "control-stream", "fail")
+	}
+}
+
+// RFC 9114 section 7.2.4. The observation can stop in a payload
+// or at its frame limit without seeing a later SETTINGS.
+func TestControlTailCutShort3(t *testing.T) {
+	for _, tail := range [][]byte{{7, 4, 0}, bytes.Repeat([]byte{0x21, 0}, 16)} {
+		r := frameOriginControl3(t, http3.ErrCodeGeneralProtocolError, append([]byte{0, 4, 0}, tail...))
+		expectScenarioGap(t, r, "R9114-7.2.4-05.01", "control-stream", "unobservable")
+	}
+}
+
+// RFC 9114 section 6.2.1. A server control stream must stay open.
+func TestControlStreamClosed3(t *testing.T) {
+	for _, control := range [][]byte{{0, 4, 0}, {0, 4, 3, 1}, {0, 4, 0, 7, 2, 1}, {0, 0x21, 0}} {
+		r := frameOriginStream3(t, http3.ErrCodeGeneralProtocolError, control, nil, func(s *quic.SendStream) { _ = s.Close() })
+		expectRule(t, r, "R9114-6.2.1-05.01", "control-stream", "fail")
+	}
+}
+
+// RFC 9114 sections 7.2.1 and 7.2.2. DATA and HEADERS require a message.
+func TestControlMessageFrames3(t *testing.T) {
+	r := frameOriginControl3(t, http3.ErrCodeGeneralProtocolError, []byte{0, 4, 0, 0, 0, 1, 2, 0, 0})
+	expectRule(t, r, "R9114-7.2.1-02.01", "control-stream", "fail")
+	expectRule(t, r, "R9114-7.2.2-02.01", "control-stream", "fail")
+}
+
+// RFC 9114 section 7.2.6. A GOAWAY belongs on the control stream.
+func TestGoAwayOnResponse3(t *testing.T) {
+	r := frameOriginTail3(t, http3.ErrCodeGeneralProtocolError, []byte{0, 4, 0}, []byte{7, 1, 0})
+	expectRule(t, r, "R9114-7.2.6-01.03", "get", "fail")
+}
+
+// RFC 9114 section 7.2.7. Only clients may send MAX_PUSH_ID.
+func TestServerMaxPush3(t *testing.T) {
+	r := frameOriginTail3(t, http3.ErrCodeGeneralProtocolError, []byte{0, 4, 0, 13, 1, 1}, []byte{13, 1, 1})
+	expectRule(t, r, "R9114-7.2.7-02.01", "get", "fail")
+	expectRule(t, r, "R9114-7.2.7-02.01", "control-stream", "fail")
+}
+
+// RFC 9114 section 7.2.8. Reserved HTTP/2 types differ from grease frames.
+func TestReservedServerFrames3(t *testing.T) {
+	for _, kind := range []byte{2, 6, 8, 9, 0x21} {
+		r := frameOriginTail3(t, http3.ErrCodeGeneralProtocolError, []byte{0, 4, 0, kind, 0}, []byte{kind, 0})
+		want := "fail"
+		if kind == 0x21 {
+			want = "pass"
+		}
+		expectRule(t, r, "R9114-7.2.8-02.01", "get", want)
+		expectRule(t, r, "R9114-7.2.8-02.01", "control-stream", want)
+	}
 }

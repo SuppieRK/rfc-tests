@@ -96,7 +96,7 @@ func (a audit) checkedStatus(x observation) observation {
 func (a audit) recognizeStatus(m message) bool {
 	if !m.validHTTPStatus() {
 		a.check(statusLine, "HTTP status line", strconv.QuoteToASCII(m.line), false)
-		if !m.statusCRLF || (m.version != http11 && m.version != "HTTP/1.0") || m.line != m.version+" "+strconv.Itoa(m.code) {
+		if !m.missingFinalSpace() {
 			return false
 		}
 	}
@@ -105,6 +105,10 @@ func (a audit) recognizeStatus(m message) bool {
 		a.check("R9110-15-01.01", "Three digits in 100-599", strconv.Itoa(m.code), false)
 	}
 	return true
+}
+
+func (m message) missingFinalSpace() bool {
+	return m.statusCRLF && (m.version == http11 || m.version == "HTTP/1.0") && m.line == m.version+" "+strconv.Itoa(m.code)
 }
 
 func (m message) validHTTPStatus() bool {
