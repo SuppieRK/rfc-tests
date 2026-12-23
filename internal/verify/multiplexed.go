@@ -72,17 +72,22 @@ func (o Options) streamExchange(ctx context.Context, j contracts.Job, r streamRe
 	} else {
 		x, err = o.exchange3(ctx, j, r)
 	}
+	x.finishResponse(r, err)
+	return x, err
+}
+
+// Attach the same request evidence to each stream before auditing it.
+func (x *exchange) finishResponse(r streamRequest, err error) {
 	// Both readers retain one extra octet when the capture limit is exceeded.
 	x.bodyComplete = err == nil && x.streamFIN && len(x.data) <= r.limit
 	for _, field := range r.fields {
 		switch field.name {
 		case ":method":
-			x.headRequest = field.value == "HEAD"
+			x.method = field.value
 		case ":path":
 			x.target = field.value
 		}
 	}
-	return x, err
 }
 
 func (o Options) httpExchange(ctx context.Context, j contracts.Job, method string, extra ...wireField) (exchange, error) {

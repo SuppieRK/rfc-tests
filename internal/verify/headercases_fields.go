@@ -20,7 +20,7 @@ func (f *fileChecks) extensionCases(ctx context.Context) {
 	} {
 		a := f.audit(tc.name, "GET with "+tc.field+" "+strconv.QuoteToASCII(tc.value))
 		x := a.fileRequest(ctx, f.options, f.job, "GET", wireField{tc.field, tc.value})
-		if a.missingResponse(tc.id, x) || a.limitedRequest(tc.id, x.code) {
+		if a.unavailable(tc.id, x) {
 			continue
 		}
 		if validatorsChanged(f.control, x) {

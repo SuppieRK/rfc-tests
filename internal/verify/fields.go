@@ -45,10 +45,7 @@ type fieldRules struct{ prefix, order, connection, syntax, switching string }
 
 // RFC 9113 sections 8.2 and 8.3, RFC 9114 sections 4.2 and 4.3.
 func (a audit) responseFrames(x exchange, err error, hasClock *bool) {
-	a.bodylessStream(x, err)
-	if x.bodyComplete && !x.headRequest && x.status >= 200 && x.status != 204 && x.status != 304 {
-		a.contentLength(x)
-	}
+	a.streamContent(x, err, hasClock)
 	rules := fieldRules{"R9113-8", "R9113-8.3-01.04", "R9113-8.2.2-01.01", "R9113-8.2.1-04.01", "R9113-8.6-01.01"}
 	if x.protocol == protocolHTTP3 {
 		a.streamLimits3(x)
@@ -57,10 +54,6 @@ func (a audit) responseFrames(x exchange, err error, hasClock *bool) {
 		a.connectionFrames2(x)
 		a.responseSequence2(x)
 		a.extensions2(x)
-	}
-	// RFC 9530 section 2 applies to complete error responses as well.
-	if x.bodyComplete {
-		a.contentDigest(x.observation(err, hasClock), x.responseTrailers())
 	}
 	a.statusRequirements(x.status, x.fields)
 	if x.fields != nil {
@@ -76,6 +69,25 @@ func (a audit) responseFrames(x exchange, err error, hasClock *bool) {
 		sub.fieldSyntax(section.fields, rules.syntax, x.protocol)
 		sub.responseSection(section, rules, hasClock)
 	}
+}
+
+func (a audit) streamContent(x exchange, err error, hasClock *bool) {
+	// RFC 9110 sections 6.4.1 and 8.6. A successful CONNECT starts
+	// a tunnel. Even Content-Length: 0 is forbidden.
+	if x.method == http.MethodConnect && x.status >= 200 && x.status < 300 {
+		lengths := x.fields.Values(contentLength)
+		a.check("R9110-8.6-10.01", "Omit Content-Length on successful CONNECT", fmt.Sprintf("%d Content-Length fields", len(lengths)), len(lengths) == 0)
+		return
+	}
+	a.bodylessStream(x, err)
+	if !x.bodyComplete {
+		return
+	}
+	if x.method != http.MethodHead && x.status >= 200 && x.status != 204 && x.status != 304 {
+		a.contentLength(x)
+	}
+	// RFC 9530 section 2 applies to complete error responses as well.
+	a.contentDigest(x.observation(err, hasClock), x.responseTrailers())
 }
 
 func (a audit) connectionFrames2(x exchange) {

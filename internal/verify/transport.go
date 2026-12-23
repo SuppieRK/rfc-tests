@@ -37,18 +37,19 @@ type exchange struct {
 	ping                                            *pingReply
 	firstFrame                                      string
 	serverFrames2
-	requestReset              bool
-	peerError                 string // Code of a stream or connection error from the peer
-	ack, oversized            bool
-	sections                  []fieldSection
-	status                    int
-	protocol                  string
-	fields                    http.Header
-	data                      []byte
-	bodyComplete, headRequest bool
-	readErr                   error
-	prefixStop                bool
-	readEnds                  []int
+	requestReset   bool
+	peerError      string // Code of a stream or connection error from the peer
+	ack, oversized bool
+	sections       []fieldSection
+	status         int
+	protocol       string
+	fields         http.Header
+	data           []byte
+	bodyComplete   bool
+	method         string
+	readErr        error
+	prefixStop     bool
+	readEnds       []int
 }
 
 func (x exchange) eventOpening() bool {

@@ -481,11 +481,17 @@ func (a audit) singletons(fields http.Header) {
 func (a audit) resetContent(x observation) {
 	// RFC 9110 section 15.3.6 prohibits content, while a zero-length
 	// chunked body still has framing octets on the wire.
+	const id = "R9110-15.3.6-01.02"
 	body, err := x.content(1)
-	if err != nil {
-		a.block("R9110-15.3.6-01.02", err.Error())
-	} else {
-		a.check("R9110-15.3.6-01.02", "No decoded content", fmt.Sprintf("Content present %t", len(body) > 0), len(body) == 0)
+	switch {
+	case len(body) > 0:
+		a.check(id, "No decoded content", "Content present true", false)
+	case err != nil:
+		a.block(id, err.Error())
+	case !x.delimited("GET"):
+		a.incompleteResponse(id, x, "No final boundary for the 205 response")
+	default:
+		a.check(id, "No decoded content", "Content present false", true)
 	}
 }
 

@@ -276,7 +276,7 @@ func unrecognizedHeadStatus(head observation) bool {
 }
 
 func (r *Report) blockFile(i int, reason string) {
-	for _, id := range []string{"R9110-9.1-05.01", noBody, headLength, absoluteFormRule, ifNoneMatchRule, "R9110-14.2-04.01"} {
+	for _, id := range []string{"R9110-9.1-05.01", noBody, headLength, absoluteFormRule, higherMinorRule, ifNoneMatchRule, "R9110-14.2-04.01"} {
 		r.gap(i, id, "blocked", reason)
 	}
 }

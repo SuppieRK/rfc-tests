@@ -168,7 +168,11 @@ func TestLostFieldsAndMissingRejections(t *testing.T) {
 	}
 	for _, scenario := range []string{"invalid-target", "target-fragment", "target-query-control"} {
 		expectRule(t, r, "R9112-3.2-02.01", scenario, "warning")
-		expectRule(t, r, "R9112-3.2-03.01", scenario, "warning")
+		if scenario == "target-query-control" {
+			expectScenarioGap(t, r, "R9112-3.2-03.01", scenario, "unobservable")
+		} else {
+			expectRule(t, r, "R9112-3.2-03.01", scenario, "warning")
+		}
 	}
 }
 
@@ -654,6 +658,50 @@ func TestHigherMinorVersion(t *testing.T) {
 			default:
 				expectRule(t, r, rule, scenario, "warning")
 			}
+		})
+	}
+}
+
+// RFC 9110 section 6.2 needs a working control on the same target.
+func TestHigherMinorMissingFile(t *testing.T) {
+	r := publicOrigin(t, http.NotFound)
+	expectCoverageGap(t, r, higherMinorRule, "blocked")
+}
+
+// RFC 9112 section 6.3. On a close-delimited response, a timeout
+// cannot establish that the received prefix was the entire content.
+func TestCloseDelimitedCaptureTimeout(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		var reply string
+		switch {
+		case q.URL.Path == "/reset":
+			reply = "HTTP/1.1 205 Reset Content\r\n\r\n"
+		case q.Proto == "HTTP/1.2" || strings.Contains(q.RequestURI, "#x"):
+			reply = "HTTP/1.1 200 OK\r\n\r\n" + identity
+		default:
+			staticRepresentation(w, q)
+			return
+		}
+		c, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer closeFixture(t, c)
+		writeFixture(t, c, reply)
+		waitForClientClose(t, c)
+	}))
+	defer s.Close()
+	target := fixture(t, s, "/file")
+	target.Suites["http1"][0].SamplePaths = []string{"/reset"}
+	r := evaluate(t, target, Options{Timeout: 250 * time.Millisecond})
+	for _, tc := range []struct{ id, scenario string }{
+		{"R9110-15.3.6-01.02", "sample"},
+		{higherMinorRule, "higher-minor"},
+		{"R9112-3.2-03.01", "target-fragment"},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			expectScenarioGap(t, r, tc.id, tc.scenario, "blocked")
 		})
 	}
 }

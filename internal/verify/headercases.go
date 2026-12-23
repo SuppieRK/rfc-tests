@@ -148,14 +148,14 @@ func rejectedVariant(status int) bool {
 // leave the behavior unobservable (for example, changed validators).
 // Compare a variant only when the status can be attributed to this request.
 func (a audit) unavailable(id string, x observation) bool {
-	if a.missingResponse(id, x) || a.limitedRequest(id, x.code) {
+	if a.missingResponse(id, x) {
 		return true
 	}
 	if x.err != nil {
 		a.block(id, "No usable response to the request")
 		return true
 	}
-	return false
+	return a.limitedRequest(id, x.code)
 }
 
 func (a audit) missingResponse(id string, x observation) bool {

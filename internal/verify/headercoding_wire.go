@@ -128,7 +128,7 @@ func codedExchange2(f *http2.Framer, input *bufio.Reader, d *hpack.Decoder, r st
 		return x.exchange, err
 	}
 	if r.first != nil {
-		x.bodyComplete = err == nil && x.streamFIN && len(x.data) <= r.limit
+		x.finishResponse(r, err)
 		r.first(x.exchange, err)
 	}
 	if err != nil || x.status != 304 || x.tableSize < 4096 || len(r.fields[len(r.fields)-1].value)+len(ifNoneMatch)+32 > 4096 {
