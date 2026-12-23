@@ -2,6 +2,7 @@ package verify
 
 import (
 	"bufio"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"net"
@@ -114,7 +115,7 @@ func TestFollowWithoutConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := Options{Timeout: time.Second}.follow(t.Context(), jobs[0], "GET /file HTTP/1.1\r\n\r\n")
+	f := Options{Timeout: time.Second}.follow(t.Context(), jobs[0], audit{}, "GET /file HTTP/1.1\r\n\r\n")
 	if _, known := f.closed(); f.err == nil || f.answered() || known {
 		t.Fatalf("error %v, answered %v, closure known %v", f.err, f.answered(), known)
 	}
@@ -153,11 +154,11 @@ func TestUnknownClosureIsBlocked(t *testing.T) {
 		closed, known bool
 	}{
 		{"no response", followed{err: io.ErrUnexpectedEOF}, false, false},
-		{"silent", followed{complete(200, ""), observation{end: readTimeout}}, false, false},
-		{"closed", followed{complete(200, ""), observation{end: tcpReset}}, true, true},
+		{"silent", followed{observation: complete(200, ""), next: observation{end: readTimeout}}, false, false},
+		{"closed", followed{observation: complete(200, ""), next: observation{end: tcpReset}}, true, true},
 		{"already closed", followed{observation: complete(400, orderlyEOF)}, true, true},
-		{"idle timeout", followed{complete(200, ""), observation{raw: []byte("x"), code: 408}}, false, false},
-		{"answered", followed{complete(200, ""), observation{raw: []byte("x"), code: 404}}, false, true},
+		{"idle timeout", followed{observation: complete(200, ""), next: observation{raw: []byte("x"), code: 408}}, false, false},
+		{"answered", followed{observation: complete(200, ""), next: observation{raw: []byte("x"), code: 404}}, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if closed, known := tc.f.closed(); closed != tc.closed || known != tc.known {
@@ -300,4 +301,61 @@ func tolerantSize(in *bufio.Reader) int64 {
 		return 0
 	}
 	return n
+}
+
+// RFC 9112 sections 6.3 and 9.8. The status arrives before the undelimited body.
+func TestTLSCodingStatus(t *testing.T) {
+	r := bareFramingOrigin(t, "Transfer-Encoding: gzip", "HTTP/1.1 200 OK")
+	expectRule(t, r, "R9112-6.3-05.01", "coding-without-chunked", "fail")
+}
+
+func bareFramingOrigin(t *testing.T, match, status string) Report {
+	t.Helper()
+	cert := httptest.NewTLSServer(http.HandlerFunc(serveIdentity))
+	defer cert.Close()
+	s := httptest.NewUnstartedServer(nil)
+	defer closeFixture(t, s.Listener)
+	go func() {
+		for {
+			c, err := s.Listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				tcp := c.(*net.TCPConn)
+				defer func() { _ = tcp.Close() }()
+				stream := tls.Server(tcp, cert.TLS)
+				_ = stream.SetDeadline(time.Now().Add(3 * time.Second))
+				head, err := tolerantHead(bufio.NewReader(stream))
+				if err != nil {
+					return
+				}
+				reply := "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n" + identity
+				if strings.Contains(head, match) {
+					reply = status + "\r\nConnection: close\r\n\r\n"
+				}
+				_, _ = io.WriteString(stream, reply)
+				_ = tcp.CloseWrite()
+				_, _ = io.Copy(io.Discard, tcp)
+			}()
+		}
+	}()
+	target := fixture(t, s, "/file")
+	opt := trustServer(t, cert, &target.Endpoints[0], "http/1.1")
+	return evaluate(t, target, opt)
+}
+
+func TestTLSNonHTTPRejection(t *testing.T) {
+	r := bareFramingOrigin(t, "Transfer-Encoding: chunked", "NOTHTTP 400 Bad Request")
+	expectRule(t, r, "R9112-4-01.01", "coding-and-length", "fail")
+	for _, f := range r.Findings {
+		if f.Scenario == "coding-and-length" && f.Rule == "R9112-6.1-10.02" && f.Outcome == "pass" {
+			t.Error("non-HTTP line accepted as rejection")
+		}
+	}
+}
+
+func TestTLSBareOrdinaryGET(t *testing.T) {
+	r := bareFramingOrigin(t, "GET /file HTTP/1.0", "HTTP/1.1 400 Bad Request")
+	expectScenarioGap(t, r, "R9112-9.3-02.04", "request-after-http10", "unobservable")
 }

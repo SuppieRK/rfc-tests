@@ -38,6 +38,9 @@ var malformedRequests = []malformedRequest{
 	{name: "cr-in-value", id2: fieldValueRule2, id3: fieldValueRule3, evidence: "CR inside a field value", change: withField(exampleField, "a\rb")},
 	{name: "lf-in-value", id2: fieldValueRule2, id3: fieldValueRule3, evidence: "LF inside a field value", change: withField(exampleField, "a\nb")},
 	{name: "nul-in-value", id2: fieldValueRule2, id3: fieldValueRule3, evidence: "NUL inside a field value", change: withField(exampleField, "a\x00b")},
+	duplicatePseudoField(":method"),
+	duplicatePseudoField(":scheme"),
+	duplicatePseudoField(":path"),
 	{name: "missing-path", id2: "R9113-8.3.1-02.01", id3: "R9114-4.3.1-01.01", evidence: "no :path", change: withoutField(":path")},
 	{name: "late-pseudo-field", id2: "R9113-8.3-02.01", id3: "R9114-4.3-03.01", evidence: ":path after a regular field", change: lateField(":path")},
 	{name: "content-length-mismatch", id2: "R9113-8.1.1-01.01", id3: "R9114-4.1.2-02.01", evidence: "content-length: 5 and no content", change: withField("content-length", "5"), undetected: true},
@@ -54,6 +57,16 @@ func (m malformedRequest) rule(category string) string {
 var unrelatedErrors = []string{
 	"NO_ERROR", "REFUSED_STREAM", "CANCEL", "ENHANCE_YOUR_CALM", "HTTP_1_1_REQUIRED",
 	"H3_NO_ERROR", "H3_REQUEST_REJECTED", "H3_REQUEST_CANCELLED", "H3_EXCESSIVE_LOAD", "H3_VERSION_FALLBACK",
+}
+
+// RFC 9113 section 8.3.1 and RFC 9114 section 4.3.1 require one of each.
+// Keep the two identical values adjacent, before the regular fields.
+func duplicatePseudoField(name string) malformedRequest {
+	return malformedRequest{name: "duplicate-" + name[1:], id2: "R9113-8.3.1-02.01", id3: "R9114-4.3.1-01.01", evidence: "two " + name + " fields",
+		change: func(fields []wireField) []wireField {
+			i := slices.IndexFunc(fields, func(f wireField) bool { return f.name == name })
+			return slices.Insert(fields, i, fields[i])
+		}}
 }
 
 func withField(name, value string) func([]wireField) []wireField {

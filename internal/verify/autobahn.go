@@ -21,3 +21,10 @@ var autobahnCases = []textCase{
 	{id: "6.3.1", payload: invalidText, reject: true},
 	{id: "6.3.2", payload: invalidText, fragmented: true, reject: true},
 }
+
+func (tc textCase) rule() string {
+	if tc.reject {
+		return rejectInvalidUTF8
+	}
+	return fragmentReception
+}

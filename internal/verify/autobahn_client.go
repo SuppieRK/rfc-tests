@@ -73,24 +73,34 @@ func (client *caseClient) open(timeout time.Duration) (net.Conn, error) {
 }
 
 // Match each masked upstream fragment to the pinned case before writing it.
+var errCaseInput = errors.New("invalid Autobahn case input")
+
 func caseFrame(peer io.Reader, dst io.Writer, op ws.OpCode, final bool, expected []byte) error {
+	frame, err := readCaseFrame(peer, op, final, expected)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errCaseInput, err)
+	}
+	return ws.WriteFrame(dst, frame)
+}
+
+func readCaseFrame(peer io.Reader, op ws.OpCode, final bool, expected []byte) (ws.Frame, error) {
 	h, err := ws.ReadHeader(peer)
 	if err != nil {
-		return err
+		return ws.Frame{}, err
 	}
 	if !h.Masked || h.OpCode != op || h.Fin != final || h.Rsv != 0 || h.Length != int64(len(expected)) {
-		return fmt.Errorf("unexpected Autobahn case frame (opcode %d, FIN %t, %d bytes)", h.OpCode, h.Fin, h.Length)
+		return ws.Frame{}, fmt.Errorf("unexpected Autobahn case frame (opcode %d, FIN %t, %d bytes)", h.OpCode, h.Fin, h.Length)
 	}
 	data := make([]byte, len(expected))
 	if _, err = io.ReadFull(peer, data); err != nil {
-		return err
+		return ws.Frame{}, err
 	}
 	ws.Cipher(data, h.Mask, 0)
 	if !bytes.Equal(data, expected) {
-		return errors.New("unexpected Autobahn case bytes")
+		return ws.Frame{}, errors.New("unexpected Autobahn case bytes")
 	}
 	ws.Cipher(data, h.Mask, 0)
-	return ws.WriteFrame(dst, ws.Frame{Header: h, Payload: data})
+	return ws.Frame{Header: h, Payload: data}, nil
 }
 
 func (client *caseClient) finish(r *Report, i int) {
@@ -99,7 +109,6 @@ func (client *caseClient) finish(r *Report, i int) {
 	_ = client.listener.Close()
 	if err := client.cmd.Wait(); err != nil {
 		r.gap(i, "Autobahn", "blocked", "Autobahn client did not complete: "+err.Error())
-		return
 	}
 	for _, tc := range autobahnCases {
 		result, ok := client.caseReport(tc.id)
@@ -114,10 +123,7 @@ func (client *caseClient) finish(r *Report, i int) {
 // A case can time out in Autobahn before the verifier finishes observing
 // the origin. Keep the upstream result alongside the local verdict or gap.
 func (r *Report) recordCase(scope int, tc textCase, result caseReport) {
-	rule := fragmentReception
-	if tc.reject {
-		rule = rejectInvalidUTF8
-	}
+	rule := tc.rule()
 	summary, _ := json.Marshal(result)
 	evidence := "Autobahn client " + string(summary)
 	observed := false
@@ -128,7 +134,7 @@ func (r *Report) recordCase(scope int, tc textCase, result caseReport) {
 		}
 	}
 	for n, g := range r.Gaps {
-		if g.Scope == scope && g.Rule == rule && g.State == "unobservable" && strings.HasPrefix(g.Reason, tc.id+" - ") {
+		if g.Scope == scope && g.Rule == rule && g.State == "unobservable" && g.caseID == tc.id {
 			r.Gaps[n].Reason += ". " + evidence
 			observed = true
 		}
@@ -140,7 +146,8 @@ func (r *Report) recordCase(scope int, tc textCase, result caseReport) {
 
 type caseReport struct {
 	ID, Agent, Behavior, BehaviorClose string
-	IsServer, WasClean, FailedByMe     bool
+	IsServer                           *bool
+	WasClean, FailedByMe               bool
 	RemoteCloseCode                    *int
 }
 
@@ -151,5 +158,9 @@ func (client *caseClient) caseReport(id string) (caseReport, bool) {
 	if err != nil || json.Unmarshal(data, &result) != nil {
 		return caseReport{}, false
 	}
-	return result, result.ID == id && result.Agent == "origin" && !result.IsServer && result.Behavior != "" && result.BehaviorClose != ""
+	// Autobahn 25.10.1 case/case.py defines separate result and close behaviors.
+	behavior := []string{"OK", "FAILED", "NON-STRICT", "INFORMATIONAL", "UNIMPLEMENTED", "NO_CLOSE"}
+	closeBehavior := []string{"OK", "FAILED", "UNCLEAN", "WRONG CODE", "FAILED BY CLIENT", "NO_CLOSE"}
+	return result, result.ID == id && result.Agent == "origin" && result.IsServer != nil && !*result.IsServer &&
+		slices.Contains(behavior, result.Behavior) && slices.Contains(closeBehavior, result.BehaviorClose)
 }

@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"golang.org/x/net/http/httpguts"
 )
 
 var errFrameLimit = errors.New("frame observation limit reached")
@@ -71,8 +73,25 @@ func (a audit) responseFrames(x exchange, err error) {
 	for n, section := range x.sections {
 		sub := a
 		sub.evidence += fmt.Sprintf(", field section %d", n+1)
+		sub.fieldSyntax(section.fields, x.protocol)
 		sub.responseSection(section, prefix, order, connectionID)
 	}
+}
+
+// RFC 9113 section 8.2.1 and RFC 9114 section 10.3. Check raw fields
+// before converting names or trimming whitespace. Do not log field values.
+func (a audit) fieldSyntax(fields []wireField, protocol string) {
+	id := "R9113-8.2.1-04.01"
+	if protocol == protocolHTTP3 {
+		id = "R9114-10.3-02.01"
+	}
+	var invalid []string
+	for _, f := range fields {
+		if !token(strings.TrimPrefix(f.name, ":")) || !httpguts.ValidHeaderFieldValue(f.value) || strings.Trim(f.value, " \t") != f.value {
+			invalid = append(invalid, f.name)
+		}
+	}
+	a.check(id, "Valid field names and values", fmt.Sprintf("Invalid fields %q", invalid), len(invalid) == 0)
 }
 
 func (a audit) responseSection(section fieldSection, prefix, order, connectionID string) {
@@ -114,13 +133,21 @@ func (a audit) responseSection(section fieldSection, prefix, order, connectionID
 	valid := len(status) == 1 && len(status[0]) == 3 && digits(status[0]) && status[0] >= "100" && status[0] <= "599"
 	a.check(prefix+".3.2-01.01", "Exactly one three-digit :status", fmt.Sprintf("%q", status), valid)
 	if len(status) == 1 {
-		a.statusFields(status[0], valid, section.fields)
+		a.statusFields(status[0], valid, section.fields, prefix)
 	}
 }
 
 // RFC 9110 sections 8.6 and 15 apply even when a stream lacks a usable
 // final response. A missing or duplicate :status has its own mapping rule.
-func (a audit) statusFields(status string, valid bool, fields []wireField) {
+func (a audit) statusFields(status string, valid bool, fields []wireField, prefix string) {
+	// RFC 9113 section 8.6 and RFC 9114 section 4.5 prohibit switching protocols.
+	if valid {
+		id := "R9113-8.6-01.01"
+		if prefix == "R9114-4" {
+			id = "R9114-4.5-01.01"
+		}
+		a.check(id, "No 101 Switching Protocols", status, status != "101")
+	}
 	a.check("R9110-15-01.01", "Three digits in 100-599", strconv.Quote(status), valid)
 	if !valid || (status[0] != '1' && status != "204") {
 		return

@@ -104,6 +104,7 @@ func TestChunkedTrailers(t *testing.T) {
 		{"\r\n", "pass"},
 		{"X-Note: done\r\n\r\n", "pass"},
 		{"X-Note: done\r\n", "fail"},
+		{"X-Note: a\x00b\r\n\r\n", "fail"},
 		{"Bad Name: done\r\n\r\n", "fail"},
 	} {
 		r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {

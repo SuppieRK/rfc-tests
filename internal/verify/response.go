@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/net/http/httpguts"
 )
 
 var entityTag = regexp.MustCompile(`^(W/)?"[^\x00-\x20\x22\x7f]*"$`)
@@ -21,8 +23,7 @@ func (a audit) headers(m message, hasClock *bool) {
 	a.check("R9112-2.2-06.01", "No whitespace before first field", fmt.Sprintf("Leading space %t", m.firstSpace), !m.firstSpace)
 	a.check("R9112-2.3-01.01", "HTTP/ and one decimal digit each side of the period", m.version, len(m.version) == 8 && strings.HasPrefix(m.version, "HTTP/") && m.version[6] == '.' && digits(m.version[5:6]+m.version[7:]))
 	if m.version == http11 || m.version == "HTTP/1.0" {
-		normalized := http11 + m.line[len(http11):] + "\r\n"
-		a.check(statusLine, "Version SP status SP optional phrase and CRLF", line, m.statusCRLF && validStatus([]byte(normalized), m.code))
+		a.check(statusLine, "Version SP status SP optional phrase and CRLF", line, m.validHTTPStatus())
 		if len(m.line) == 12 || len(m.line) == 13 && m.line[12] == ' ' {
 			a.check("R9112-4-02.01", "Space after code when reason is absent", line, len(m.line) == 13)
 		}
@@ -339,9 +340,14 @@ func (c chunkResult) trailers(tail []byte) chunkResult {
 			c.detail = fmt.Sprintf("Terminal chunk, %d excess octets", len(rest))
 			return c
 		}
-		name, _, ok := strings.Cut(string(field), ":")
+		name, value, ok := strings.Cut(string(field), ":")
 		if !ok || !token(name) {
 			c.detail = "Invalid trailer name"
+			return c
+		}
+		// RFC 9112 section 7.1.2. Trailers use the same field grammar as headers.
+		if !httpguts.ValidHeaderFieldValue(value) {
+			c.detail = "Invalid trailer value"
 			return c
 		}
 		tail = rest
@@ -394,9 +400,9 @@ func (a audit) dateFormat(name string, fields http.Header) {
 }
 
 // RFC 9110 section 5.6.7. Look for misplaced whitespace separately
-// from missing fields or incorrect token widths. Only the hour can
-// follow a numeric field across SP, and it must end at a colon.
-var extraDateSpace = regexp.MustCompile(`[\t\r\n]|  | [,:]|: |[A-Za-z] [A-Za-z]|[0-9] [0-9]+ `)
+// from missing punctuation. Allow the year/time boundary, but not a
+// split numeric token inside the year or time.
+var extraDateSpace = regexp.MustCompile(`[\t\r\n]|  | [,:]|: |[A-Za-z] [A-Za-z]|[0-9] [0-9]+ [0-9]|:[0-9]+ [0-9]`)
 
 // RFC 9110 section 5.6.7. HTTP dates have whole-second precision.
 // Go cannot represent :60, so reserve the instant immediately before

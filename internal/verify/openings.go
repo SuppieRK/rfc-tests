@@ -27,6 +27,16 @@ func (r *Report) checkOpenings(ctx context.Context, o Options, i int, j contract
 	res, err := o.opening(ctx, j, func(h http.Header) { h.Del(webSocketKey) })
 	key.refusedOpening(openingRule, "Refuse an incomplete opening", res, err)
 
+	// Both keys have the usual encoded width. The second decodes to 17 bytes.
+	for _, tc := range []struct{ name, value string }{
+		{"invalid-base64-key", "!AAAAAAAAAAAAAAAAAAAAA=="},
+		{"wrong-key-length", base64.StdEncoding.EncodeToString(make([]byte, 17))},
+	} {
+		a := audit{r, i, tc.name, webSocketKey + " " + tc.value}
+		res, err := o.opening(ctx, j, func(h http.Header) { h.Set(webSocketKey, tc.value) })
+		a.refusedOpening(openingRule, "Refuse a key that is not Base64 for 16 bytes", res, err)
+	}
+
 	version := audit{r, i, "unsupported-version", "Opening with " + webSocketVersion + " 99"}
 	res, err = o.opening(ctx, j, func(h http.Header) { h.Set(webSocketVersion, "99") })
 	if version.refusedOpening(openingVersionRule, "Refuse an unsupported version", res, err) {

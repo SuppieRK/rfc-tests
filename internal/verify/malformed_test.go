@@ -35,6 +35,9 @@ func TestMalformedRequestsServed(t *testing.T) {
 	s := wireRuleServer(t, "valid")
 	defer s.Close()
 	r := evaluate(t, protocolTarget(t, s, "http2", "HTTP/2"), Options{})
+	for _, name := range []string{"duplicate-method", "duplicate-scheme", "duplicate-path"} {
+		expectRule(t, r, "R9113-8.3.1-02.01", name, "fail")
+	}
 	for _, tc := range malformedRequests {
 		expectRule(t, r, tc.id2, tc.name, tc.served())
 	}
@@ -125,6 +128,9 @@ func TestMalformedRequestsServedHTTP3(t *testing.T) {
 	})
 	opt.Timeout = 500 * time.Millisecond
 	r := evaluate(t, target, opt)
+	for _, name := range []string{"duplicate-method", "duplicate-scheme", "duplicate-path"} {
+		expectRule(t, r, "R9114-4.3.1-01.01", name, "fail")
+	}
 	for _, tc := range malformedRequests {
 		expectRule(t, r, tc.id3, tc.name, tc.served())
 	}
