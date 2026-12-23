@@ -90,7 +90,7 @@ func (r Report) ExitCode() int {
 	return 0
 }
 
-const inventoryRevision = "origin-wire-27"
+const inventoryRevision = "origin-wire-28"
 const statusLine = "R9112-4-01.01"
 const noBody = "R9110-9.3.2-01.01"
 const headLength = "R9110-8.6-03.02"
@@ -193,10 +193,16 @@ func (r *Report) checkHead(ctx context.Context, opt Options, i int, j contracts.
 	a := audit{r, i, "head", fmt.Sprintf("GET 200 (%d identity octets), HEAD %d on a separate connection", len(j.Fixture.IdentityHex)/2, head.code)}
 	// RFC 9112 section 4. Preserve syntax evidence, but only use a
 	// recognizable HTTP response to judge HEAD support and its metadata.
-	if bad, ok := unrecognizedHeadStatus(head); ok {
-		a.recognizeStatus(bad)
-		if bad.version != "" {
-			a.versionSyntax(bad)
+	if unrecognizedHeadStatus(head) {
+		for n, m := range head.interim {
+			sub := a
+			sub.scenario += fmt.Sprintf("-interim-%d", n+1)
+			sub.headerSyntax(m)
+		}
+		if head.fields == nil {
+			a.recognizeStatus(head.message)
+		} else {
+			a.headerSyntax(head.message)
 		}
 		a.block("R9110-9.1-06.01", errInvalidStatus.Error())
 		a.block(noBody, errInvalidStatus.Error())
@@ -274,11 +280,11 @@ func (r *Report) checkHTTP1(ctx context.Context, opt Options, i int, j contracts
 
 // RFC 9112 section 4. Leave recognizable lines to the normal header
 // checks, which report syntax once for each interim or final response.
-func unrecognizedHeadStatus(head observation) (message, bool) {
+func unrecognizedHeadStatus(head observation) bool {
 	for _, m := range head.interim {
 		if !m.validHTTPStatus() && !m.missingFinalSpace() {
-			return m, true
+			return true
 		}
 	}
-	return head.message, !head.validHTTPStatus() && !head.missingFinalSpace()
+	return !head.validHTTPStatus() && !head.missingFinalSpace()
 }

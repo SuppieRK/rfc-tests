@@ -31,9 +31,10 @@ func (x exchange) identity(j contracts.Job) bool {
 // One request on a fresh HTTP/2 or HTTP/3 connection. For extended CONNECT,
 // use runs while the negotiated stream is open.
 type streamRequest struct {
-	trailers []wireField
-	fields   []wireField
-	limit    int
+	malformed bool
+	trailers  []wireField
+	fields    []wireField
+	limit     int
 	// Check a connection duty after the response, PING on HTTP/2 and the
 	// control stream on HTTP/3.
 	connection bool

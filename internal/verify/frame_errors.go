@@ -240,25 +240,35 @@ func (a audit) frameReply2(f *http2.Framer, tc frameCase2, nonce [8]byte) {
 }
 
 func (a audit) frameVerdict2(f *http2.Framer, frame http2.Frame, tc frameCase2, nonce [8]byte, retired bool, used uint64) bool {
+	if a.frameRejection2(tc, frame) {
+		return true
+	}
+	if v, ok := frame.(*http2.PingFrame); ok && v.IsAck() && v.Data == nonce {
+		if tc.mode == extension {
+			a.check(tc.rule, "Ignore the extension", "Matching PING ACK", true)
+		} else if retired && tc.allowReset() {
+			// RFC 9113 sections 6.7 and 8.1.1. A prioritized ACK
+			// can arrive between END_STREAM and the reset.
+			a.awaitStreamError2(f, tc, used, 0)
+		} else if retired {
+			a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - END_STREAM before the confirming PING reply")
+		} else if tc.allowReset() {
+			a.resumeStream2(f, tc, used)
+		} else {
+			a.check(tc.rule, "GOAWAY "+expectedError2(tc.want), "Acknowledged two successive PINGs after the frame", false)
+		}
+		return true
+	}
+	return false
+}
+
+func (a audit) frameRejection2(tc frameCase2, frame http2.Frame) bool {
 	switch v := frame.(type) {
 	case *http2.GoAwayFrame:
 		a.frameCode2(tc, "GOAWAY", v.ErrCode, true)
 		return true
 	case *http2.RSTStreamFrame:
 		return a.frameReset2(tc, v)
-	case *http2.PingFrame:
-		if v.IsAck() && v.Data == nonce {
-			if tc.mode == extension {
-				a.check(tc.rule, "Ignore the extension", "Matching PING ACK", true)
-			} else if retired {
-				a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - END_STREAM before the confirming PING reply")
-			} else if tc.allowReset() {
-				a.resumeStream2(f, tc, used)
-			} else {
-				a.check(tc.rule, "GOAWAY "+expectedError2(tc.want), "Acknowledged two successive PINGs after the frame", false)
-			}
-			return true
-		}
 	}
 	return false
 }
@@ -402,8 +412,12 @@ func responseEnded2(frame http2.Frame, stream uint32) bool {
 	return false
 }
 
+func peerClosed(err error) bool {
+	return errors.Is(err, io.EOF) || connectionReset(err) || errors.Is(err, errTCPOnly)
+}
+
 func (a audit) frameReadError2(rule string, err error) {
-	if errors.Is(err, io.EOF) || connectionReset(err) || errors.Is(err, errTCPOnly) {
+	if peerClosed(err) {
 		a.r.gap(a.i, rule, "unobservable", a.scenario+" - Rejected by closure without an error code")
 	} else {
 		a.block(rule, err.Error())
@@ -425,26 +439,44 @@ func (a audit) resumeStream2(f *http2.Framer, tc frameCase2, used uint64) {
 	if settings := tc.settings(); len(settings) > 0 {
 		credit = uint64(settings[0].Val)
 	}
-	before := used
 	_ = f.WriteWindowUpdate(tc.stream, 65535)
+	// RFC 9113 section 6.9.1. Both windows must allow delivery
+	// beyond the original stream credit.
+	_ = f.WriteWindowUpdate(0, 65535)
+	a.awaitStreamError2(f, tc, used, credit)
+}
+
+func (a audit) awaitStreamError2(f *http2.Framer, tc frameCase2, used, credit uint64) {
+	// RFC 9113 section 6.7. This PING follows both WINDOW_UPDATEs.
+	// An ACK can overtake DATA and cannot establish completion alone.
+	var nonce [8]byte
+	rand.Read(nonce[:])
+	sent := credit != 0 && f.WritePing(false, nonce) == nil
+	var ended, acked, confirmed bool
+	before := used
 	for range 128 {
 		frame, err := readFrame(f)
 		if err != nil {
+			confirmed = peerClosed(err)
 			break
 		}
-		switch v := frame.(type) {
-		case *http2.GoAwayFrame:
-			a.frameCode2(tc, "GOAWAY", v.ErrCode, true)
+		if a.frameRejection2(tc, frame) {
 			return
-		case *http2.RSTStreamFrame:
-			if a.frameReset2(tc, v) {
-				return
-			}
 		}
 		// RFC 9113 section 8.1.1 permits a response before a reset.
 		used += streamData2(frame, tc.stream)
+		ended = ended || responseEnded2(frame, tc.stream)
+		if p, ok := frame.(*http2.PingFrame); ok && sent && p.IsAck() && p.Data == nonce {
+			acked = true
+		}
+		if ended && acked {
+			confirmed = true
+			break
+		}
 	}
-	if used > credit && used > before {
+	// RFC 9113 section 8.1.1. The next frame could be a valid reset
+	// when a local deadline or the frame budget ends observation.
+	if credit != 0 && confirmed && used > max(credit, before) {
 		a.check(tc.rule, "Reset the stream or close the connection", fmt.Sprintf("%d DATA octets used beyond the initial %d after WINDOW_UPDATE", used-credit, credit), false)
 		return
 	}
@@ -475,7 +507,7 @@ func (a audit) prefaceReply2(f *http2.Framer, tc frameCase2, nonce [8]byte) {
 	for range 128 {
 		frame, err := f.ReadFrame()
 		if err != nil {
-			if errors.Is(err, io.EOF) || connectionReset(err) || errors.Is(err, errTCPOnly) {
+			if peerClosed(err) {
 				a.check(tc.rule, "Reject the invalid preface", "Connection closed", true)
 			} else {
 				a.block(tc.rule, err.Error())

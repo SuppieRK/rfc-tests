@@ -80,6 +80,23 @@ func (a audit) connectionFrames2(x exchange) {
 	if x.ack {
 		a.check("R9113-3.4-02.02", "Acknowledge the client preface SETTINGS", "SETTINGS ACK", true)
 	}
+	// RFC 9113 sections 6.6 and 8.4. The client sends ENABLE_PUSH=0 on every connection.
+	if x.serverPush || x.status != 0 {
+		a.check("R9113-6.6-01.01", "No PUSH_PROMISE with push disabled", fmt.Sprintf("PUSH_PROMISE observed: %t", x.serverPush), !x.serverPush)
+	}
+	// RFC 9113 section 6.5.2. Only explicit settings are observable.
+	if v := x.pushSetting; v != nil {
+		a.check("R9113-6.5.2-03.01", "SETTINGS_ENABLE_PUSH = 0", strconv.FormatUint(uint64(*v), 10), *v == 0)
+	}
+	if v := x.sizeSetting; v != nil {
+		a.check("R9113-6.5.2-03.02", "SETTINGS_MAX_FRAME_SIZE from 16384 through 16777215", strconv.FormatUint(uint64(*v), 10), validFrameSize2(*v))
+	}
+	if x.faultRule != "" {
+		a.check(x.faultRule, "Valid server frame", x.faultDetail, false)
+	}
+	if v := x.windowSetting; v != nil && x.faultRule != "R9113-6.5.2-03.03" {
+		a.check("R9113-6.5.2-03.03", "Initial stream window at most 2³¹−1", strconv.FormatUint(uint64(*v), 10), *v <= 1<<31-1)
+	}
 	// RFC 9113 section 6.4. A reset on the request stream cannot
 	// cancel the evidence of a separate reset on an idle stream.
 	const resetRule = "R9113-6.4-01.01"

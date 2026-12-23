@@ -29,21 +29,23 @@ type exchange struct {
 	control                                         *control3
 	qpackPrefix, needsInsert, streamFIN             bool
 	responseSettings, afterTrailers, responseGoAway bool
+	responseCancelPush                              bool
 	serverTypes                                     serverFrames3
 	ping                                            *pingReply
 	firstFrame                                      string
-	idleReset                                       uint32
-	requestReset                                    bool
-	peerError                                       string // Code of a stream or connection error from the peer
-	ack, oversized                                  bool
-	sections                                        []fieldSection
-	status                                          int
-	protocol                                        string
-	fields                                          http.Header
-	data                                            []byte
-	readErr                                         error
-	prefixStop                                      bool
-	readEnds                                        []int
+	serverFrames2
+	idleReset      uint32
+	requestReset   bool
+	peerError      string // Code of a stream or connection error from the peer
+	ack, oversized bool
+	sections       []fieldSection
+	status         int
+	protocol       string
+	fields         http.Header
+	data           []byte
+	readErr        error
+	prefixStop     bool
+	readEnds       []int
 }
 
 func (x exchange) eventOpening() bool {

@@ -574,3 +574,112 @@ func creditReply2(f *http2.Framer, p [8]byte, sendData bool) error {
 	}
 	return nil
 }
+
+// RFC 9113 section 8.1.1. Local observation limits cannot prove that
+// the peer ignored bad trailers while sending its error response.
+func TestTrailersLongRejection(t *testing.T) {
+	r := frameErrorOrigin(t, func(f *http2.Framer, p [8]byte) error {
+		if err := replyToPings(f, p); err != nil {
+			return err
+		}
+		fr, _ := f.ReadFrame()
+		if w, ok := fr.(*http2.WindowUpdateFrame); !ok || w.StreamID != 1 {
+			return nil
+		}
+		if err := f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndHeaders: true, BlockFragment: []byte{0x8c}}); err != nil {
+			return err
+		}
+		for range 127 {
+			if err := f.WriteData(1, false, []byte("x")); err != nil {
+				return err
+			}
+		}
+		return f.WriteRSTStream(1, http2.ErrCodeProtocol)
+	})
+	expectScenarioGap(t, r, "R9113-8.1-03.01", "trailers-without-end", "unobservable")
+}
+
+// RFC 9113 sections 6.7 and 8.1.1. An ACK can overtake a reset.
+func TestTrailersResetAfterAck(t *testing.T) {
+	r := frameErrorOrigin(t, func(f *http2.Framer, p [8]byte) error {
+		if err := f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndStream: true, EndHeaders: true, BlockFragment: []byte{0x8c}}); err != nil {
+			return err
+		}
+		if err := f.WritePing(true, p); err != nil {
+			return err
+		}
+		return f.WriteRSTStream(1, http2.ErrCodeProtocol)
+	})
+	expectRule(t, r, "R9113-8.1-03.01", "trailers-without-end", "pass")
+}
+
+// RFC 9113 section 6.9.1. A response exceeding the default stream
+// window also needs fresh connection credit.
+func TestIgnoredStreamOverflow(t *testing.T) {
+	r := frameErrorOrigin(t, func(f *http2.Framer, p [8]byte) error {
+		if err := replyToPings(f, p); err != nil {
+			return err
+		}
+		if !bothWindowsUpdated(f) {
+			return nil
+		}
+		if err := f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndHeaders: true, BlockFragment: []byte{0x88}}); err != nil {
+			return err
+		}
+		for i := range 4 {
+			if err := f.WriteData(1, i == 3, make([]byte, 16384)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	expectRule(t, r, "R9113-6.9.1-01.01", "window-overflow-stream", "fail")
+}
+
+func bothWindowsUpdated(f *http2.Framer) bool {
+	var connection, stream bool
+	for range 2 {
+		frame, err := f.ReadFrame()
+		if err != nil {
+			return false
+		}
+		w, ok := frame.(*http2.WindowUpdateFrame)
+		if !ok {
+			return false
+		}
+		connection = connection || w.StreamID == 0
+		stream = stream || w.StreamID == 1
+	}
+
+	return connection && stream
+}
+
+// RFC 9113 sections 6.7 and 6.9. A peer can leave the connection open
+// after completing the response with newly granted flow credit.
+func TestResumedResponseOnOpenConnection(t *testing.T) {
+	r := frameErrorOrigin(t, func(f *http2.Framer, p [8]byte) error {
+		if err := replyToPings(f, p); err != nil {
+			return err
+		}
+		if !bothWindowsUpdated(f) {
+			return nil
+		}
+		if err := f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndHeaders: true, BlockFragment: []byte{0x88}}); err != nil {
+			return err
+		}
+		if err := f.WriteData(1, true, []byte("body")); err != nil {
+			return err
+		}
+		fr, _ := f.ReadFrame()
+		if ping, ok := fr.(*http2.PingFrame); ok && !ping.IsAck() {
+			if err := f.WritePing(true, ping.Data); err != nil {
+				return err
+			}
+			_, _ = f.ReadFrame()
+		}
+		return nil
+	})
+	expectRule(t, r, "R9113-5.1-03.01", "data-after-end", "fail")
+	expectRule(t, r, "R9113-8.1-03.01", "trailers-without-end", "fail")
+	expectScenarioGap(t, r, "R9113-6.9.1-01.01", "window-overflow-stream", "unobservable")
+}

@@ -432,3 +432,65 @@ func TestReservedServerFrames3(t *testing.T) {
 		expectRule(t, r, "R9114-7.2.8-02.01", "control-stream", want)
 	}
 }
+
+// RFC 9114 section 7.2.4. Every SETTINGS frame has its own identifier
+// space. Repetition and invalid contents are independent violations.
+func TestRepeatedSettingsContents3(t *testing.T) {
+	for _, first := range []byte{4, 0x21} {
+		r := frameOriginControl3(t, http3.ErrCodeGeneralProtocolError, []byte{0, first, 0, 4, 5, 2, 0, 2, 0, 1, 4, 0})
+		for _, rule := range []string{"R9114-7.2.4-05.01", "R9114-7.2.4-03.01", "R9114-7.2.4.1-02.01", "R9114-7.2.4-05.03"} {
+			expectRule(t, r, rule, "control-stream", "fail")
+		}
+	}
+	r := frameOriginControl3(t, http3.ErrCodeGeneralProtocolError, []byte{0, 4, 2, 1, 0, 4, 2, 1, 0})
+	expectRule(t, r, "R9114-7.2.4-03.01", "control-stream", "pass")
+}
+
+// RFC 9114 section 7.2.6 and RFC 9000 section 16. The length and the
+// first octet can each disprove the single-varint grammar before FIN.
+func TestPartialGoAway3(t *testing.T) {
+	for _, tc := range []struct {
+		tail []byte
+		want string
+	}{
+		{[]byte{7, 3}, "fail"}, {[]byte{7, 4, 0}, "fail"}, {[]byte{7, 4, 0x80}, "unobservable"},
+	} {
+		r := frameOriginControl3(t, http3.ErrCodeGeneralProtocolError, append([]byte{0, 4, 0, 7, 1, 4}, tc.tail...))
+		if tc.want == "unobservable" {
+			expectScenarioGap(t, r, "R9114-7.2.6-01.02", "control-stream", tc.want)
+		} else {
+			expectRule(t, r, "R9114-7.2.6-01.02", "control-stream", tc.want)
+		}
+	}
+}
+
+// RFC 9114 section 6.2.1. Only the stream type identifies a control
+// stream. QPACK streams can occur between the two announcements.
+func TestSecondServerControl3(t *testing.T) {
+	target, opt := rawHTTP3Fixture(t, "http3", func(t *testing.T, c *quic.Conn) {
+		writeUni3(t, c, []byte{0, 4, 0})
+		writeUni3(t, c, []byte{2})
+		writeUni3(t, c, []byte{0, 4, 0})
+		serveHTTP3HeadData(t, c)
+	})
+	r := evaluate(t, target, opt)
+	expectRule(t, r, "R9114-6.2.1-01.01", "control-stream", "fail")
+	r = frameOrigin3(t, http3.ErrCodeGeneralProtocolError)
+	expectRule(t, r, "R9114-6.2.1-01.01", "control-stream", "pass")
+}
+
+// RFC 9114 sections 7.2.3 and 7.2.5. Check the direction in which
+// the server sends these frames, independently of client error handling.
+func TestServerPushFramePlacement3(t *testing.T) {
+	r := frameOriginTail3(t, http3.ErrCodeGeneralProtocolError, []byte{0, 4, 0, 5, 3, 0, 0, 0}, []byte{3, 1, 0})
+	expectRule(t, r, "R9114-7.2.3-02.01", "get", "fail")
+	expectRule(t, r, "R9114-7.2.5-02.01", "control-stream", "fail")
+}
+
+// RFC 9114 sections 7.2.5 and 7.2.7. This client never grants a push ID.
+// Even push ID zero is unavailable.
+func TestServerPushDisabled3(t *testing.T) {
+	r := frameOriginTail3(t, http3.ErrCodeGeneralProtocolError, []byte{0, 4, 0}, []byte{5, 6, 0, 0, 0, 0xd1, 0xd7, 0xc1})
+	expectRule(t, r, "R9114-7.2.5-03.01", "get", "fail")
+	expectRule(t, r, "R9114-7.2.3-02.01", "get", "pass")
+}
