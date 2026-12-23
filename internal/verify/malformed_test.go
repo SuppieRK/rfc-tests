@@ -24,6 +24,8 @@ func TestMalformedRequestsRefused(t *testing.T) {
 		for _, tc := range malformedFor("http2") {
 			want := "pass"
 			switch tc.name {
+			case "host-mismatch":
+				want = "warning"
 			case "invalid-method", "authority-space", "path-fragment", "path-space":
 				want = "fail"
 			}
@@ -45,7 +47,9 @@ func TestMalformedRequestsServed(t *testing.T) {
 	expectRule(t, r, "R9113-8.3-03.01", "pseudo-trailer", "warning")
 	expectRule(t, r, "R9113-8.2.1-06.01", "empty-name", "warning")
 	expectRule(t, r, "R9113-8.3-02.01", "duplicate-authority", "fail")
+	expectRule(t, r, "R9113-8.3.1-03.01", "host-mismatch", "warning")
 	expectRejectedFields(t, r, "http2")
+	expectRule(t, r, "R9110-8.6-10.01", "connect-scheme-path", "pass")
 	for _, tc := range malformedFor("http2") {
 		expectRule(t, r, tc.id2, tc.name, tc.served("http2"))
 	}
@@ -65,7 +69,7 @@ func expectRejectedFields(t *testing.T, r Report, protocol string) {
 		{"R9113-8.2.1-05.01", "R9114-10.3-03.01", "space-name colon-name nul-name"},
 		{"R9113-8.2.1-03.01", "R9114-10.3-01.01", "nul-in-value cr-in-value lf-in-value"},
 		{"R9113-8.2.2-02.01", "R9114-4.2-04.01", "keep-alive upgrade proxy-connection"},
-		{"R9113-8.3-02.01", "R9114-4.3-03.01", "unknown-pseudo"},
+		{"R9113-8.3-02.01", "R9114-4.3-03.01", "unknown-pseudo request-status"},
 		{"R9113-8.3.1-02.01", "R9114-4.3.1-01.01", "duplicate-method duplicate-scheme duplicate-path missing-method missing-scheme empty-path"},
 		{requiredPseudoRule2, requiredPseudoRule3, "authority-userinfo authority-space empty-scheme invalid-scheme path-fragment path-relative path-space path-control empty-method invalid-method"},
 		{"R9113-8.5-01.01", "R9114-4.4-01.01", "connect-scheme-path"},
@@ -132,7 +136,7 @@ func (m malformedRequest) served(category string) string {
 	if category == "http3" && (strings.HasPrefix(m.name, "leading-") || strings.HasPrefix(m.name, "trailing-")) {
 		return "warning"
 	}
-	if m.undetected || category == "http2" && m.name == "empty-name" {
+	if m.undetected || category == "http2" && (m.name == "empty-name" || m.name == "host-mismatch") {
 		return "warning"
 	}
 	return "fail"
@@ -204,7 +208,10 @@ func TestMalformedRequestsServedHTTP3(t *testing.T) {
 	expectRule(t, r, "R9114-10.3-03.01", "empty-name", "fail")
 	expectRule(t, r, "R9114-4.3.1-01.01", "missing-authority", "fail")
 	expectRule(t, r, requiredPseudoRule3, "empty-authority", "fail")
+	expectRule(t, r, requiredPseudoRule3, "empty-host", "fail")
+	expectRule(t, r, "R9114-4.3.1-05.01", "host-mismatch", "fail")
 	expectRejectedFields(t, r, "http3")
+	expectConnectLength(t, r, "R9114-4.1.2-01.01")
 	for _, tc := range malformedFor("http3") {
 		expectRule(t, r, tc.id3, tc.name, tc.served("http3"))
 	}
@@ -474,12 +481,10 @@ func TestMalformedTargetAllow(t *testing.T) {
 		for _, field := range fields {
 			pseudo[field.Name] = field.Value
 		}
-		if pseudo[":authority"] != "bad host" && pseudo[":method"] != "CONNECT" {
+		if pseudo[":authority"] != "bad host" && pseudo[":method"] != "CONNECT" && pseudo["host"] != "other.invalid" {
 			return writeWireResponse(f, "valid")
 		}
-		if pseudo[":scheme"] == "" || pseudo[":path"] == "" || pseudo[":protocol"] != "" {
-			t.Errorf("unexpected request %v", pseudo)
-		}
+		checkTargetPseudoFields(t, pseudo)
 		if err = f.WriteSettings(); err != nil {
 			return err
 		}
@@ -492,9 +497,93 @@ func TestMalformedTargetAllow(t *testing.T) {
 	})
 	defer s.Close()
 	r := evaluate(t, protocolTarget(t, s, "http2", "HTTP/2"), Options{})
-	for _, name := range []string{"authority-space", "connect-scheme-path"} {
+	for _, name := range []string{"authority-space", "connect-scheme-path", "host-mismatch"} {
 		expectRule(t, r, "R9110-10.2.1-01.01", name, "pass")
 	}
 	expectScenarioGap(t, r, requiredPseudoRule2, "authority-space", "unobservable")
 	expectScenarioGap(t, r, "R9113-8.5-01.01", "connect-scheme-path", "unobservable")
+}
+
+// RFC 9110 section 9.3.6. A missing port alone would require rejection.
+func checkTargetPseudoFields(t *testing.T, fields map[string]string) {
+	t.Helper()
+	if fields[":scheme"] == "" || fields[":path"] == "" || fields[":protocol"] != "" {
+		t.Errorf("unexpected request %v", fields)
+	}
+	if fields[":method"] == "CONNECT" {
+		host, port, err := net.SplitHostPort(fields[":authority"])
+		if err != nil || host != "app.example.test" || port == "" {
+			t.Errorf("CONNECT authority %q lacks a valid host and port", fields[":authority"])
+		}
+	}
+}
+
+// RFC 9110 sections 6.4.1 and 8.6. A successful CONNECT has no HTTP content.
+func expectConnectLength(t *testing.T, r Report, lengthRule string) {
+	t.Helper()
+	expectRule(t, r, "R9110-8.6-10.01", "connect-scheme-path", "fail")
+	for _, f := range r.Findings {
+		if f.Scenario == "connect-scheme-path" && f.Rule == lengthRule {
+			t.Errorf("compared tunnel bytes as HTTP content: %s", f.Observed)
+		}
+	}
+}
+
+func TestSuccessfulConnectZeroLength(t *testing.T) {
+	s := wireServer(t, func(f *http2.Framer, _ net.Conn) error {
+		fields, err := readFixtureFields2(f)
+		if err != nil {
+			return err
+		}
+		for _, field := range fields {
+			if field.Name == ":method" && field.Value == "CONNECT" {
+				return connectZeroLength(f)
+			}
+		}
+		return writeWireResponse(f, "valid")
+	})
+	defer s.Close()
+	r := evaluate(t, protocolTarget(t, s, "http2", "HTTP/2"), Options{})
+	expectConnectLength(t, r, "R9113-8.1.1-01.02")
+}
+
+func connectZeroLength(f *http2.Framer) error {
+	if err := f.WriteSettings(); err != nil {
+		return err
+	}
+	h, err := requestHeaders2([]wireField{{":status", "200"}, {"content-length", "0"}}, false)
+	if err != nil {
+		return err
+	}
+	return f.WriteHeaders(h)
+}
+
+// RFC 9113 section 8.3.1. Only the known file is available at this origin.
+func TestMalformedFilePaths(t *testing.T) {
+	s := wireServer(t, func(f *http2.Framer, _ net.Conn) error {
+		fields, err := readFixtureFields2(f)
+		if err != nil {
+			return err
+		}
+		for _, kv := range fields {
+			if kv.Name == ":path" {
+				switch kv.Value {
+				case "/file", "file", "/file?q=a b", "/file?q=\x01",
+					"/", ".", "/?q=a b", "/?q=\x01",
+					"/f?id=7", "f?id=7", "/f?id=7&q=a b", "/f?id=7&q=\x01":
+					return writeWireResponse(f, "valid")
+				}
+			}
+		}
+		return f.WriteRSTStream(1, http2.ErrCodeProtocol)
+	})
+	defer s.Close()
+	for _, path := range []string{"/file", "/", "/f?id=7"} {
+		target := protocolTarget(t, s, "http2", "HTTP/2")
+		target.Suites["http2"][0].Path = path
+		r := evaluate(t, target, Options{})
+		for _, name := range []string{"path-space", "path-control", "path-relative"} {
+			expectRule(t, r, requiredPseudoRule2, name, "fail")
+		}
+	}
 }

@@ -75,7 +75,7 @@ func (f *fileChecks) conditionalHead(ctx context.Context, tag string, none bool)
 			a.headContent(x.body, x.framedStream() || x.ended("HEAD"))
 			f.notModified(a, base, x, false)
 		}
-		if a.missingResponse(tc.id, x) || a.limitedRequest(tc.id, x.code) {
+		if a.unavailable(tc.id, x) {
 			continue
 		}
 		if !validatorsChanged(f.control, x) && (x.code == 200 || x.code == tc.want || rejectedVariant(x.code)) {

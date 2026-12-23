@@ -106,6 +106,9 @@ func (r *Report) uploadSeries(ctx context.Context, o Options, i int, j contracts
 	control := o.postUpload(ctx, j, a, controlUpload(), chunked)
 	complete := uploadComplete(control)
 	ready := complete && control.echoes(uploadBytes)
+	if ready && j.Category != "http1" {
+		r.checkUploadLengths(ctx, o, i, j)
+	}
 	for _, c := range append(uploadForms(), uploadRecoveryForms()...) {
 		a.scenario = "upload-" + c.name + suffix
 		if !complete {
@@ -117,6 +120,36 @@ func (r *Report) uploadSeries(ctx context.Context, o Options, i int, j contracts
 			continue
 		}
 		a.uploadResult(c, o.postUpload(ctx, j, a, c, chunked))
+	}
+}
+
+// RFC 9113 section 8.1.1 and RFC 9114 section 4.1.2. The last octet
+// of the multipart body belongs to the delimiter. A second length cuts
+// through the file itself so an exact echo demonstrates overreading.
+func (r *Report) checkUploadLengths(ctx context.Context, o Options, i int, j contracts.Job) {
+	c := controlUpload()
+	short := strconv.Itoa(len(c.body) - 1)
+	inFile := strconv.Itoa(strings.Index(c.body, uploadBytes) + len(uploadBytes) - 1)
+	for _, test := range []struct {
+		name    string
+		lengths []string
+	}{
+		{"upload-short-length", []string{short}},
+		{"upload-length-in-file", []string{inFile}},
+		{"upload-invalid-length", []string{"abc"}},
+		{"upload-conflicting-lengths", []string{strconv.Itoa(len(c.body)), short}},
+	} {
+		a := audit{r, i, test.name, fmt.Sprintf("POST %s, Content-Length fields %q, %d DATA octets", j.Fixture.Path, test.lengths, len(c.body))}
+		x, err := o.uploadExchange(ctx, j, c, test.lengths)
+		a.responseFrames(x, err, j.Fixture.HasClock)
+		tc := malformedRequest{id2: "R9113-8.1.1-01.01", id3: "R9114-4.1.2-02.01"}
+		switch test.name {
+		case "upload-short-length":
+			tc.undetected = true
+		case "upload-length-in-file":
+			tc.undetected = !x.streamFIN || !x.observation(err, j.Fixture.HasClock).echoes(uploadBytes)
+		}
+		a.malformedReply(tc, j.Category, x, err)
 	}
 }
 
@@ -176,19 +209,7 @@ func (o Options) postUpload(ctx context.Context, j contracts.Job, a audit, c upl
 }
 
 func (o Options) streamUpload(ctx context.Context, j contracts.Job, a audit, c uploadCase) observation {
-	req, err := request(ctx, j.Binding, "POST", j.Fixture.Path)
-	if err != nil {
-		return observation{err: err}
-	}
-	fields := append(requestFields(req), wireField{"content-type", c.media}, wireField{"content-length", strconv.Itoa(len(c.body))})
-	if c.repeatType {
-		fields = append(fields, wireField{"content-type", c.media})
-	}
-	var chunks [][]byte
-	for _, part := range c.parts() {
-		chunks = append(chunks, []byte(part))
-	}
-	x, err := o.streamExchange(ctx, j, streamRequest{fields: fields, limit: 4096, body: chunks})
+	x, err := o.uploadExchange(ctx, j, c, nil)
 	if a.r != nil {
 		a.responseFrames(x, err, j.Fixture.HasClock)
 	}
@@ -196,6 +217,29 @@ func (o Options) streamUpload(ctx context.Context, j contracts.Job, a audit, c u
 		err = errors.New("incomplete multipart response")
 	}
 	return x.observation(err, j.Fixture.HasClock)
+}
+
+func (o Options) uploadExchange(ctx context.Context, j contracts.Job, c uploadCase, lengths []string) (exchange, error) {
+	req, err := request(ctx, j.Binding, "POST", j.Fixture.Path)
+	if err != nil {
+		return exchange{}, err
+	}
+	fields := append(requestFields(req), wireField{"content-type", c.media})
+	malformed := lengths != nil
+	if !malformed {
+		lengths = []string{strconv.Itoa(len(c.body))}
+	}
+	for _, length := range lengths {
+		fields = append(fields, wireField{"content-length", length})
+	}
+	if c.repeatType {
+		fields = append(fields, wireField{"content-type", c.media})
+	}
+	var chunks [][]byte
+	for _, part := range c.parts() {
+		chunks = append(chunks, []byte(part))
+	}
+	return o.streamExchange(ctx, j, streamRequest{fields: fields, malformed: malformed, limit: 4096, body: chunks})
 }
 
 func uploadPartChange(name, id, old, replacement string) uploadCase {

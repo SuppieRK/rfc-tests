@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"time"
@@ -16,13 +17,14 @@ import (
 // Each exchange has its own QUIC connection. The control bytes include
 // the unidirectional stream type, followed by HTTP/3 frames.
 type frameCase3 struct {
-	name, rule                    string
-	control, extra, request, tail []byte
-	closeControl, duplicate       bool
-	want                          http3.ErrCode
+	name, rule                          string
+	control, extra, request, tail       []byte
+	closeControl, closeExtra, duplicate bool
+	want                                http3.ErrCode
 }
 
 const (
+	capacityAboveLimit = "capacity-above-limit"
 	// RFC 9204 section 6. The HTTP/3 library only names the decompression error.
 	encoderError3        http3.ErrCode = 0x201
 	decoderError3        http3.ErrCode = 0x202
@@ -45,6 +47,18 @@ var frameCases3 = []frameCase3{
 	{name: "second-decoder", rule: "R9204-4.2-01.02", extra: []byte{3}, duplicate: true, want: http3.ErrCodeStreamCreationError},
 	{name: "invalid-encoder-index", rule: "R9204-3.1-01.02", extra: []byte{2, 0xff, 36, 0}, want: encoderError3},
 	{name: "zero-increment", rule: "R9204-4.4.3-01.01", extra: []byte{3, 0}, want: decoderError3},
+	// RFC 9204 sections 2.2.3 and 4.5.3. Required Insert Count and Base
+	// are zero. The first post-base index therefore references entry zero.
+	{name: "dynamic-index-at-count", rule: "R9204-2.2.3-01.01", request: []byte{1, 3, 0, 0, 0x10}, want: http3.ErrCodeQPACKDecompressionFailed},
+	// RFC 9204 sections 4.3.1 and 3.2.2. Capacity starts at zero.
+	{name: capacityAboveLimit, rule: "R9204-4.3.1-01.01", want: encoderError3},
+	{name: "entry-above-capacity", rule: "R9204-3.2.2-01.01", extra: []byte{2, 0x41, 'x', 1, '1'}, want: encoderError3},
+	// RFC 9204 sections 4.4.1 and 4.4.3. We advertise no dynamic table.
+	{name: "unexpected-section-ack", rule: "R9204-4.4.1-01.01", extra: []byte{3, 0x80}, want: decoderError3},
+	{name: "excess-increment", rule: "R9204-4.4.3-01.02", extra: []byte{3, 1}, want: decoderError3},
+	// RFC 9204 section 4.2. Each QPACK stream is critical once opened.
+	{name: "closed-encoder", rule: "R9204-4.2-02.01", extra: []byte{2}, closeExtra: true, want: http3.ErrCodeClosedCriticalStream},
+	{name: "closed-decoder", rule: "R9204-4.2-02.02", extra: []byte{3}, closeExtra: true, want: http3.ErrCodeClosedCriticalStream},
 	// RFC 9114 sections 6.2.3 and 9. Reserved identifiers exercise extension handling.
 	{name: "unknown-frame", rule: "R9114-9-01.01", request: []byte{0x21, 0}},
 	{name: "unknown-setting", rule: "R9114-9-01.02", control: []byte{0, 4, 2, 0x21, 1}},
@@ -86,7 +100,7 @@ func (r *Report) checkFrameErrors3(ctx context.Context, o Options, i int, j cont
 		if tc.control == nil {
 			tc.control = []byte{0, 4, 0}
 		}
-		a := audit{r, i, tc.name, fmt.Sprintf("HTTP/3 control %x, extra stream %x, request prefix %x, tail %x, duplicate %t, control FIN %t", tc.control, tc.extra, tc.request, tc.tail, tc.duplicate, tc.closeControl)}
+		a := audit{r, i, tc.name, "HTTP/3 " + tc.name}
 		a.checkFrameError3(ctx, o, j, tc)
 	}
 }
@@ -115,10 +129,14 @@ func (a audit) checkFrameError3(ctx context.Context, o Options, j contracts.Job,
 		}
 	}
 	buf.Write(tc.tail)
-	if err = tc.send(ctx, c); err != nil {
+	if err = tc.send(ctx, c); errors.Is(err, errUnknownCapacity) {
+		a.uncertain(tc.rule, err.Error())
+		return
+	} else if err != nil {
 		a.block(tc.rule, "Probe was not submitted: "+err.Error())
 		return
 	}
+	a.evidence = fmt.Sprintf("HTTP/3 control %x, extra stream %x, request prefix %x, tail %x, duplicate %t, control FIN %t, extra FIN %t", tc.control, tc.extra, tc.request, tc.tail, tc.duplicate, tc.closeControl, tc.closeExtra)
 	a.observeFrame3(ctx, c, tc, buf.Bytes())
 }
 
@@ -135,11 +153,12 @@ func (a audit) observeFrame3(ctx context.Context, c *quic.Conn, tc frameCase3, d
 		return
 	}
 	status := 0
+	var readErr error
 	if err == nil {
 		deadline, _ := wait.Deadline()
 		if stream.SetReadDeadline(deadline) == nil {
-			x, _ := readResponse3(bufio.NewReader(stream), 0, true)
-			status = x.status
+			x, e := readResponse3(bufio.NewReader(stream), 0, true)
+			status, readErr = x.status, e
 		}
 	}
 	// RFC 9114 section 4.1. Allow a connection error to overtake an
@@ -152,9 +171,19 @@ func (a audit) observeFrame3(ctx context.Context, c *quic.Conn, tc frameCase3, d
 		a.frameCode3(tc, cause)
 	} else if ctx.Err() != nil {
 		a.block(tc.rule, ctx.Err().Error())
+	} else if reset, ok := errors.AsType[*quic.StreamError](readErr); ok && reset.Remote && tc.requiresConnection(http3.ErrCode(reset.ErrorCode)) {
+		a.check(tc.rule, "Connection error", "Only a stream reset with "+frameCodeName3(http3.ErrCode(reset.ErrorCode)), false)
 	} else {
 		a.frameStatus3(tc, status)
 	}
+}
+
+// RFC 9114 section 8. Only a related reset on the affected request
+// counts. These cases use small, representable values, so RFC 9204
+// section 7.4's exception for decoding limits does not apply.
+func (tc frameCase3) requiresConnection(code http3.ErrCode) bool {
+	return tc.want != 0 && (tc.request != nil || tc.tail != nil) &&
+		(code == tc.want || code == http3.ErrCodeGeneralProtocolError || code == http3.ErrCodeInternalError)
 }
 
 func (a audit) frameStatus3(tc frameCase3, status int) {
@@ -202,7 +231,29 @@ func (a audit) frameCode3(tc frameCase3, err error) {
 	a.block(tc.rule, err.Error())
 }
 
-func (tc frameCase3) send(ctx context.Context, c *quic.Conn) error {
+var errUnknownCapacity = errors.New("no usable QPACK capacity in peer SETTINGS")
+
+// RFC 9204 section 4.3.1. Use the limit on this connection, including
+// the default of zero when the peer omits the setting.
+func aboveCapacity3(ctx context.Context, c *quic.Conn) ([]byte, error) {
+	wait, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
+	defer cancel()
+	reader, _, err := nextControl3(wait, c)
+	if err != nil {
+		return nil, errUnknownCapacity
+	}
+	settings := readControl3(reader)
+	if settings.err != nil || settings.first != 4 || settings.invalidPair || settings.duplicate {
+		return nil, errUnknownCapacity
+	}
+	size := settings.qpackCapacity + 1
+	if size < 31 {
+		return []byte{2, 0x20 | byte(size)}, nil
+	}
+	return binary.AppendUvarint([]byte{2, 0x3f}, size-31), nil
+}
+
+func (tc *frameCase3) send(ctx context.Context, c *quic.Conn) error {
 	control, err := c.OpenUniStreamSync(ctx)
 	if err != nil {
 		return err
@@ -216,6 +267,12 @@ func (tc frameCase3) send(ctx context.Context, c *quic.Conn) error {
 	}
 	if tc.closeControl {
 		return control.Close()
+	}
+	if tc.name == capacityAboveLimit {
+		tc.extra, err = aboveCapacity3(ctx, c)
+		if err != nil {
+			return err
+		}
 	}
 	if tc.extra == nil {
 		return nil
@@ -237,6 +294,9 @@ func (tc frameCase3) sendExtra(ctx context.Context, c *quic.Conn, deadline time.
 		return err
 	}
 	_, err = extra.Write(tc.extra)
+	if err == nil && tc.closeExtra {
+		return extra.Close()
+	}
 	return err
 }
 

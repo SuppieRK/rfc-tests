@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 
 	"golang.org/x/net/http2"
 
@@ -77,16 +79,31 @@ var malformedRequests = []malformedRequest{
 	badPseudo("empty-scheme", pseudoScheme, ""),
 	badPseudo("invalid-scheme", pseudoScheme, "1http"),
 	badPseudo("authority-space", pseudoAuthority, "bad host"),
+	// RFC 9113 section 8.3.1 recommends rejection. RFC 9114 section 4.3.1
+	// requires matching values. Only the Host field changes, never the dial target.
+	{name: "host-mismatch", id2: "R9113-8.3.1-03.01", id3: "R9114-4.3.1-05.01", warnOn: "http2",
+		evidence: "Host and :authority identify different hosts", change: conflictingHost},
 	{name: "authority-userinfo", id2: requiredPseudoRule2, id3: requiredPseudoRule3, evidence: "userinfo in :authority",
 		change: changePseudo(pseudoAuthority, func(host string) string { return "example@" + host })},
 	{name: "path-fragment", id2: requiredPseudoRule2, id3: requiredPseudoRule3, evidence: "fragment in :path",
 		change: changePseudo(pseudoPath, func(path string) string { return path + "#x" })},
-	badPseudo("path-relative", pseudoPath, "relative"),
-	badPseudo("path-space", pseudoPath, "/a b"),
-	badPseudo("path-control", pseudoPath, "/a\x01b"),
+	{name: "path-relative", id2: requiredPseudoRule2, id3: requiredPseudoRule3, evidence: "no leading slash in :path",
+		change: changePseudo(pseudoPath, func(path string) string {
+			relative := strings.TrimLeft(path, "/")
+			if relative == "" || strings.HasPrefix(relative, "?") {
+				return "." + relative
+			}
+			return relative
+		})},
+	badQuery("path-space", "a b"),
+	badQuery("path-control", "\x01"),
 	// RFC 9113 section 8.5 and RFC 9114 section 4.4. Plain CONNECT omits both fields.
 	{name: "connect-scheme-path", id2: "R9113-8.5-01.01", id3: "R9114-4.4-01.01", evidence: "CONNECT with :scheme and :path",
 		change: changePseudo(pseudoMethod, func(string) string { return "CONNECT" })},
+	// RFC 9113 section 8.3 and RFC 9114 section 4.3 reserve :status for responses.
+	{name: "request-status", id2: pseudoFieldRule2, id3: pseudoFieldRule3, evidence: "response-only :status in request", change: func(fields []wireField) []wireField {
+		return append([]wireField{{":status", "200"}}, fields...)
+	}},
 	{name: "unknown-pseudo", id2: pseudoFieldRule2, id3: pseudoFieldRule3, evidence: "undefined :unknown", change: func(fields []wireField) []wireField {
 		return append([]wireField{{":unknown", "value"}}, fields...)
 	}},
@@ -129,6 +146,17 @@ func changePseudo(field string, change func(string) string) func([]wireField) []
 	}
 }
 
+// Keep the known file and its query so a missing route cannot mask acceptance.
+func badQuery(name, value string) malformedRequest {
+	return malformedRequest{name: name, id2: requiredPseudoRule2, id3: requiredPseudoRule3, evidence: "raw query value " + strconv.Quote(value) + " in :path",
+		change: changePseudo(pseudoPath, func(path string) string {
+			if strings.Contains(path, "?") {
+				return path + "&q=" + value
+			}
+			return path + "?q=" + value
+		})}
+}
+
 func badPseudo(name, field, value string) malformedRequest {
 	return malformedRequest{name: name, id2: requiredPseudoRule2, id3: requiredPseudoRule3, evidence: field + " set to " + strconv.Quote(value),
 		change: changePseudo(field, func(string) string { return value })}
@@ -150,6 +178,16 @@ func badFieldName(name, value string) malformedRequest {
 
 func paddedFieldValue(name, value string) malformedRequest {
 	return malformedRequest{name: name, warnOn: "http3", id2: fieldValueRule2, id3: fieldValueRule3, evidence: "field value " + strconv.Quote(value), change: withField(exampleField, value)}
+}
+
+func conflictingHost(fields []wireField) []wireField {
+	host := "other.invalid"
+	for _, field := range fields {
+		if field.name == pseudoAuthority && strings.HasPrefix(strings.ToLower(field.value), host) {
+			host = "alternate.invalid"
+		}
+	}
+	return append(fields, wireField{"host", host})
 }
 
 func withField(name, value string) func([]wireField) []wireField {
@@ -176,6 +214,11 @@ func malformedFor(category string) []malformedRequest {
 		return append([]malformedRequest{
 			{name: "missing-authority", id3: requiredPseudoRule3, evidence: "neither :authority nor Host", change: withoutField(pseudoAuthority)},
 			badPseudo("empty-authority", pseudoAuthority, ""),
+			// RFC 9114 section 4.3.1. Use Host alone to avoid a second
+			// violation for conflicting Host and :authority values.
+			{name: "empty-host", id3: requiredPseudoRule3, evidence: "empty Host without :authority", change: func(fields []wireField) []wireField {
+				return append(withoutField(pseudoAuthority)(fields), wireField{"host", ""})
+			}},
 		}, malformedRequests...)
 	}
 	duplicate := duplicatePseudoField(pseudoAuthority)
@@ -197,6 +240,17 @@ func (r *Report) checkMalformed(ctx context.Context, o Options, i int, j contrac
 		if tc.change != nil {
 			fields = tc.change(fields)
 		}
+		// RFC 9110 section 9.3.6. Isolate the forbidden pseudo-fields
+		// from a port error. Use the declared endpoint port if omitted.
+		connect := slices.Contains(fields, wireField{pseudoMethod, http.MethodConnect})
+		if connect {
+			authority, ok := connectAuthority(req, j.Binding.Destination)
+			if !ok {
+				a.uncertain(tc.rule(j.Category), "CONNECT needs a valid authority port")
+				continue
+			}
+			fields = changePseudo(pseudoAuthority, func(string) string { return authority })(fields)
+		}
 		// An error page can be longer than the control file. Both transports
 		// keep one extra octet when they stop before the end of the body.
 		limit := max(contentLimit(j, "GET", nil), 64<<10)
@@ -205,12 +259,21 @@ func (r *Report) checkMalformed(ctx context.Context, o Options, i int, j contrac
 		// GET support for another origin or for a plain CONNECT target.
 		if !slices.Contains(fields, wireField{pseudoScheme, req.URL.Scheme}) ||
 			!slices.Contains(fields, wireField{pseudoAuthority, req.Host}) ||
-			slices.Contains(fields, wireField{pseudoMethod, "CONNECT"}) {
+			connect || tc.name == "host-mismatch" {
 			x.target = ""
 		}
 		a.responseFrames(x, err, j.Fixture.HasClock)
 		a.malformedReply(tc, j.Category, x, err)
 	}
+}
+
+func connectAuthority(req *http.Request, destination string) (string, bool) {
+	port := req.URL.Port()
+	if port == "" {
+		_, port, _ = net.SplitHostPort(destination)
+	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	return net.JoinHostPort(req.URL.Hostname(), port), err == nil && n > 0
 }
 
 // RFC 9114 section 10.3 prohibits invalid characters. Unlike RFC 9113

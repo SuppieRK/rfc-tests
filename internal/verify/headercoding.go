@@ -45,6 +45,10 @@ func (f *fileChecks) codingFields(ctx context.Context) {
 }
 
 func (a audit) unavailableVariant(id string, x exchange, err error) bool {
+	if errors.Is(err, errNoDynamicHPACK) {
+		a.uncertain(id, err.Error())
+		return true
+	}
 	if err != nil && x.status == 0 && x.peerError == "" {
 		a.block(id, "No response to the request")
 		return true
@@ -125,8 +129,6 @@ func (f *fileChecks) codingVerdict(ctx context.Context, a audit, id string, req 
 	switch {
 	case errors.Is(err, errNoDynamicQPACK):
 		f.report.gap(f.scope, id, "inapplicable", req.coding+" - "+err.Error())
-	case errors.Is(err, errNoDynamicHPACK):
-		a.uncertain(id, err.Error())
 	case a.unavailableVariant(id, x, err):
 		return
 	case headerCodingRefused(x.peerError):

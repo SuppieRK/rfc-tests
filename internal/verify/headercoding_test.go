@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -323,24 +324,12 @@ func conditionalReply2(f *http2.Framer, block []byte, indexed bool) error {
 // RFC 9110 section 15.4.5. Both streams are conditional GETs, so both
 // responses must carry the ETag sent with the corresponding 200.
 func TestFirstHPACKResponse(t *testing.T) {
-	server := wireServer(t, func(f *http2.Framer, _ net.Conn) error {
-		block, err := fixtureBlock2(f)
-		if err != nil {
-			return nil
-		}
-		if err = f.WriteSettings(); err != nil {
-			return err
-		}
-		if !bytes.Contains(block, []byte("\x40\x0dif-none-match")) {
-			return conditionalReply2(f, block, true)
-		}
-		if err = f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndHeaders: true, EndStream: true, BlockFragment: []byte{0x8b}}); err != nil {
+	r := hpackInsertionOrigin(t, func(f *http2.Framer) error {
+		if err := f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndHeaders: true, EndStream: true, BlockFragment: []byte{0x8b}}); err != nil {
 			return nil
 		}
 		return validSecondResponse(f)
 	})
-	defer server.Close()
-	r := evaluate(t, protocolTarget(t, server, "http2", "HTTP/2"), Options{Timeout: 500 * time.Millisecond})
 	expectRule(t, r, "R9110-15.4.5-06.01", "hpack-dynamic-first", "fail")
 	expectRule(t, r, "R9110-15.4.5-06.01", dynamicHPACK, "pass")
 }
@@ -409,4 +398,51 @@ func TestHPACKVariantRejection(t *testing.T) {
 	expectRule(t, r, "R7541-6.3-02.01", "hpack-zero", "fail")
 	expectRule(t, r, "R9113-6.10-02.01", "hpack-continuation", "fail")
 	expectRule(t, r, "R9113-6.2-03.01", "hpack-padded-priority", "fail")
+}
+
+// RFC 9110 section 10.2.1. Stream 1 targets the file that accepted GET.
+func TestFirstHPACKAllow(t *testing.T) {
+	r := hpackInsertionOrigin(t, func(f *http2.Framer) error {
+		h, err := requestHeaders2([]wireField{{":status", "405"}, {"allow", "POST"}}, false)
+		if err != nil {
+			return err
+		}
+		return f.WriteHeaders(h)
+	})
+	expectRule(t, r, "R9110-10.2.1-01.01", "hpack-dynamic-first", "fail")
+}
+
+func hpackInsertionOrigin(t *testing.T, reply func(*http2.Framer) error) Report {
+	t.Helper()
+	server := wireServer(t, func(f *http2.Framer, _ net.Conn) error {
+		block, err := fixtureBlock2(f)
+		if err != nil {
+			return nil
+		}
+		if err = f.WriteSettings(); err != nil {
+			return err
+		}
+		if bytes.Contains(block, []byte("\x40\x0dif-none-match")) {
+			return reply(f)
+		}
+		return conditionalReply2(f, block, true)
+	})
+	defer server.Close()
+	return evaluate(t, protocolTarget(t, server, "http2", "HTTP/2"), Options{Timeout: 500 * time.Millisecond})
+}
+
+// RFC 7541 section 4.2. A completed control that cannot establish
+// a reusable index leaves the comparison inconclusive.
+func TestDynamicHPACKControlAnswered(t *testing.T) {
+	var insertions atomic.Int32
+	r := hpackInsertionOrigin(t, func(f *http2.Framer) error {
+		if insertions.Add(1) == 1 {
+			if err := codingReply2(f, 1, 304); err != nil {
+				return err
+			}
+			return indexedReply2(f)
+		}
+		return codingReply2(f, 1, 200)
+	})
+	expectScenarioGap(t, r, "R7541-6.1-01.01", "hpack-dynamic-control", "unobservable")
 }

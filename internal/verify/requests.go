@@ -282,7 +282,7 @@ func (a audit) inconclusiveGET(id string, x observation, reason string) {
 		a.r.gap(a.i, id, "unobservable", a.scenario+" - "+reason)
 		return
 	}
-	a.block(id, reason)
+	a.incompleteResponse(id, x, reason)
 }
 
 func (r *Report) checkTargets(ctx context.Context, o Options, i int, j contracts.Job, absolute string) {
@@ -536,7 +536,10 @@ func (a audit) invalidTarget(j contracts.Job, x observation, origin, corrected s
 	switch {
 	case x.code == 400 || x.code == 301:
 		a.recommend(repair, "Avoid silent repair", status, true)
-	case x.echoesIdentity(j):
+	case a.scenario == "target-query-control" || a.scenario == "target-fragment" && strings.Contains(j.Fixture.Path, "?"):
+		// The file contract permits ignoring an unrelated query entirely.
+		a.inconclusiveGET(repair, x, "Cannot distinguish an ignored query from a repaired one")
+	case x.delimited("GET") && x.echoesIdentity(j):
 		a.recommend(repair, "Avoid silent repair", "200 with the control file and no redirect", false)
 	default:
 		a.inconclusiveGET(repair, x, "Status "+status+" does not reveal which target was processed")
@@ -577,9 +580,9 @@ func (r *Report) checkHigherMinor(ctx context.Context, o Options, i int, j contr
 	line := strings.Replace(requestLine(j, "GET", j.Fixture.Path, ""), requestLineEnd, " HTTP/1.2\r\n", 1)
 	x := o.observe(ctx, j, a, line, false)
 	switch {
-	case x.echoesIdentity(j):
+	case x.delimited("GET") && x.echoesIdentity(j):
 		a.recommend(higherMinorRule, want, "200 with the control file", true)
-	case x.code == 400 || x.code == 505:
+	case x.err == nil && (x.code == 400 || x.code == 505):
 		a.recommend(higherMinorRule, want, strconv.Itoa(x.code), false)
 	default:
 		a.inconclusiveGET(higherMinorRule, x, "Could not confirm how the higher minor version was handled")

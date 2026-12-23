@@ -505,3 +505,35 @@ func TestCloseCaseWithWorkingControl(t *testing.T) {
 	expectRule(t, r, requestCloseRule, "request-after-close", "pass")
 	expectRule(t, r, "R9110-7.6.1-03.01", "close-mixed", "fail")
 }
+
+// RFC 9112 section 4. A number in an invalid status line cannot
+// establish acceptance or rejection of an independent request variant.
+func TestAmbiguousVariantStatus(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		switch {
+		case q.Method == "HEAD" && q.Header.Get("If-None-Match") != "":
+			raw(t, w, "NOTHTTP 304 Invalid\r\nContent-Length: 0\r\n\r\n")
+		case q.Proto == "HTTP/1.2":
+			raw(t, w, "NOTHTTP 505 Invalid\r\nContent-Length: 0\r\n\r\n")
+		case q.Header.Values("X-Rfc-Tests") != nil:
+			raw(t, w, "NOTHTTP 400 Invalid\r\nContent-Length: 0\r\n\r\n")
+		default:
+			staticRepresentation(w, q)
+		}
+	})
+	for _, tc := range []struct{ id, scenario string }{
+		{ifNoneMatchRule, "head-if-none-match"},
+		{"R9110-5.5-02.01", "empty-field"},
+		{higherMinorRule, "higher-minor"},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			expectRule(t, r, statusLine, tc.scenario, "fail")
+			expectScenarioGap(t, r, tc.id, tc.scenario, "blocked")
+			for _, f := range r.Findings {
+				if f.Rule == tc.id && f.Scenario == tc.scenario {
+					t.Errorf("unusable status produced %s", f.Outcome)
+				}
+			}
+		})
+	}
+}

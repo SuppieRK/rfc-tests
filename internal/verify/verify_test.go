@@ -373,6 +373,7 @@ func TestTLSClosureWithoutBodyBoundary(t *testing.T) {
 	for _, tc := range []struct{ rule, scenario string }{
 		{"R9112-6.3-11.01", "get"},
 		{"R9110-6.1-01.02", "get"},
+		{higherMinorRule, "higher-minor"},
 		{"R9112-9.3-03.01", "nonpersistent"},
 		{"R9112-9.6-02.01", "request-after-close"},
 		{"R9112-9.6-02.02", "request-after-close"},
