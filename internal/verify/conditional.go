@@ -13,8 +13,11 @@ import (
 )
 
 const (
-	lastModified    = "Last-Modified"
-	ifModifiedSince = "if-modified-since"
+	ifUnmodifiedSince = "if-unmodified-since"
+	ifNoneMatch       = "if-none-match"
+	ifRange           = "if-range"
+	lastModified      = "Last-Modified"
+	ifModifiedSince   = "if-modified-since"
 )
 
 var firstByte = wireField{"range", "bytes=0-0"}
@@ -101,7 +104,7 @@ func (f *fileChecks) checkDates(ctx context.Context) {
 		want      int
 	}{
 		{ifModifiedSince, "R9110-13.1.3-02.04", modified, 304},
-		{"if-unmodified-since", "R9110-13.2.2-06.02", earlier, 412},
+		{ifUnmodifiedSince, "R9110-13.2.2-06.02", earlier, 412},
 	} {
 		field := wireField{tc.field, tc.date}
 		a := f.audit(tc.field, "Last-Modified "+modified+", "+tc.field+" "+field.value)
@@ -193,7 +196,7 @@ func (f *fileChecks) checkPrecedence(ctx context.Context) {
 		return
 	}
 	a := f.audit("if-none-match-precedence", "If-None-Match * returned 304. Added If-Modified-Since "+earlier)
-	x := f.get(ctx, a, wireField{"if-none-match", "*"}, wireField{ifModifiedSince, earlier})
+	x := f.get(ctx, a, wireField{ifNoneMatch, "*"}, wireField{ifModifiedSince, earlier})
 	switch {
 	case x.err != nil:
 		a.block(id, x.err.Error())
@@ -214,7 +217,7 @@ func (f *fileChecks) checkIgnoredFields(ctx context.Context) {
 	// RFC 9110 section 13.1.5. Deliberately omit Range to check the
 	// server's obligation, even though a normal client must send both.
 	b := f.audit("if-range-alone", "GET with If-Range but no Range")
-	y := f.get(ctx, b, wireField{"if-range", differentTag(f.control.fields.Get("ETag"))})
+	y := f.get(ctx, b, wireField{ifRange, differentTag(f.control.fields.Get("ETag"))})
 	b.ignoredGET("R9110-13.1.5-01.01", f.job, f.control, y, 206, 304, 400, 412, 416)
 }
 
@@ -232,14 +235,14 @@ func (a audit) ignoredGET(id string, j contracts.Job, get, x observation, contra
 // RFC 9110 section 13.1.4. If-Match * succeeds for the existing file.
 func (f *fileChecks) ignoredUnmodified(ctx context.Context) {
 	a := f.audit("invalid-if-unmodified-since", "If-Unmodified-Since outside HTTP-date grammar")
-	x := f.get(ctx, a, wireField{"if-unmodified-since", "not-a-date"})
+	x := f.get(ctx, a, wireField{ifUnmodifiedSince, "not-a-date"})
 	a.ignoredGET("R9110-13.1.4-01.02", f.job, f.control, x, 304, 400, 412)
 	_, earlier, ok := modificationDates(f.control.fields)
 	if !ok {
 		return
 	}
 	b := f.audit("if-match-precedence", "If-Match * and If-Unmodified-Since "+earlier)
-	y := f.get(ctx, b, wireField{"if-match", "*"}, wireField{"if-unmodified-since", earlier})
+	y := f.get(ctx, b, wireField{"if-match", "*"}, wireField{ifUnmodifiedSince, earlier})
 	b.ignoredGET("R9110-13.1.4-01.01", f.job, f.control, y, 304, 412)
 }
 
@@ -248,7 +251,7 @@ func (f *fileChecks) emptyTagElement(ctx context.Context, tag string) {
 	const id = "R9110-5.6.1-01.01"
 	previous := differentTag(tag)
 	control := f.audit("tag-list-control", "Different tag followed by current tag")
-	base := f.get(ctx, control, wireField{"if-none-match", previous + ", " + tag})
+	base := f.get(ctx, control, wireField{ifNoneMatch, previous + ", " + tag})
 	if base.err != nil {
 		control.block(id, base.err.Error())
 		return
@@ -258,7 +261,7 @@ func (f *fileChecks) emptyTagElement(ctx context.Context, tag string) {
 		return
 	}
 	a := f.audit("empty-list-element", "Matching If-None-Match list with one empty element")
-	x := f.get(ctx, a, wireField{"if-none-match", previous + ", , " + tag})
+	x := f.get(ctx, a, wireField{ifNoneMatch, previous + ", , " + tag})
 	switch {
 	case x.err != nil:
 		a.block(id, x.err.Error())
@@ -280,7 +283,7 @@ func (f *fileChecks) dateFormats(ctx context.Context, modified, earlier string) 
 	}
 	before, _ := parseHTTPDate(earlier)
 	control := f.audit("date-imf", "If-Unmodified-Since equal to Last-Modified")
-	equal := f.get(ctx, control, wireField{"if-unmodified-since", modified})
+	equal := f.get(ctx, control, wireField{ifUnmodifiedSince, modified})
 	if equal.err != nil {
 		control.block(id, equal.err.Error())
 		return
@@ -305,7 +308,7 @@ func (f *fileChecks) dateFormats(ctx context.Context, modified, earlier string) 
 func (f *fileChecks) compareDate(ctx context.Context, name, value string, want int) {
 	const id = "R9110-5.6.7-02.01"
 	a := f.audit(name, "If-Unmodified-Since "+value)
-	x := f.get(ctx, a, wireField{"if-unmodified-since", value})
+	x := f.get(ctx, a, wireField{ifUnmodifiedSince, value})
 	switch {
 	case x.err != nil:
 		a.block(id, x.err.Error())

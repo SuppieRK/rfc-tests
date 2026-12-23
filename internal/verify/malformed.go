@@ -13,6 +13,11 @@ import (
 
 // The suffix names the protocol version.
 const (
+	keepAlive            = "keep-alive"
+	requiredPseudoRule2  = "R9113-8.3.1-02.01"
+	requiredPseudoRule3  = "R9114-4.3.1-01.01"
+	pseudoFieldRule2     = "R9113-8.3-02.01"
+	pseudoFieldRule3     = "R9114-4.3-03.01"
 	connectionFieldRule2 = "R9113-8.2.2-02.01"
 	connectionFieldRule3 = "R9114-4.2-04.01"
 	fieldValueRule2      = "R9113-8.2.1-03.01"
@@ -32,10 +37,10 @@ type malformedRequest struct {
 
 // RFC 9113 sections 8.1.1 to 8.3.1. RFC 9114 sections 4.1.2 to 4.3.1 and 10.3.
 var malformedRequests = []malformedRequest{
-	connectionField("keep-alive", "timeout=5"),
+	connectionField(keepAlive, "timeout=5"),
 	connectionField("upgrade", "websocket"),
-	connectionField("proxy-connection", "keep-alive"),
-	{name: "connection-field", id2: connectionFieldRule2, id3: connectionFieldRule3, evidence: "connection: keep-alive", change: withField("connection", "keep-alive")},
+	connectionField("proxy-connection", keepAlive),
+	{name: "connection-field", id2: connectionFieldRule2, id3: connectionFieldRule3, evidence: "connection: keep-alive", change: withField("connection", keepAlive)},
 	{name: "transfer-encoding-field", id2: connectionFieldRule2, id3: connectionFieldRule3, evidence: "transfer-encoding: chunked", change: withField("transfer-encoding", "chunked")},
 	{name: "te-field", id2: connectionFieldRule2, id3: connectionFieldRule3, evidence: "te: gzip", change: withField("te", "gzip")},
 	badFieldName("space-name", "bad name"),
@@ -53,16 +58,16 @@ var malformedRequests = []malformedRequest{
 	duplicatePseudoField(":method"),
 	duplicatePseudoField(":scheme"),
 	duplicatePseudoField(":path"),
-	{name: "missing-method", id2: "R9113-8.3.1-02.01", id3: "R9114-4.3.1-01.01", evidence: "no :method", change: withoutField(":method")},
-	{name: "missing-scheme", id2: "R9113-8.3.1-02.01", id3: "R9114-4.3.1-01.01", evidence: "no :scheme", change: withoutField(":scheme")},
-	{name: "empty-path", id2: "R9113-8.3.1-02.01", id3: "R9114-4.3.1-01.01", evidence: "empty :path", change: func(fields []wireField) []wireField {
+	{name: "missing-method", id2: requiredPseudoRule2, id3: requiredPseudoRule3, evidence: "no :method", change: withoutField(":method")},
+	{name: "missing-scheme", id2: requiredPseudoRule2, id3: requiredPseudoRule3, evidence: "no :scheme", change: withoutField(":scheme")},
+	{name: "empty-path", id2: requiredPseudoRule2, id3: requiredPseudoRule3, evidence: "empty :path", change: func(fields []wireField) []wireField {
 		return append([]wireField{{":path", ""}}, withoutField(":path")(fields)...)
 	}},
-	{name: "unknown-pseudo", id2: "R9113-8.3-02.01", id3: "R9114-4.3-03.01", evidence: "undefined :unknown", change: func(fields []wireField) []wireField {
+	{name: "unknown-pseudo", id2: pseudoFieldRule2, id3: pseudoFieldRule3, evidence: "undefined :unknown", change: func(fields []wireField) []wireField {
 		return append([]wireField{{":unknown", "value"}}, fields...)
 	}},
-	{name: "missing-path", id2: "R9113-8.3.1-02.01", id3: "R9114-4.3.1-01.01", evidence: "no :path", change: withoutField(":path")},
-	{name: "late-pseudo-field", id2: "R9113-8.3-02.01", id3: "R9114-4.3-03.01", evidence: ":path after a regular field", change: lateField(":path")},
+	{name: "missing-path", id2: requiredPseudoRule2, id3: requiredPseudoRule3, evidence: "no :path", change: withoutField(":path")},
+	{name: "late-pseudo-field", id2: pseudoFieldRule2, id3: pseudoFieldRule3, evidence: ":path after a regular field", change: lateField(":path")},
 	{name: "pseudo-trailer", id2: "R9113-8.3-03.01", id3: "R9114-4.3-04.01", evidence: ":path in trailers", trailers: []wireField{{":path", "/"}}, undetected: true},
 	{name: "content-length-mismatch", id2: "R9113-8.1.1-01.01", id3: "R9114-4.1.2-02.01", evidence: "content-length: 5 and no content", change: withField("content-length", "5"), undetected: true},
 }
@@ -83,7 +88,7 @@ var unrelatedErrors = []string{
 // RFC 9113 section 8.3.1 and RFC 9114 section 4.3.1 require one of each.
 // Keep the two identical values adjacent, before the regular fields.
 func duplicatePseudoField(name string) malformedRequest {
-	return malformedRequest{name: "duplicate-" + name[1:], id2: "R9113-8.3.1-02.01", id3: "R9114-4.3.1-01.01", evidence: "two " + name + " fields",
+	return malformedRequest{name: "duplicate-" + name[1:], id2: requiredPseudoRule2, id3: requiredPseudoRule3, evidence: "two " + name + " fields",
 		change: func(fields []wireField) []wireField {
 			i := slices.IndexFunc(fields, func(f wireField) bool { return f.name == name })
 			return slices.Insert(fields, i, fields[i])
@@ -123,10 +128,10 @@ func lateField(name string) func([]wireField) []wireField {
 // section 4.3.1 requires :authority or Host for an HTTPS request.
 func malformedFor(category string) []malformedRequest {
 	if category == "http3" {
-		return append([]malformedRequest{{name: "missing-authority", id3: "R9114-4.3.1-01.01", evidence: "neither :authority nor Host", change: withoutField(":authority")}}, malformedRequests...)
+		return append([]malformedRequest{{name: "missing-authority", id3: requiredPseudoRule3, evidence: "neither :authority nor Host", change: withoutField(":authority")}}, malformedRequests...)
 	}
 	duplicate := duplicatePseudoField(":authority")
-	duplicate.id2 = "R9113-8.3-02.01"
+	duplicate.id2 = pseudoFieldRule2
 	return append([]malformedRequest{duplicate}, malformedRequests...)
 }
 

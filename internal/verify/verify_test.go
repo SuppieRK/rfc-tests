@@ -420,3 +420,19 @@ func TestTLSRejectionWithoutLength(t *testing.T) {
 		t.Error("observed rejection and closure should complete")
 	}
 }
+
+// RFC 9110 section 4.2.2. Keep the TLS scheme when removing the authority.
+func TestEmptyHostHTTPS(t *testing.T) {
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.RequestURI == "https:///file" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		serveIdentity(w, r)
+	}))
+	defer s.Close()
+	target := fixture(t, s, "/file")
+	options := trustServer(t, s, &target.Endpoints[0], "http/1.1")
+	r := evaluate(t, target, options)
+	expectRule(t, r, "R9110-4.2.1-01.01", "absolute-empty-host", "pass")
+}
