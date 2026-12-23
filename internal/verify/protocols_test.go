@@ -188,7 +188,7 @@ func trustServer(t *testing.T, s *httptest.Server, b *contracts.Binding, alpn st
 
 func http2Fixture(t *testing.T, category string, secure bool, handler http.HandlerFunc) (contracts.Target, Options) {
 	t.Helper()
-	s := httptest.NewUnstartedServer(handler)
+	s := httptest.NewUnstartedServer(strictStreamFields(handler))
 	if secure {
 		s.EnableHTTP2 = true
 		s.StartTLS()
@@ -231,7 +231,7 @@ func TestHTTP2(t *testing.T) {
 		})
 		r := evaluate(t, target, opt)
 		if r.ExitCode() != 1 || calls.Load() != 3 {
-			t.Fatal(secure, r.Scopes, r.Gaps)
+			t.Fatal(secure, r.ExitCode(), calls.Load(), r.Scopes)
 		}
 		expectRule(t, r, headLength, "head", "fail")
 		expectRule(t, r, noBody, "head", "pass")
@@ -243,7 +243,7 @@ func TestHTTP2(t *testing.T) {
 func serveHTTP2File(t *testing.T, w http.ResponseWriter, q *http.Request, calls *atomic.Int32) {
 	t.Helper()
 	if q.Header.Get("If-None-Match") == "" && q.Header.Get("Range") == "" &&
-		q.Header.Get("If-Range") == "" && q.Header.Get("If-Modified-Since") == "" {
+		q.Header.Get("If-Range") == "" && q.Header.Get("If-Modified-Since") == "" && q.Header.Get("If-Unmodified-Since") == "" && q.ContentLength == 0 {
 		calls.Add(1)
 	}
 	if q.UserAgent() != "rfc-tests" {
@@ -356,7 +356,7 @@ func http3Fixture(t *testing.T, category string, handler http.HandlerFunc) (cont
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { closeFixture(t, socket) })
-	server := http3.Server{TLSConfig: cert.TLS.Clone(), Handler: handler}
+	server := http3.Server{TLSConfig: cert.TLS.Clone(), Handler: strictStreamFields(handler)}
 	server.TLSConfig.NextProtos = []string{"h3"}
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(socket) }()
@@ -745,8 +745,11 @@ func wireRuleServer(t *testing.T, name string) *httptest.Server {
 		if err := writeWireResponse(f, name); err != nil {
 			return err
 		}
-		// Wait for the client's SETTINGS ACK or disconnect.
-		_, _ = f.ReadFrame()
+		// A second HEADERS frame ends a request with trailers before SETTINGS ACK.
+		next, _ := f.ReadFrame()
+		if _, ok := next.(*http2.HeadersFrame); ok {
+			_, _ = f.ReadFrame()
+		}
 		if name == "wrong-ping" || name == "peer-ping" {
 			return replyToPing(f, name)
 		}
@@ -1708,5 +1711,20 @@ func TestWebSocketNonMinimalLength(t *testing.T) {
 			echoMessages(c)
 		})
 		expectRule(t, r, "R6455-5.2-04.01", "ping", "fail")
+	}
+}
+
+// Both Go transports delegate boundary whitespace validation to the handler.
+func strictStreamFields(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, q *http.Request) {
+		for _, values := range q.Header {
+			for _, v := range values {
+				if strings.Trim(v, " \t") != v {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+			}
+		}
+		handler(w, q)
 	}
 }

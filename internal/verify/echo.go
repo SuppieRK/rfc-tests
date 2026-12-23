@@ -58,6 +58,7 @@ func (r *Report) checkEcho(ctx context.Context, o Options, i int, j contracts.Jo
 		r.gap(i, methodFramingRule, "inapplicable", "No second method with the same echo semantics")
 	}
 	r.checkContinue(ctx, o, i, j)
+	r.legacyExpect(ctx, o, i, j)
 	r.checkUncodedEcho(ctx, o, i, j)
 	r.checkTransferEcho(ctx, o, i, j)
 }
@@ -193,6 +194,7 @@ func (x observation) echoesIdentity(j contracts.Job) bool {
 // returns only the value of X-Example, without reflecting other fields.
 func (r *Report) checkFields(ctx context.Context, o Options, i int, j contracts.Job) {
 	r.checkLeadingField(ctx, o, i, j)
+	r.checkTrailerField(ctx, o, i, j)
 
 	for _, c := range []struct {
 		name, id, line, want string
@@ -202,6 +204,8 @@ func (r *Report) checkFields(ctx context.Context, o Options, i int, j contracts.
 		{"field-case", "R9110-5.1-01.01", "x-EXAMPLE: alpha", "alpha", false},
 		{"opaque-field", "R9112-1.2-02.01", "X-Example: a\x80z", "a\x80z", false},
 		{"folded-field", "R9112-5.2-02.01", "X-Example: a\r\n b", "a b", true},
+		// RFC 9110 section 5.5.
+		{"nul-field", "R9110-5.5-01.01", "X-Example: a\x00b", "a b", true},
 		{"bare-cr-field", "R9112-2.2-04.01", "X-Example: a\rb", "a b", true},
 	} {
 		a := audit{r, i, c.name, "GET " + j.Fixture.Path + " with one controlled field value"}
@@ -421,5 +425,36 @@ func (a audit) truncatedClosure(x observation, silent bool) {
 		a.check("R9112-6.3-09.02", "Close the connection", "EOF without a response", true)
 	} else {
 		a.closure("R9112-6.3-09.02", x, "POST")
+	}
+}
+
+// RFC 9110 section 15.2. A 1.0 client sends the body without waiting for 100.
+func (r *Report) legacyExpect(ctx context.Context, o Options, i int, j contracts.Job) {
+	const id = "R9110-15.2-01.01"
+	a := audit{r, i, "http10-expect", "HTTP/1.0 POST with Expect: 100-continue"}
+	req := "POST " + j.Fixture.Path + " HTTP/1.0\r\nHost: " + j.Binding.Authority + "\r\nExpect: 100-continue\r\nContent-Length: 4\r\n\r\ntest"
+	x := o.observe(ctx, j, req, false)
+	if len(x.interim) == 0 && x.err != nil {
+		a.block(id, x.err.Error())
+		return
+	}
+	a.check(id, "No 1xx response to HTTP/1.0", fmt.Sprintf("%d interim responses, status %d", len(x.interim), x.code), len(x.interim) == 0 && x.code >= 200)
+}
+
+// RFC 9112 section 7.1.2. X-Example has no definition permitting a merge.
+func (r *Report) checkTrailerField(ctx context.Context, o Options, i int, j contracts.Job) {
+	const id = "R9112-7.1.2-01.01"
+	a := audit{r, i, "trailer-as-header", "X-Example sent only as a trailer on a zero-length chunked GET"}
+	req := requestLine(j, "GET", j.Fixture.Path, "Transfer-Encoding: chunked\r\nTrailer: X-Example\r\n") + "0\r\nX-Example: trailer-only\r\n\r\n"
+	x := o.observe(ctx, j, req, false)
+	switch {
+	case x.err != nil:
+		a.block(id, x.err.Error())
+	case x.echoes("trailer-only"):
+		a.check(id, "Keep trailer separate", "Returned the trailer as a header", false)
+	case x.echoes(""):
+		a.check(id, "Keep trailer separate", "No X-Example header returned", true)
+	default:
+		r.gap(i, id, "unobservable", "No comparable field response to the chunked GET")
 	}
 }

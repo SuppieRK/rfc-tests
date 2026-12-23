@@ -537,6 +537,7 @@ func (r *Report) webSocket(ctx context.Context, o Options, i int, j contracts.Jo
 	control := audit{r, i, "unfragmented", j.Binding.Protocol + " " + j.Fixture.Path + " single-frame text control"}
 	matched := control.unfragmentedEcho(ctx, o, j)
 	r.checkInvalidFrames(ctx, o, i, j)
+	r.checkCloseReplies(ctx, o, i, j)
 	if j.Binding.Protocol == http11 {
 		r.checkOpenings(ctx, o, i, j)
 	}

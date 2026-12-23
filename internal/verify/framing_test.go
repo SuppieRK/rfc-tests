@@ -54,9 +54,12 @@ func TestToleratedFraming(t *testing.T) {
 	for _, status := range []int{200, 400, 501} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
 			r := tolerantOrigin(t, status)
+			for _, name := range []string{"host-alpha-port", "host-open-literal", "host-userinfo", "host-slash"} {
+				expectRule(t, r, "R9112-3.2-04.03", name, "fail")
+			}
 			expectRule(t, r, "R9112-6.1-10.02", "coding-and-length", "fail")
 			expectRule(t, r, "R9112-6.1-09.02", "http10-coding", "fail")
-			for _, name := range []string{"invalid-length", "differing-lengths", "differing-length-list"} {
+			for _, name := range []string{"invalid-length", "differing-lengths", "differing-length-list", "plus-length", "negative-length", "underscore-length"} {
 				expectRule(t, r, "R9112-6.3-07.04", name, "fail")
 			}
 			switch status {
@@ -266,7 +269,7 @@ func tolerantBody(head string, in *bufio.Reader) string {
 		value, _, _ = strings.Cut(value, "\r\n")
 		value, _, _ = strings.Cut(value, ",")
 		n, err := strconv.Atoi(value)
-		if err != nil {
+		if err != nil || n < 0 {
 			return ""
 		}
 		data := make([]byte, n)

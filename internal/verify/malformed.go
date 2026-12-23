@@ -27,13 +27,25 @@ type malformedRequest struct {
 	// Only a server that reads the content can detect the error. The RFCs
 	// require a stream error for malformed requests that are detected.
 	undetected bool
+	trailers   []wireField
 }
 
 // RFC 9113 sections 8.1.1 to 8.3.1. RFC 9114 sections 4.1.2 to 4.3.1 and 10.3.
 var malformedRequests = []malformedRequest{
+	connectionField("keep-alive", "timeout=5"),
+	connectionField("upgrade", "websocket"),
+	connectionField("proxy-connection", "keep-alive"),
 	{name: "connection-field", id2: connectionFieldRule2, id3: connectionFieldRule3, evidence: "connection: keep-alive", change: withField("connection", "keep-alive")},
 	{name: "transfer-encoding-field", id2: connectionFieldRule2, id3: connectionFieldRule3, evidence: "transfer-encoding: chunked", change: withField("transfer-encoding", "chunked")},
 	{name: "te-field", id2: connectionFieldRule2, id3: connectionFieldRule3, evidence: "te: gzip", change: withField("te", "gzip")},
+	badFieldName("space-name", "bad name"),
+	badFieldName("colon-name", "bad:name"),
+	badFieldName("nul-name", "bad\x00name"),
+	badFieldName("empty-name", ""),
+	badFieldValue("leading-space", " value"),
+	badFieldValue("leading-tab", "\tvalue"),
+	badFieldValue("trailing-space", "value "),
+	badFieldValue("trailing-tab", "value\t"),
 	{name: "uppercase-name", id2: "R9113-8.2.1-02.01", id3: "R9114-4.2-03.01", evidence: "the field name X-Example", change: withField("X-Example", "value")},
 	{name: "cr-in-value", id2: fieldValueRule2, id3: fieldValueRule3, evidence: "CR inside a field value", change: withField(exampleField, "a\rb")},
 	{name: "lf-in-value", id2: fieldValueRule2, id3: fieldValueRule3, evidence: "LF inside a field value", change: withField(exampleField, "a\nb")},
@@ -41,8 +53,17 @@ var malformedRequests = []malformedRequest{
 	duplicatePseudoField(":method"),
 	duplicatePseudoField(":scheme"),
 	duplicatePseudoField(":path"),
+	{name: "missing-method", id2: "R9113-8.3.1-02.01", id3: "R9114-4.3.1-01.01", evidence: "no :method", change: withoutField(":method")},
+	{name: "missing-scheme", id2: "R9113-8.3.1-02.01", id3: "R9114-4.3.1-01.01", evidence: "no :scheme", change: withoutField(":scheme")},
+	{name: "empty-path", id2: "R9113-8.3.1-02.01", id3: "R9114-4.3.1-01.01", evidence: "empty :path", change: func(fields []wireField) []wireField {
+		return append([]wireField{{":path", ""}}, withoutField(":path")(fields)...)
+	}},
+	{name: "unknown-pseudo", id2: "R9113-8.3-02.01", id3: "R9114-4.3-03.01", evidence: "undefined :unknown", change: func(fields []wireField) []wireField {
+		return append([]wireField{{":unknown", "value"}}, fields...)
+	}},
 	{name: "missing-path", id2: "R9113-8.3.1-02.01", id3: "R9114-4.3.1-01.01", evidence: "no :path", change: withoutField(":path")},
 	{name: "late-pseudo-field", id2: "R9113-8.3-02.01", id3: "R9114-4.3-03.01", evidence: ":path after a regular field", change: lateField(":path")},
+	{name: "pseudo-trailer", id2: "R9113-8.3-03.01", id3: "R9114-4.3-04.01", evidence: ":path in trailers", trailers: []wireField{{":path", "/"}}, undetected: true},
 	{name: "content-length-mismatch", id2: "R9113-8.1.1-01.01", id3: "R9114-4.1.2-02.01", evidence: "content-length: 5 and no content", change: withField("content-length", "5"), undetected: true},
 }
 
@@ -69,6 +90,18 @@ func duplicatePseudoField(name string) malformedRequest {
 		}}
 }
 
+func connectionField(name, value string) malformedRequest {
+	return malformedRequest{name: name, id2: connectionFieldRule2, id3: connectionFieldRule3, evidence: name + ": " + value, change: withField(name, value)}
+}
+
+func badFieldName(name, value string) malformedRequest {
+	return malformedRequest{name: name, id2: "R9113-8.2.1-05.01", id3: "R9114-10.3-03.01", evidence: "field name " + strconv.Quote(value), change: withField(value, "test")}
+}
+
+func badFieldValue(name, value string) malformedRequest {
+	return malformedRequest{name: name, id2: fieldValueRule2, id3: fieldValueRule3, evidence: "field value " + strconv.Quote(value), change: withField(exampleField, value)}
+}
+
 func withField(name, value string) func([]wireField) []wireField {
 	return func(fields []wireField) []wireField { return append(fields, wireField{name, value}) }
 }
@@ -86,17 +119,32 @@ func lateField(name string) func([]wireField) []wireField {
 	}
 }
 
+// RFC 9113 section 8.3 forbids repeating any pseudo-field. RFC 9114
+// section 4.3.1 requires :authority or Host for an HTTPS request.
+func malformedFor(category string) []malformedRequest {
+	if category == "http3" {
+		return append([]malformedRequest{{name: "missing-authority", id3: "R9114-4.3.1-01.01", evidence: "neither :authority nor Host", change: withoutField(":authority")}}, malformedRequests...)
+	}
+	duplicate := duplicatePseudoField(":authority")
+	duplicate.id2 = "R9113-8.3-02.01"
+	return append([]malformedRequest{duplicate}, malformedRequests...)
+}
+
 // Each malformed GET uses a fresh connection after an ordinary GET for the
 // same file has succeeded.
 func (r *Report) checkMalformed(ctx context.Context, o Options, i int, j contracts.Job) {
-	for _, tc := range malformedRequests {
+	for _, tc := range malformedFor(j.Category) {
 		a := audit{r, i, tc.name, j.Binding.Protocol + " GET " + j.Fixture.Path + " with " + tc.evidence}
 		req, err := request(ctx, j.Binding, "GET", j.Fixture.Path)
 		if err != nil {
 			a.block(tc.rule(j.Category), err.Error())
 			continue
 		}
-		x, err := o.streamExchange(ctx, j, streamRequest{fields: tc.change(requestFields(req)), limit: contentLimit(j, "GET", nil)})
+		fields := requestFields(req)
+		if tc.change != nil {
+			fields = tc.change(fields)
+		}
+		x, err := o.streamExchange(ctx, j, streamRequest{fields: fields, trailers: tc.trailers, limit: contentLimit(j, "GET", nil)})
 		a.malformedReply(tc, j.Category, x, err)
 	}
 }

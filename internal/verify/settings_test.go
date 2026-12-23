@@ -106,3 +106,17 @@ func TestCapacitySampleOnSameEndpoint(t *testing.T) {
 		}
 	}
 }
+
+// Only selected protocols report the deferred receiver-side frame checks.
+func TestFrameCoverageGaps(t *testing.T) {
+	target, opt := http2Fixture(t, "http2", true, staticRepresentation)
+	h2 := evaluate(t, target, opt)
+	for _, id := range []string{"R9113-5.1.1-01.01", "R9113-6.2-01.01", "R9113-6.7-03.01", "R9113-6.5.2-01.01", "R9113-6.9-02.01", "R9113-6.9.1-01.01", "R9113-6.10-01.01", "R9113-4.3-01.01"} {
+		expectCoverageGap(t, h2, id, "unimplemented")
+	}
+	target, opt = http3Fixture(t, "http3", staticRepresentation)
+	h3 := evaluate(t, target, opt)
+	for _, id := range []string{"R9114-7.2.1-01.01", "R9114-7.2.4-04.01", "R9114-7.2.4.1-01.01", "R9204-3.1-01.01"} {
+		expectCoverageGap(t, h3, id, "unimplemented")
+	}
+}

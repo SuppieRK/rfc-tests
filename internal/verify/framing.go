@@ -267,6 +267,9 @@ func (r *Report) checkUnfinishedCoding(ctx context.Context, o Options, i int, j 
 func (r *Report) checkLengths(ctx context.Context, o Options, i int, j contracts.Job, head string) {
 	const body = "test\r\n"
 	for _, tc := range []struct{ name, evidence, request string }{
+		{"plus-length", "Leading plus in Content-Length", "Content-Length: +5\r\n\r\nabc\r\n"},
+		{"negative-length", "Negative Content-Length", "Content-Length: -5\r\n\r\nabc\r\n"},
+		{"underscore-length", "Underscore in Content-Length", "Content-Length: 0_5\r\n\r\nabc\r\n"},
 		{"invalid-length", "Nonnumeric request Content-Length without Transfer-Encoding", "Content-Length: invalid\r\n\r\n"},
 		{"differing-lengths", "Content-Length fields 4 and 6", "Content-Length: 4\r\nContent-Length: 6\r\n\r\n" + body},
 		{"differing-length-list", "One Content-Length field with the list 4, 6", "Content-Length: 4, 6\r\n\r\n" + body},

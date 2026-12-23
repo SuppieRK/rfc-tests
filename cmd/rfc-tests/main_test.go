@@ -47,6 +47,10 @@ func targetForServer(t *testing.T, server *httptest.Server, name string) string 
 // request with both framing fields. Leave only the intended violation.
 func closeCoded(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "app.example.test:8080" || (r.URL.IsAbs() && r.URL.Host == "") {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		if r.ProtoMinor == 0 || len(r.TransferEncoding) > 0 {
 			w.Header().Set("Connection", "close")
 		}
@@ -573,7 +577,7 @@ func TestMissingSettings(t *testing.T) {
 	t.Setenv("RFC_TESTS_FAIL_ON", "")
 	const note = "Rules not checked without these target settings · "
 	for _, tc := range []struct{ target, want string }{
-		{"http1-only", note + "echoPath 22 · fieldPath 6 · uriPath 5 · alternateAuthority 2 · messagePath 1 · busyPath 1 · longestMethodBytes 1 · targetLimitBytes 1 · hasClock 3\n"},
+		{"http1-only", note + "echoPath 22 · fieldPath 8 · uriPath 5 · alternateAuthority 2 · messagePath 1 · busyPath 1 · longestMethodBytes 1 · targetLimitBytes 1 · hasClock 3\n"},
 		{"sse-only", note + "a capacity sample 1\n"},
 		{"websocket-only", ""},
 	} {

@@ -148,12 +148,18 @@ func TestLostFieldsAndMissingRejections(t *testing.T) {
 		{"R9110-5.1-01.01", "field-case"},
 		{"R9112-1.2-02.01", "opaque-field"},
 		{"R9112-2.2-04.01", "bare-cr-field"},
+		{"R9110-5.5-01.01", "nul-field"},
 		{"R9112-2.2-07.01", "leading-field"},
 		{"R9112-5.1-01.02", "field-ows"},
 		{"R9112-5.2-02.01", "folded-field"},
 		{"R9112-3.2-04.01", "missing-host"},
 		{"R9112-3.2-04.02", "duplicate-host"},
 		{"R9112-3.2-04.03", "invalid-host"},
+		{"R9110-4.2.1-01.01", "absolute-empty-host"},
+		{"R9110-15.2-01.01", "http10-expect"},
+		{"R9112-6.3-07.01", "negative-length"},
+		{"R9112-6.3-07.03", "plus-length"},
+		{"R9112-6.3-07.03", "underscore-length"},
 		{"R9112-5.1-02.01", "space-before-colon"},
 		{"R9112-6.3-07.01", "invalid-length"},
 	} {
@@ -218,6 +224,8 @@ func serveScript(t *testing.T, c net.Conn, refusal int) {
 		} else if strings.Contains(request, "X-Example: normal") {
 			body = "normal"
 		}
+	case strings.HasPrefix(request, "POST /echo HTTP/1.0") && strings.Contains(request, "Expect: 100-continue"):
+		writeFixture(t, c, "HTTP/1.1 100 Continue\r\n\r\n")
 	case strings.HasPrefix(request, "POST /echo "):
 		if refuseCoding(request, refusal) {
 			writeFixture(t, c, fmt.Sprintf("HTTP/1.1 %d %s\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", refusal, http.StatusText(refusal)))
