@@ -1224,9 +1224,15 @@ func TestIncompleteUploadReply(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	for _, f := range r.Findings {
-		if (f.Scenario == "short-upload" || f.Scenario == "unfinished-chunks") && (f.Outcome != "pass" || f.Rule != "R9110-5.3-01.01") {
-			t.Errorf("incomplete reply produced a verdict for %s", f.Rule)
+	// The response head is complete, but the body cannot establish
+	// how the origin handled the interrupted upload.
+	for scenario, id := range map[string]string{"short-upload": "R9112-6.3-09.01", "unfinished-chunks": "R9112-8-01.01"} {
+		expectRule(t, r, "R9110-8.6-01.01", scenario, "pass")
+		expectScenarioGap(t, r, id, scenario, "blocked")
+		for _, f := range r.Findings {
+			if f.Scenario == scenario && (f.Rule == id || f.Rule == "R9112-9.6-05.01" || f.Rule == "R9112-6.3-09.02") {
+				t.Errorf("incomplete reply produced a verdict for %s", f.Rule)
+			}
 		}
 	}
 	expectRule(t, r, "R9110-5.6.3-01.01", "chunk-extension-bws", "fail")

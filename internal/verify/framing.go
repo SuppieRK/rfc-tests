@@ -62,6 +62,8 @@ func (o Options) follow(ctx context.Context, j contracts.Job, a audit, request s
 	if first.end != "" || first.err != nil {
 		return followed{observation: first}
 	}
+	// Keep each status line attributable to its own response.
+	a.scenario += "-followup"
 	// Extra bytes already received cannot answer a future request.
 	if len(rest) > 0 {
 		// Finish this response within the original deadline and byte budget.

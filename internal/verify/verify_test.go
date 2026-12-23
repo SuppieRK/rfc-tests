@@ -134,8 +134,8 @@ func TestHeadEvidence(t *testing.T) {
 			if failures != tc.failures || findings != tc.findings || r.Complete != (tc.gap != "blocked") {
 				t.Fatalf("head findings %d, failures %d, gaps %v", findings, failures, r.Gaps)
 			}
-			if tc.gap != "" && (len(r.Gaps) == 0 || r.Gaps[0].State != tc.gap) {
-				t.Fatal(r.Gaps)
+			if tc.gap != "" {
+				expectCoverageGap(t, r, headLength, tc.gap)
 			}
 			if tc.failures > 0 && r.ExitCode() != 1 {
 				t.Fatal(r)

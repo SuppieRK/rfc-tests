@@ -5,6 +5,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sync"
+	"testing"
 	"time"
 
 	"github.com/quic-go/qpack"
@@ -12,8 +14,6 @@ import (
 	"github.com/quic-go/quic-go/quicvarint"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/hpack"
-	"sync"
-	"testing"
 )
 
 func TestHeaderCasesCodingProtocols(t *testing.T) {

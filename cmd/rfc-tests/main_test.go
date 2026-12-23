@@ -413,6 +413,15 @@ func checkPackagedViolations(t *testing.T, r verify.Report) {
 		"request-max-push-id": {"R9114-7.2.7-01.01", accepted},
 		"request-cancel-push": {"R9114-7.2.3-01.01", accepted},
 	}
+	// RFC 9110 section 6.6.1. The clock-enabled Go origin omits
+	// Date on these 400 responses before dispatch to a handler.
+	for _, scenario := range []string{
+		"invalid-target", "initial-empty-line", "missing-host", "absolute-no-host",
+		"absolute-duplicate-host", "absolute-invalid-host", "duplicate-host", "host-userinfo",
+		"host-slash", "invalid-host", "space-before-colon", "missing-colon",
+	} {
+		want[scenario] = [2]string{"R9110-6.6.1-01.01", "Status 400, Date present false"}
+	}
 	for _, f := range r.Findings {
 		if f.Outcome != "fail" {
 			continue
