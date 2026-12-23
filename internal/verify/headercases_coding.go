@@ -49,7 +49,7 @@ func (f *fileChecks) negotiated(ctx context.Context, a audit, value string, part
 	}
 	limit := int(captureLimit(j))
 	x, err := f.options.streamExchange(ctx, j, streamRequest{fields: fields, limit: limit})
-	a.responseFrames(x, err)
+	a.responseFrames(x, err, j.Fixture.HasClock)
 	if err == nil && (len(x.data) > limit || !x.streamFIN) {
 		err = io.ErrUnexpectedEOF
 	}
@@ -57,7 +57,8 @@ func (f *fileChecks) negotiated(ctx context.Context, a audit, value string, part
 }
 
 func (f *fileChecks) gzipFile(x observation) []byte {
-	if x.err != nil || x.code != 200 || !slices.Equal(list(x.fields, contentEncoding), []string{"gzip"}) {
+	codings := list(x.fields, contentEncoding)
+	if x.err != nil || x.code != 200 || len(codings) != 1 || (codings[0] != "gzip" && codings[0] != gzipAlias) {
 		return nil
 	}
 	limit := int(captureLimit(f.job))
@@ -87,7 +88,9 @@ func (f *fileChecks) encodingCases(ctx context.Context) {
 	data := f.gzipFile(c)
 	if len(data) == 0 {
 		state := "unobservable"
-		if c.echoesIdentity(f.job) {
+		if c.err != nil && c.code == 0 {
+			state = "blocked"
+		} else if c.echoesIdentity(f.job) {
 			state = "inapplicable"
 		}
 		if f.rangeControl {
@@ -119,10 +122,10 @@ func (f *fileChecks) encodingVariants(ctx context.Context) {
 	} {
 		b := f.audit(tc.name, "Accept-Encoding "+strconv.Quote(tc.value)+" after matching gzip response")
 		x := f.negotiated(ctx, b, tc.value, false)
-		if x.err != nil {
+		id := codingRule(tc.value)
+		if b.missingResponse(id, x) || x.err != nil {
 			continue
 		}
-		id := codingRule(tc.value)
 		if !b.limitedRequest(id, x.code) {
 			f.codingResult(b, x, tc.value, id)
 		}
@@ -145,13 +148,7 @@ func (f *fileChecks) codingResult(b audit, x observation, value, id string) {
 	seen := fmt.Sprintf("Status %d, %d coding tokens, gzip present: %t", x.code, len(codings), slices.Contains(codings, "gzip") || slices.Contains(codings, gzipAlias))
 	switch value {
 	case "GZIP", gzipAlias:
-		if rejectedVariant(x.code) || x.code == 406 || x.echoesIdentity(f.job) || f.gzipFile(x) != nil {
-			if value == "GZIP" {
-				b.check(id, "Accept uppercase GZIP", seen, x.code == 200)
-			} else {
-				b.recommend(id, "Accept x-gzip", seen, x.code == 200)
-			}
-		}
+		f.aliasResult(b, x, value, id, seen)
 	case "":
 		if x.code == 200 {
 			b.decide(gzipWeights, "No coding preferred for an empty field", seen, false, "info")
@@ -167,6 +164,9 @@ func (f *fileChecks) codedRange(ctx context.Context, c observation, data []byte)
 	const id = "R9110-14.1.2-03.01"
 	a := f.audit("gzip-range", "Range bytes=0-0 with gzip accepted")
 	x := f.negotiated(ctx, a, "gzip", true)
+	if a.missingResponse(id, x) {
+		return
+	}
 	if x.err != nil {
 		a.uncertain(id, "No complete coded range response")
 		return
@@ -190,5 +190,22 @@ func (f *fileChecks) codedRange(ctx context.Context, c observation, data []byte)
 		f.rangeResult(a, id, x, plain, 0, 0)
 	} else if slices.Equal(list(x.fields, contentEncoding), []string{"gzip"}) && !validatorsChanged(c, x) {
 		a.check(id, "Byte zero of the gzip representation with matching Content-Range", fmt.Sprintf("206 with %d Content-Range fields and %d body octets", len(x.fields.Values(contentRange)), len(x.body)), validRange(x, data, 0, 0))
+	}
+}
+
+func (f *fileChecks) aliasResult(b audit, x observation, value, id, seen string) {
+	// RFC 9110 section 12.5.3 permits identity without proving
+	// recognition of the requested coding.
+	if x.code == 200 && f.gzipFile(x) == nil {
+		b.uncertain(id, "No verified gzip response for this spelling")
+		return
+	}
+	if !rejectedVariant(x.code) && x.code != 406 && x.code != 200 {
+		return
+	}
+	if value == "GZIP" {
+		b.check(id, "Accept uppercase GZIP", seen, x.code == 200)
+	} else {
+		b.recommend(id, "Accept x-gzip", seen, x.code == 200)
 	}
 }

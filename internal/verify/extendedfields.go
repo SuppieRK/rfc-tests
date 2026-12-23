@@ -230,21 +230,19 @@ func (f responseField) disposition(value string) {
 	f.result("", 0)
 }
 
-// RFC 5987 section 3.2, as referenced by RFC 6266. Validate the declared
-// syntax without requiring knowledge of every registered character set.
-var filenameCharset = regexp.MustCompile("^[A-Za-z0-9!#$%&+^_`{}~-]+$")
-
+// RFC 6266 section 4.1 uses the two sender charsets in RFC 5987 section 3.2.1.
 func extendedFilename(raw string) bool {
 	charset, rest, _ := strings.Cut(raw, "'")
 	language, value, ok := strings.Cut(rest, "'")
-	if !ok || !filenameCharset.MatchString(charset) || strings.ContainsAny(value, "*'") {
+	isUTF8 := strings.EqualFold(charset, "UTF-8")
+	if !ok || (!isUTF8 && !strings.EqualFold(charset, "ISO-8859-1")) || strings.ContainsAny(value, "*'") {
 		return false
 	}
 	if language != "" && !validLanguageTag(language) {
 		return false
 	}
 	decoded, err := url.PathUnescape(value)
-	return err == nil && (!strings.EqualFold(charset, "utf-8") || utf8.ValidString(decoded))
+	return err == nil && (!isUTF8 || utf8.ValidString(decoded))
 }
 
 // RFC 8288 section 3. A comma in a target URI or quoted parameter is data.

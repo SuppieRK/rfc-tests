@@ -318,6 +318,8 @@ func TestHeaderCasesNegotiationPrivacy(t *testing.T) {
 	})
 	expectRule(t, r, "R9110-12.5.5-10.01", "gzip-vary", "info")
 	expectRule(t, r, "R9110-12.5.3-12.01", "gzip-empty", "info")
+	expectScenarioGap(t, r, "R9110-8.4.1-03.01", "gzip-upper", "unobservable")
+	expectScenarioGap(t, r, "R9110-8.4.1.3-01.01", "gzip-alias", "unobservable")
 	expectRule(t, r, "R9110-8.8.3-07.01", "gzip-strong-tag", "pass")
 	expectRule(t, r, "R9110-14.1.2-07.01", "range-suffix", "fail")
 	for _, f := range r.Findings {
@@ -355,4 +357,79 @@ func TestHeaderCasesConditionalLimits(t *testing.T) {
 	expectScenarioGap(t, r, "R9110-14.2-07.01", "range-zero-suffix", "unobservable")
 	expectScenarioGap(t, r, "R9110-12.5.3-12.01", "gzip-zero", "unobservable")
 	expectScenarioGap(t, r, "R9110-8.4.1-03.01", "gzip-upper", "unobservable")
+}
+
+func TestSilentFieldVariant(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.Header.Get("X-Rfc-Tests") == "1" {
+			raw(t, w, "")
+			return
+		}
+		staticRepresentation(w, q)
+	})
+	expectScenarioGap(t, r, "R9110-5.1-06.01", "unknown-field", "blocked")
+	if r.Complete || r.ExitCode() != 2 {
+		t.Fatalf("complete=%v, exit=%d", r.Complete, r.ExitCode())
+	}
+}
+
+func TestFieldVariantMetadata(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.Header.Get("X-Rfc-Tests") == "1" {
+			raw(t, w, "HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nDate: tomorrow\r\nContent-Length: 10\r\nConnection: close\r\n\r\n"+identity)
+			return
+		}
+		staticRepresentation(w, q)
+	})
+	expectRule(t, r, "R9110-5.6.7-01.01", "unknown-field", "fail")
+}
+
+func TestConditionalVariantFraming(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.Header.Get("If-None-Match") == "\"v1\"" {
+			raw(t, w, "HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\nContent-Length: 3\r\nConnection: close\r\n\r\nxyz")
+			return
+		}
+		staticRepresentation(w, q)
+	})
+	expectRule(t, r, "R9110-15.4.5-01.02", "head-if-none-match", "fail")
+	for _, finding := range r.Findings {
+		if finding.Scenario == "head-if-none-match" && finding.Rule == "R9110-8.6-04.02" {
+			t.Fatal("the 304 length rule for conditional GET was applied to HEAD")
+		}
+	}
+	for _, scenario := range []string{"if-none-match-tight", "if-none-match-tabs"} {
+		expectRule(t, r, "R9110-15.4.5-01.02", scenario, "fail")
+		expectRule(t, r, "R9110-8.6-04.02", scenario, "fail")
+	}
+}
+
+func TestSilentConditionalVariant(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.Method == "OPTIONS" {
+			if q.Header.Get("If-Match") != "" {
+				raw(t, w, "")
+				return
+			}
+			w.WriteHeader(204)
+			return
+		}
+		staticRepresentation(w, q)
+	})
+	expectScenarioGap(t, r, "R9110-13.2.1-02.01", "options-if-match", "blocked")
+}
+
+// RFC 9110 section 7.6.1 and RFC 9112 section 9.6. A second answer
+// proves the server kept processing requests despite the close option.
+func TestConnectionCloseVariants(t *testing.T) {
+	r := followupOrigin(t, "HTTP/1.1 200 OK")
+	for _, scenario := range []string{"close-mixed", "close-list", "close-lines", "close-empty", "connection-lower", "connection-upper"} {
+		id := "R9110-7.6.1-03.01"
+		if strings.HasPrefix(scenario, "connection-") {
+			id = caseNameRule
+		}
+		expectRule(t, r, id, scenario, "fail")
+		expectRule(t, r, requestCloseRule, scenario, "fail")
+		expectRule(t, r, requestReuseRule, scenario, "fail")
+	}
 }

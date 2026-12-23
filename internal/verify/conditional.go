@@ -56,16 +56,23 @@ func (f *fileChecks) get(ctx context.Context, a audit, extra ...wireField) obser
 	if x.err == nil && x.code == 206 && !strings.HasPrefix(strings.ToLower(x.fields.Get(contentType)), byteRanges) {
 		a.rangeRelations(f.control, x, slices.ContainsFunc(extra, func(v wireField) bool { return v.name == ifRange }))
 	}
-	if x.err == nil && x.code == 304 {
-		a.fileResponse(x)
-		if slices.ContainsFunc(extra, func(field wireField) bool { return strings.HasPrefix(field.name, "if-") }) {
-			a.conditionalLength(f.job, f.control, x)
-		}
-		if comparableRepresentation(f.control, x) {
-			a.requiredMetadata(f.control, x)
-		}
-	}
+	f.notModified(a, x, slices.ContainsFunc(extra, func(field wireField) bool { return strings.HasPrefix(field.name, "if-") }))
 	return x
+}
+
+// RFC 9110 sections 8.6 and 15.4.5 apply independently of field spelling
+// and header compression. A bare Range request is not conditional.
+func (f *fileChecks) notModified(a audit, x observation, conditionalGET bool) {
+	if x.err != nil || x.code != 304 {
+		return
+	}
+	a.fileResponse(x)
+	if conditionalGET {
+		a.conditionalLength(f.job, f.control, x)
+	}
+	if comparableRepresentation(f.control, x) {
+		a.requiredMetadata(f.control, x)
+	}
 }
 
 func (a audit) fileRequest(ctx context.Context, o Options, j contracts.Job, method string, extra ...wireField) observation {
@@ -77,8 +84,12 @@ func (a audit) fileRequest(ctx context.Context, o Options, j contracts.Job, meth
 		return o.observe(ctx, j, a, requestLine(j, method, j.Fixture.Path, b.String()), false)
 	}
 	x, err := o.httpExchange(ctx, j, method, extra...)
-	a.responseFrames(x, err)
-	return observation{version: x.protocol, code: x.status, fields: x.fields, body: x.data, err: err, hasClock: j.Fixture.HasClock}
+	a.responseFrames(x, err, j.Fixture.HasClock)
+	res := observation{version: x.protocol, code: x.status, fields: x.fields, body: x.data, err: err, hasClock: j.Fixture.HasClock}
+	if x.streamFIN && len(x.data) <= contentLimit(j, method, extra) {
+		a.contentDigest(res, x.responseTrailers())
+	}
+	return res
 }
 
 // An HTTP/1.x status line alone cannot identify an HTTP/2 or HTTP/3 stream.
@@ -89,12 +100,6 @@ func (x observation) framedStream() bool {
 func (a audit) fileResponse(x observation) {
 	if !x.framedStream() {
 		a.response(x, "GET", false)
-		return
-	}
-	a.metadata(x.message, x.hasClock)
-	if x.code == 304 {
-		// RFC 9110 section 15.4.5. DATA on this stream belongs to the 304.
-		a.check("R9110-15.4.5-01.02", "No content in 304", fmt.Sprintf("%d content octets", len(x.body)), len(x.body) == 0)
 	}
 }
 
@@ -170,7 +175,7 @@ func (a audit) conditionalLength(j contracts.Job, get, x observation) {
 	if cl := x.fields.Get(contentLength); digits(cl) {
 		expected := len(j.Fixture.IdentityHex) / 2
 		n, err := strconv.ParseUint(cl, 10, 64)
-		a.check("R9110-8.6-04.02", fmt.Sprintf("Corresponding GET length %d", expected), cl, err == nil && n == uint64(expected))
+		a.check("R9110-8.6-04.02", fmt.Sprintf("Corresponding GET length %d", expected), "Compared 304 Content-Length", err == nil && n == uint64(expected))
 	}
 }
 

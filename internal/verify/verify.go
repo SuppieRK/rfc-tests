@@ -215,7 +215,7 @@ func (r *Report) checkHead(ctx context.Context, opt Options, i int, j contracts.
 			a.block(headLength, "Cannot establish numeric Content-Length")
 			return
 		}
-		a.check(headLength, fmt.Sprintf("Content-Length equals %d", len(j.Fixture.IdentityHex)/2), "Content-Length "+length, n == uint64(len(j.Fixture.IdentityHex)/2))
+		a.check(headLength, fmt.Sprintf("Content-Length equals %d", len(j.Fixture.IdentityHex)/2), "Compared HEAD Content-Length", n == uint64(len(j.Fixture.IdentityHex)/2))
 	}
 }
 

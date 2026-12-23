@@ -18,7 +18,7 @@ func (f *fileChecks) extensionCases(ctx context.Context) {
 	} {
 		a := f.audit(tc.name, "GET with "+tc.field+" "+strconv.QuoteToASCII(tc.value))
 		x := a.fileRequest(ctx, f.options, f.job, "GET", wireField{tc.field, tc.value})
-		if a.limitedRequest(tc.id, x.code) {
+		if a.missingResponse(tc.id, x) || a.limitedRequest(tc.id, x.code) {
 			continue
 		}
 		if x.err != nil || validatorsChanged(f.control, x) {
@@ -37,20 +37,20 @@ func (f *fileChecks) extensionCases(ctx context.Context) {
 	}
 }
 func (f *fileChecks) authorityCase(ctx context.Context) {
+	const id = "R9110-4.2.3-04.01"
 	j := f.job
 	host := strings.ToUpper(j.Binding.Authority)
 	if host != j.Binding.Authority {
 		j.Binding.Authority = host
 		a := f.audit("host-uppercase", "GET with upper-case host and unchanged port")
 		x := a.fileRequest(ctx, f.options, j, "GET")
-		if a.limitedRequest("R9110-4.2.3-04.01", x.code) {
+		if a.missingResponse(id, x) || a.limitedRequest(id, x.code) {
 			return
 		}
 		if x.err == nil && (x.echoesIdentity(j) || rejectedVariant(x.code) || x.code == 404 || x.code == 421) {
-			a.check("R9110-4.2.3-04.01", "Return the known file", strconv.Itoa(x.code), x.echoesIdentity(j))
+			a.check(id, "Return the known file", strconv.Itoa(x.code), x.echoesIdentity(j))
 		}
 	}
-
 }
 
 func (f *fileChecks) connectionFields(ctx context.Context) {
@@ -60,7 +60,7 @@ func (f *fileChecks) connectionFields(ctx context.Context) {
 	for _, name := range []string{"host", "HOST"} {
 		a := f.audit("host-name-"+name, "GET with field name "+name)
 		x := f.options.observe(ctx, j, a, strings.Replace(base, "\r\nHost:", "\r\n"+name+":", 1), false)
-		if a.limitedRequest(caseNameRule, x.code) {
+		if a.missingResponse(caseNameRule, x) || a.limitedRequest(caseNameRule, x.code) {
 			continue
 		}
 		if x.err == nil && (x.echoesIdentity(j) || rejectedVariant(x.code) || x.code == 404 || x.code == 421) {
@@ -76,9 +76,15 @@ func (f *fileChecks) connectionFields(ctx context.Context) {
 		{"connection-upper", caseNameRule, "CONNECTION: close"},
 	} {
 		a := f.audit(tc.name, "GET with "+strconv.Quote(tc.line))
-		x := f.options.observe(ctx, j, a, strings.Replace(base, "Connection: close", tc.line, 1), false)
-		if x.echoesIdentity(j) && x.ended("GET") {
-			a.check(tc.id, "Close after the file response", string(x.end), true)
+		// RFC 9110 section 7.6.1 and RFC 9112 section 9.6. Test the same
+		// closure and reuse obligations as for a single lowercase close.
+		x := f.options.follow(ctx, j, a, strings.Replace(base, "Connection: close", tc.line, 1))
+		if a.missingResponse(tc.id, x.observation) {
+			continue
+		}
+		a.checkCloseResponse(x)
+		if closed, known := x.closed(); known && x.echoesIdentity(j) {
+			a.check(tc.id, "Close after the file response", "Closed: "+strconv.FormatBool(closed), closed)
 		} else {
 			a.uncertain(tc.id, "Connection closure not established")
 		}
@@ -95,7 +101,7 @@ func (f *fileChecks) upgradeCases(ctx context.Context, base string) {
 		req := strings.Replace(base, requestLineEnd, " "+tc.version+"\r\n", 1)
 		req = strings.Replace(req, "Connection: close", "Connection: Upgrade, close\r\nUpgrade: rfc-tests-unknown", 1)
 		x := f.options.observe(ctx, j, a, req, false)
-		if a.limitedRequest(tc.id, x.code) || x.err != nil {
+		if a.missingResponse(tc.id, x) || a.limitedRequest(tc.id, x.code) || x.err != nil {
 			continue
 		}
 		if x.code == 101 && tc.version == http11 && x.fields.Get("Upgrade") == "rfc-tests-unknown" {

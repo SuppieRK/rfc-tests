@@ -131,3 +131,18 @@ func TestStructuredRangeDigests(t *testing.T) {
 		expectRule(t, r, "R9530-3-01.01", "single-range", tc.outcome)
 	}
 }
+
+// RFC 9530 section 2 also applies to a complete error response on the
+// optional control request, even without a configured sample path.
+func TestControlErrorDigest(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.URL.Path == "/file/rfc-tests-absent" {
+			w.Header().Set("Content-Digest", "sha-256=:AAAA:")
+			w.WriteHeader(404)
+			writeFixture(t, w, identity)
+			return
+		}
+		staticRepresentation(w, q)
+	})
+	expectRule(t, r, "R9530-2-01.01", "missing-control", "fail")
+}

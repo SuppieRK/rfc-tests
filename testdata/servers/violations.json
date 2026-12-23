@@ -1,6 +1,7 @@
 {
   "nginx-http2": [
     "R7541-5.2-02.01 hpack-long-padding",
+    "R9110-10.2.1-01.01 options-control",
     "R9110-13.1.3-01.01 if-none-match-precedence",
     "R9110-13.1.4-01.01 if-match-precedence",
     "R9110-13.1.4-01.02 invalid-if-unmodified-since",
@@ -20,6 +21,7 @@
     "R9113-8.2.1-03.01 trailing-tab"
   ],
   "nginx-http3": [
+    "R9110-10.2.1-01.01 options-control",
     "R9110-13.1.3-01.01 if-none-match-precedence",
     "R9110-13.1.4-01.01 if-match-precedence",
     "R9110-13.1.4-01.02 invalid-if-unmodified-since",
@@ -35,6 +37,7 @@
   ],
   "nginx": [
     "R9110-10.2.1-01.01 options",
+    "R9110-10.2.1-01.01 options-control",
     "R9110-13.1.3-01.01 if-none-match-precedence",
     "R9110-13.1.4-01.01 if-match-precedence",
     "R9110-13.1.4-01.02 invalid-if-unmodified-since",
@@ -81,6 +84,8 @@
     "R9110-14.2-02.03 unknown-range-unit",
     "R9110-5.6.1-01.01 range-leading-empty",
     "R9110-8.6-04.02 if-modified-since",
+    "R9110-8.6-04.02 if-modified-since-lower",
+    "R9110-8.6-04.02 if-modified-since-upper",
     "R9110-8.6-04.02 repeated-if-modified-since",
     "R9112-6.1-09.02 http10-coding"
   ],

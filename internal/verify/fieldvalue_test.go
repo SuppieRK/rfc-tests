@@ -9,10 +9,27 @@ import (
 	"testing"
 )
 
+// Isolate each field in a sample scope. A pass from a different request
+// must never satisfy the field assertion.
+func sampleResponse(t *testing.T, reply string) Report {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		if q.URL.Path == "/sample" {
+			raw(t, w, reply)
+			return
+		}
+		w.WriteHeader(404)
+	}))
+	defer server.Close()
+	target := fixture(t, server, "/file")
+	target.Suites["http1"][0].SamplePaths = []string{"/sample"}
+	return evaluate(t, target, Options{})
+}
+
 func TestCoreFieldValues(t *testing.T) {
 	const prefix = "HTTP/1.1 200 OK\r\nDate: Sun, 06 Nov 1994 08:49:37 GMT\r\nConnection: close\r\n"
 	const suffix = "\r\nContent-Length: 0\r\n\r\n"
-	control := responseForMethod(t, "OPTIONS", prefix+"X-Example: valid"+suffix)
+	control := sampleResponse(t, prefix+"X-Example: valid"+suffix)
 	baseline := map[string]bool{}
 	for _, f := range control.Findings {
 		if f.Outcome == "fail" || f.Outcome == "warning" {
@@ -25,7 +42,7 @@ func TestCoreFieldValues(t *testing.T) {
 		{"R3", "Content-Type: text/plain; x=a@b", "R9110-8.3-02.01", "fail"},
 		{"R4", "Content-Type: text/plain; x=\"a", "R9110-8.3-02.01", "fail"},
 		{"R7", "Content-Encoding: Identity", "R9110-8.4-05.02", "warning"},
-		{"R7valid", "Content-Encoding: gzip", "R9110-8.4-05.02", "pass"},
+		{"R7valid", "Content-Encoding: br", "R9110-8.4-05.02", "pass"},
 		{"R8", "Content-Language: en_US", "R9110-8.5-02.01", "fail"},
 		{"R9", "Content-Location: /a b", "R9110-8.7-02.01", "fail"},
 		{"R10", "Location: /a b", "R9110-10.2.2-02.01", "fail"},
@@ -61,11 +78,14 @@ func TestCoreFieldValues(t *testing.T) {
 		{"F19", "WWW-Authenticate: Basic charset=\"UTF-8\"", "R7617-2-01.01", "fail"},
 		{"F19charset", "WWW-Authenticate: Basic realm=\"demo\", charset=latin1", "R7617-2-01.01", "fail"},
 		{"F19ok", "WWW-Authenticate: Basic realm=\"demo\", charset=\"utf-8\"", "R7617-2-01.01", "pass"},
-		{"F20", "WWW-Authenticate: Digest realm=\"a\", nonce=token", "R7616-3.3-01.01", "fail"},
-		{"F20alg", "WWW-Authenticate: Digest realm=\"a\", algorithm=\"MD5\"", "R7616-3.3-01.01", "fail"},
-		{"F20ok", "WWW-Authenticate: Digest realm=\"a\", nonce=\"token\", qop=\"auth,auth-int\", algorithm=SHA-256", "R7616-3.3-01.01", "pass"},
-		{"F21", "WWW-Authenticate: Digest realm=\"a\", algorithm=SHA-256\r\nWWW-Authenticate: Digest realm=\"b\", algorithm=sha-256", "R7616-3.7-01.01", "fail"},
-		{"F21ok", "WWW-Authenticate: Digest realm=\"a\", algorithm=SHA-256, Digest realm=\"b\", algorithm=MD5", "R7616-3.7-01.01", "pass"},
+		{"F20", "WWW-Authenticate: Digest realm=\"a\", nonce=token, qop=\"auth\"", "R7616-3.3-01.01", "fail"},
+		{"F20alg", "WWW-Authenticate: Digest realm=\"a\", qop=\"auth\", algorithm=\"MD5\"", "R7616-3.3-01.01", "fail"},
+		{"digestMissingQop", `WWW-Authenticate: Digest realm="a", nonce="token"`, "R7616-3.3-01.01", "fail"},
+		{"digestEmptyQop", "WWW-Authenticate: Digest realm=\"a\", nonce=\"token\", qop=\"\"", "R7616-3.3-01.01", "fail"},
+		{"digestCharset", "WWW-Authenticate: Digest realm=\"a\", nonce=\"token\", qop=\"auth\", charset=x", "R7616-3.3-01.01", "fail"},
+		{"F20ok", "WWW-Authenticate: Digest realm=\"a\", nonce=\"token\", qop=\"auth,auth-int\", algorithm=SHA-256, charset=utf-8", "R7616-3.3-01.01", "pass"},
+		{"F21", "WWW-Authenticate: Digest realm=\"a\", qop=\"auth\", algorithm=SHA-256\r\nWWW-Authenticate: Digest realm=\"b\", qop=\"auth\", algorithm=sha-256", "R7616-3.7-01.01", "fail"},
+		{"F21ok", "WWW-Authenticate: Digest realm=\"a\", qop=\"auth\", algorithm=SHA-256, Digest realm=\"b\", qop=\"auth\", algorithm=MD5", "R7616-3.7-01.01", "pass"},
 		{"age", "Age: 000", "R9111-5.1-02.01", "pass"},
 		{"allowEmpty", "Allow:", "R9110-10.2.1-02.01", "pass"},
 		{"bws", "WWW-Authenticate: Scheme realm = \"demo\"", "R9110-5.6.3-05.01", "fail"},
@@ -74,6 +94,9 @@ func TestCoreFieldValues(t *testing.T) {
 		{"challenge", "WWW-Authenticate: Scheme a=\"open", "R9110-11.6.1-02.01", "fail"},
 		{"coding", "Content-Encoding: g zip", "R9110-8.4-02.01", "fail"},
 		{"connection", "Connection: bad option", "R9110-7.6.1-02.02", "fail"},
+		{"cookieRelative", "Set-Cookie: x=1; Expires=yesterday", "R6265-4.1.1-01.01", "warning"},
+		{"cookieHyphens", "Set-Cookie: x=1; expires=Wed, 09-Jun-2021 10:18:14 GMT", "R6265-4.1.1-01.01", "warning"},
+		{"cookieExpires", "Set-Cookie: x=1; Expires=Wed, 09 Jun 2021 10:18:14 GMT; Secure", "R6265-4.1.1-01.01", "pass"},
 		{"cookieAge", "Set-Cookie: a=b; Max-Age=0", "R6265-4.1.1-01.01", "warning"},
 		{"cookieAttr", "Set-Cookie: x=1; Foo=bar; FOO=baz", "R6265-4.1.1-02.01", "warning"},
 		{"cookieCase", "Set-Cookie: x=1\r\nSet-Cookie: X=2", "R6265-4.1.1-03.01", "pass"},
@@ -87,6 +110,7 @@ func TestCoreFieldValues(t *testing.T) {
 		{"ipv6", "Content-Location: //[::1]/a:b", "R9110-8.7-02.01", "pass"},
 		{"lang", "Content-Language: i-klingon,zh-Hant-HK,fr-CA-u-nu-latn-x-a,x-a", "R9110-8.5-02.01", "pass"},
 		{"multi", "WWW-Authenticate: First, Second dG9rZW4=, Third realm=\"one,two\", q=\"x\"", "R9110-11.6.1-02.01", "pass"},
+		{"emptyCharset", "WWW-Authenticate: Basic realm=\"demo\", charset=", "R9110-11.6.1-02.01", "fail"},
 		{"multiRealm", "WWW-Authenticate: A realm=\"one\", B realm=\"two\"", "R9110-11.2-04.01", "pass"},
 		{"noCache", "Cache-Control: no-cache=Cookie", "R9111-5.2.2.4-07.01", "warning"},
 		{"pairOK", "Content-Type: text/plain; x=\"a\\\"b\"", "R9110-5.6.4-05.01", "pass"},
@@ -105,28 +129,11 @@ func TestCoreFieldValues(t *testing.T) {
 	} {
 		field, _, _ := strings.Cut(tc.fields, ":")
 		t.Run(field+"/"+tc.name, func(t *testing.T) {
-			r := responseForMethod(t, "OPTIONS", prefix+tc.fields+suffix)
+			r := sampleResponse(t, prefix+tc.fields+suffix)
 			checkFieldDelta(t, r, baseline, tc.rule)
-			expectFieldVerdict(t, r, tc.rule, tc.outcome)
+			expectSampleField(t, r, tc.rule, tc.outcome)
 		})
 	}
-}
-
-func expectFieldVerdict(t *testing.T, r Report, rule, outcome string) {
-	t.Helper()
-	found := false
-	for _, f := range r.Findings {
-		if f.Rule == rule && outcome == "pass" && f.Outcome != "pass" {
-			t.Fatalf("unexpected %s: %s", f.Outcome, f.Observed)
-		}
-		if f.Rule == rule && f.Outcome == outcome {
-			found = true
-		}
-	}
-	if found {
-		return
-	}
-	t.Fatalf("no %s finding with outcome %s", rule, outcome)
 }
 
 // The same synthetic marker exercises every checked field in one
@@ -135,10 +142,10 @@ func TestCoreFieldValuesPrivate(t *testing.T) {
 	const marker = "verifierprivatemarker"
 	var head strings.Builder
 	head.WriteString("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n")
-	for name := range strings.FieldsSeq("Content-Type Content-Encoding Content-Language Content-Location Location Age Accept-Ranges Allow Trailer Vary Retry-After Expires Server Cache-Control Connection Upgrade Accept-Encoding Authentication-Info WWW-Authenticate Set-Cookie") {
+	for name := range strings.FieldsSeq("Content-Type Content-Encoding Content-Language Content-Location Location Age Accept-Ranges Allow Trailer Vary Retry-After Expires Server Cache-Control Connection Upgrade Accept-Encoding Authentication-Info WWW-Authenticate Set-Cookie Date Last-Modified Transfer-Encoding Content-Length") {
 		head.WriteString(name + ": " + marker + "=x\r\n")
 	}
-	r := responseForMethod(t, "OPTIONS", head.String()+"\r\n")
+	r := sampleResponse(t, head.String()+"\r\n")
 	assertFieldPrivacy(t, r, marker)
 }
 
@@ -160,8 +167,8 @@ func assertFieldPrivacy(t *testing.T, r Report, marker string) {
 }
 
 func TestMethodNotAllowedNeedsAllow(t *testing.T) {
-	r := responseForMethod(t, "OPTIONS", "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n")
-	expectRule(t, r, "R9110-10.2.1-01.01", "options", "fail")
+	r := sampleResponse(t, "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n")
+	expectRule(t, r, "R9110-10.2.1-01.01", "sample", "fail")
 }
 
 // Fuzz only field value bytes. Keep names, line breaks and the public
@@ -194,10 +201,10 @@ func FuzzCoreResponseFields(f *testing.F) {
 			"Location: " + value,
 			"Server: " + marker + " " + value,
 		}
-		r := responseForMethod(t, "OPTIONS", "HTTP/1.1 200 OK\r\n"+strings.Join(lines, "\r\n")+"\r\nContent-Length: 0\r\n\r\n")
+		r := sampleResponse(t, "HTTP/1.1 200 OK\r\n"+strings.Join(lines, "\r\n")+"\r\nContent-Length: 0\r\n\r\n")
 		assertFieldPrivacy(t, r, marker)
-		expectFieldVerdict(t, r, "R9111-5.1-02.01", grammarOutcome(seconds.MatchString(value)))
-		expectFieldVerdict(t, r, "R9110-8.3-02.01", grammarOutcome(tokenOrQuoted.MatchString(value)))
+		expectRule(t, r, "R9111-5.1-02.01", "sample", grammarOutcome(seconds.MatchString(value)))
+		expectRule(t, r, "R9110-8.3-02.01", "sample", grammarOutcome(tokenOrQuoted.MatchString(value)))
 	})
 }
 
@@ -252,5 +259,24 @@ func TestCoreFieldValuesSample(t *testing.T) {
 		if finding.Scenario == "sample" && (finding.Rule == "R9111-5.1-02.01" || finding.Outcome == "fail" || finding.Outcome == "warning") {
 			t.Fatalf("unexpected sample result %s %s", finding.Rule, finding.Outcome)
 		}
+	}
+}
+
+// One field can contain both conforming and malformed parameters.
+func expectSampleField(t *testing.T, r Report, rule, outcome string) {
+	t.Helper()
+	found := false
+	for _, f := range r.Findings {
+		if f.Scenario != "sample" || f.Rule != rule {
+			continue
+		}
+		if f.Outcome == outcome {
+			found = true
+		} else if f.Outcome != "pass" {
+			t.Errorf("%s sample: unexpected %s (%s)", rule, f.Outcome, f.Observed)
+		}
+	}
+	if !found {
+		t.Fatalf("missing %s sample %s", rule, outcome)
 	}
 }

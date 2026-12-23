@@ -7,6 +7,8 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io"
+	"maps"
+	"mime"
 	"net/http"
 	"net/url"
 	"slices"
@@ -58,6 +60,7 @@ func (a audit) responseValues(fields []wireField) {
 	var valid []wireField
 	for _, f := range fields {
 		if httpguts.ValidHeaderFieldName(f.name) && httpguts.ValidHeaderFieldValue(f.value) {
+			f.value = strings.Trim(f.value, " \t")
 			valid = append(valid, f)
 		}
 	}
@@ -118,6 +121,11 @@ func (a audit) rangeDigests(base, x observation) {
 
 // RFC 9110 section 9.3.2. Compare stable representation metadata only.
 func (a audit) headFields(get, head http.Header) {
+	const id = "R9110-9.3.2-02.01"
+	if validatorsChanged(observation{fields: get}, observation{fields: head}) {
+		a.uncertain(id, "GET and HEAD validators differ")
+		return
+	}
 	var changed, omitted []string
 	for _, name := range append(slices.Clone(representationFields), "Content-Location", "ETag", lastModified, "Accept-Ranges") {
 		before, after := get.Get(name), head.Get(name)
@@ -128,15 +136,10 @@ func (a audit) headFields(get, head http.Header) {
 			omitted = append(omitted, name)
 			continue
 		}
-		equal := before == after
-		if name == "Content-Language" || name == contentEncoding || name == "Accept-Ranges" {
-			equal = strings.EqualFold(before, after)
-		}
-		if !equal {
+		if !sameField(get, head, name) {
 			changed = append(changed, name)
 		}
 	}
-	const id = "R9110-9.3.2-02.01"
 	if len(changed) > 0 || len(omitted) == 0 {
 		a.recommend(id, "Same representation fields on HEAD", fmt.Sprintf("Changed: %q", changed), len(changed) == 0)
 	}
@@ -149,20 +152,19 @@ func (a audit) headFields(get, head http.Header) {
 // RFC 9110 section 8.4. Decode in reverse application order. Truncation,
 // unsupported codings and local size limits cannot establish corruption.
 func (a audit) knownContent(x observation, trailers ...wireField) {
-	if x.code != 200 || !x.framedStream() && !x.delimited("GET") {
-		return
-	}
-	content, err := x.content(1 << 20)
-	if err != nil || len(content) > 1<<20 {
-		return
-	}
-	fields := headerFields(x.fields)
-	if content == nil {
-		content = []byte{}
-	}
 	if !x.framedStream() {
 		trailers = x.responseTrailers()
 	}
+	if x.code != http.StatusOK {
+		a.contentDigest(x, trailers)
+		return
+	}
+	content := x.completeContent()
+	if content == nil {
+		return
+	}
+	fields := headerFields(x.fields)
+	var err error
 	a.digests(append(fields, trailers...), content, content)
 	codings := list(x.fields, contentEncoding)
 	for _, coding := range slices.Backward(codings) {
@@ -181,7 +183,7 @@ func (a audit) knownContent(x observation, trailers ...wireField) {
 	}
 }
 
-// RFC 9110 sections 11.6.1, 15.4 and 15.5.22.
+// RFC 9110 sections 11.6.1 and 15.4.
 func (a audit) statusRequirements(code int, h http.Header) {
 	switch code {
 	case 401:
@@ -190,9 +192,6 @@ func (a audit) statusRequirements(code int, h http.Header) {
 	case 415:
 		// RFC 9110 section 12.5.3. None of the observed requests use Content-Encoding.
 		a.check("R9110-12.5.3-15.01", "No Accept-Encoding without a rejected content coding", "415 to uncoded request", h.Values("Accept-Encoding") == nil)
-	case 426:
-		valid := validProtocols(h.Values("Upgrade"))
-		a.check(upgradeRequiredRule, "Upgrade identifying a required protocol", fmt.Sprintf("Valid: %t", valid), valid)
 	case 301, 302, 307, 308:
 		id := map[int]string{301: "R9110-15.4.2-02.01", 302: "R9110-15.4.3-02.01", 307: "R9110-15.4.8-02.01", 308: "R9110-15.4.9-02.01"}
 		a.recommend(id[code], "Location on redirect", fmt.Sprintf("Present: %t", h.Values("Location") != nil), h.Values("Location") != nil)
@@ -200,7 +199,7 @@ func (a audit) statusRequirements(code int, h http.Header) {
 }
 
 // RFC 9110 sections 4.2.1, 4.2.2 and 4.2.4. The value parser checks
-// URI syntax separately. Inspect only explicit HTTP and HTTPS authorities.
+// URI syntax separately. Network-path references inherit the HTTP(S) request scheme.
 func (a audit) locations(fields []wireField) {
 	for _, name := range []string{"location", "content-location"} {
 		lines := fieldLines(fields, name)
@@ -208,7 +207,13 @@ func (a audit) locations(fields []wireField) {
 			continue
 		}
 		u, err := url.Parse(lines[0])
-		if err != nil || u.Scheme != "http" && u.Scheme != "https" {
+		if err != nil {
+			continue
+		}
+		offset := len(u.Scheme) + 3
+		if u.Scheme == "" && strings.HasPrefix(lines[0], "//") {
+			offset = 2
+		} else if u.Scheme != "http" && u.Scheme != "https" {
 			continue
 		}
 		host, user := "", ""
@@ -218,8 +223,8 @@ func (a audit) locations(fields []wireField) {
 		if u.User != nil {
 			user = "userinfo in authority"
 		}
-		a.fieldResult("R9110-4.2.1-04.01", fields, name, host, len(u.Scheme)+3, "fail")
-		a.fieldResult("R9110-4.2.4-03.01", fields, name, user, len(u.Scheme)+3, "fail")
+		a.fieldResult("R9110-4.2.1-04.01", fields, name, host, offset, "fail")
+		a.fieldResult("R9110-4.2.4-03.01", fields, name, user, offset, "fail")
 	}
 }
 func (m message) responseTrailers() []wireField {
@@ -262,6 +267,7 @@ func (a audit) trailers(h http.Header, trailers []wireField) {
 	a.singletons(combined)
 	a.check("R9110-6.5.1-02.01", "No fields requiring header processing in trailers", fmt.Sprintf("Forbidden: %q", forbidden), len(forbidden) == 0)
 	a.recommend("R9110-6.6.2-04.01", "Declare expected trailers", fmt.Sprintf("Undeclared: %q", missing), len(missing) == 0)
+	a.metadata(message{fields: sectionHeader(trailers)}, nil)
 	a.responseValues(trailers)
 }
 
@@ -281,4 +287,52 @@ func decodeContent(coding string, content []byte) ([]byte, bool, error) {
 		_ = reader.Close()
 	}
 	return content, true, err
+}
+
+// RFC 9110 sections 5.3 and 8.3.1. Compare complete lists and media
+// parameters. Only the charset parameter is case-insensitive here.
+func sameField(a, b http.Header, name string) bool {
+	switch name {
+	case "Content-Language", contentEncoding, "Accept-Ranges":
+		return slices.Equal(list(a, name), list(b, name))
+	case contentType:
+		if a.Get(name) != b.Get(name) {
+			left, p, e := mime.ParseMediaType(a.Get(name))
+			right, q, f := mime.ParseMediaType(b.Get(name))
+			if e != nil || f != nil || left != right || !strings.EqualFold(p["charset"], q["charset"]) {
+				return false
+			}
+			delete(p, "charset")
+			delete(q, "charset")
+			return maps.Equal(p, q)
+		}
+	}
+	return a.Get(name) == b.Get(name)
+}
+
+// RFC 9530 section 2. A complete message suffices for Content-Digest.
+// Repr-Digest needs independent evidence of the full representation.
+func (a audit) contentDigest(x observation, trailers []wireField) {
+	if x.fields.Get("Content-Digest") == "" && len(fieldLines(trailers, "content-digest")) == 0 {
+		return
+	}
+	if content := x.completeContent(); content != nil {
+		a.digests(append(headerFields(x.fields), trailers...), content, nil)
+	}
+}
+
+// A nil result means that the full content is unavailable. An empty
+// message still has a digest.
+func (x observation) completeContent() []byte {
+	if x.code < 200 || !x.framedStream() && !x.delimited("GET") {
+		return nil
+	}
+	content, err := x.content(1 << 20)
+	if err != nil || len(content) > 1<<20 {
+		return nil
+	}
+	if content == nil {
+		return []byte{}
+	}
+	return content
 }

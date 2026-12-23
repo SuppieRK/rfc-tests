@@ -396,7 +396,7 @@ func TestUnsolicitedReplyAfterClose(t *testing.T) {
 			}
 		}
 		if strings.HasPrefix(extra, "NOTHTTP") {
-			expectRule(t, r, "R9112-4-01.01", "request-after-close", "fail")
+			expectRule(t, r, "R9112-4-01.01", "request-after-close-followup", "fail")
 		}
 	}
 }
@@ -405,7 +405,7 @@ func TestUnsolicitedReplyAfterClose(t *testing.T) {
 // received bytes into evidence that the peer closed without replying.
 func TestMalformedFollowupInterim(t *testing.T) {
 	r := followupOrigin(t, "NOTHTTP 100 Continue\r\n\r\nHTTP/1.1 200 OK")
-	expectRule(t, r, "R9112-4-01.01", "request-after-close", "fail")
+	expectRule(t, r, "R9112-4-01.01", "request-after-close-followup", "fail")
 	for _, id := range []string{"R9112-9.6-02.01", "R9112-9.6-02.02"} {
 		expectScenarioGap(t, r, id, "request-after-close", "blocked")
 	}
@@ -435,9 +435,9 @@ func followupOrigin(t *testing.T, status string) Report {
 // RFC 9110 section 15 and RFC 9112 section 4 are independent.
 func TestInvalidFollowupStatus(t *testing.T) {
 	r := followupOrigin(t, "HTTP/1.1 600 Invalid")
-	expectRule(t, r, "R9110-15-01.01", "request-after-close", "fail")
+	expectRule(t, r, "R9110-15-01.01", "request-after-close-followup", "fail")
 	r = followupOrigin(t, "HTTP/1.1 xyz Invalid")
-	expectRule(t, r, "R9112-4-01.01", "request-after-close", "fail")
+	expectRule(t, r, "R9112-4-01.01", "request-after-close-followup", "fail")
 }
 
 // RFC 9112 section 4. The sender must include the final SP, even

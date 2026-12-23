@@ -73,13 +73,13 @@ func (o Options) httpExchange(ctx context.Context, j contracts.Job, method strin
 // RFC 9110 sections 8.6 and 9.3.2 apply on each declared HTTP transport.
 func (r *Report) multiplexed(ctx context.Context, o Options, i int, j contracts.Job, sample exchange) {
 	a := audit{r, i, "get", j.Binding.Protocol + " GET " + j.Fixture.Path + " during readiness"}
-	a.responseFrames(sample, sample.readErr)
+	a.responseFrames(sample, sample.readErr, j.Fixture.HasClock)
 	a.framedContent(sample, j)
 	get, err := sample, sample.readErr
 	if err == nil && sample.identity(j) {
 		get, err = o.httpExchange(ctx, j, "GET")
 		a.evidence = j.Binding.Protocol + " GET " + j.Fixture.Path
-		a.responseFrames(get, err)
+		a.responseFrames(get, err, j.Fixture.HasClock)
 	}
 	if err != nil || !get.identity(j) {
 		reason := "GET no longer matches the known representation"
@@ -93,7 +93,6 @@ func (r *Report) multiplexed(ctx context.Context, o Options, i int, j contracts.
 	}
 	a = audit{r, i, "get", fmt.Sprintf("%s GET %s matched %d known bytes", get.protocol, j.Fixture.Path, len(get.data))}
 	a.check("R9110-9.1-05.01", "Support GET", "200 and matching content", true)
-	a.metadata(message{code: get.status, fields: get.fields}, j.Fixture.HasClock)
 	a.contentLength(get)
 	if j.Binding.Protocol == protocolHTTP2 && j.Binding.Transport == "tls/tcp" {
 		a.check("R9113-3.3-01.02", "Negotiate h2 through TLS ALPN", "h2", true)
@@ -126,13 +125,13 @@ func (a audit) contentLength(x exchange) {
 		id = "R9114-4.1.2-01.01"
 	}
 	n, err := strconv.ParseUint(lengths[0], 10, 64)
-	a.check(id, fmt.Sprintf("Content-Length %d", len(x.data)), fmt.Sprintf("Content-Length %s for %d octets in DATA frames", lengths[0], len(x.data)), err == nil && n == uint64(len(x.data)))
+	a.check(id, fmt.Sprintf("Content-Length %d", len(x.data)), fmt.Sprintf("%d octets in DATA frames", len(x.data)), err == nil && n == uint64(len(x.data)))
 }
 
 func (r *Report) multiplexedHead(ctx context.Context, o Options, i int, j contracts.Job, get exchange) {
 	a := audit{r, i, "head", j.Binding.Protocol + " HEAD " + j.Fixture.Path}
 	head, err := o.httpExchange(ctx, j, "HEAD")
-	a.responseFrames(head, err)
+	a.responseFrames(head, err, j.Fixture.HasClock)
 	limit := head.fieldLimit
 	if head.control != nil {
 		limit = head.control.fieldLimit
@@ -149,7 +148,6 @@ func (r *Report) multiplexedHead(ctx context.Context, o Options, i int, j contra
 		a.block(noBody, err.Error())
 		return
 	}
-	a.metadata(message{code: head.status, fields: head.fields}, j.Fixture.HasClock)
 	a.headContent(head.data, head.readErr == nil)
 	if head.status == 200 {
 		a.headRange(ctx, o, j, head.fields)
@@ -173,7 +171,7 @@ func (r *Report) multiplexedHead(ctx context.Context, o Options, i int, j contra
 		a.block(headLength, "Cannot establish numeric Content-Length")
 		return
 	}
-	a.check(headLength, fmt.Sprintf("Corresponding GET length %d", len(get.data)), fmt.Sprint(lengths), n == uint64(len(get.data)))
+	a.check(headLength, fmt.Sprintf("Corresponding GET length %d", len(get.data)), "Compared HEAD Content-Length", n == uint64(len(get.data)))
 }
 
 func (a audit) framedContent(x exchange, j contracts.Job) {

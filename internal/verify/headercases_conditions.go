@@ -15,11 +15,12 @@ func (f *fileChecks) methodConditions(ctx context.Context) {
 	j := f.job
 	a := f.audit("options-control", "OPTIONS without preconditions")
 	opt := a.fileRequest(ctx, f.options, j, "OPTIONS")
-	if opt.err == nil && opt.code >= 200 && opt.code < 300 {
+	const id = "R9110-13.2.1-02.01"
+	if !a.missingResponse(id, opt) && opt.code >= 200 && opt.code < 300 {
 		b := f.audit("options-if-match", "OPTIONS with a different tag after successful OPTIONS")
 		x := b.fileRequest(ctx, f.options, j, "OPTIONS", wireField{ifMatch, differentTag(f.control.fields.Get("ETag"))})
-		if x.err == nil && !b.limitedRequest("R9110-13.2.1-02.01", x.code) && (x.code == opt.code || x.code == 412 || rejectedVariant(x.code)) {
-			b.check("R9110-13.2.1-02.01", strconv.Itoa(opt.code), strconv.Itoa(x.code), x.code == opt.code)
+		if !b.missingResponse(id, x) && !b.limitedRequest(id, x.code) && (x.code == opt.code || x.code == 412 || rejectedVariant(x.code)) {
+			b.check(id, strconv.Itoa(opt.code), strconv.Itoa(x.code), x.code == opt.code)
 		}
 	}
 	f.missingConditions(ctx)
@@ -31,6 +32,9 @@ func (f *fileChecks) missingConditions(ctx context.Context) {
 	j.Fixture.Path = strings.TrimSuffix(path, "/") + "/rfc-tests-absent"
 	c := f.audit("missing-control", "GET for "+j.Fixture.Path)
 	missing := c.fileRequest(ctx, f.options, j, "GET")
+	if c.missingResponse(missingPreconditionRule, missing) {
+		return
+	}
 	if missing.err != nil || missing.code != 404 {
 		c.uncertain(missingPreconditionRule, "No 404 control")
 		return
@@ -38,7 +42,7 @@ func (f *fileChecks) missingConditions(ctx context.Context) {
 	for _, name := range []string{ifMatch, ifNoneMatch} {
 		b := f.audit("missing-"+name, "GET on the 404 control with "+name+" *")
 		x := b.fileRequest(ctx, f.options, j, "GET", wireField{name, "*"})
-		if b.limitedRequest(missingPreconditionRule, x.code) {
+		if b.missingResponse(missingPreconditionRule, x) || b.limitedRequest(missingPreconditionRule, x.code) {
 			continue
 		}
 		if x.err == nil && (x.code == 404 || x.code == 304 || x.code == 412) {
@@ -67,7 +71,11 @@ func (f *fileChecks) conditionalHead(ctx context.Context, tag string, none bool)
 		}
 		a := f.audit("head-"+tc.name, "HEAD with "+tc.name)
 		x := a.fileRequest(ctx, f.options, j, "HEAD", wireField{tc.name, tc.value})
-		if a.limitedRequest(tc.id, x.code) {
+		if x.err == nil {
+			a.headContent(x.body, x.framedStream() || x.ended("HEAD"))
+			f.notModified(a, x, false)
+		}
+		if a.missingResponse(tc.id, x) || a.limitedRequest(tc.id, x.code) {
 			continue
 		}
 		if x.err == nil && !validatorsChanged(f.control, x) && (x.code == 200 || x.code == tc.want || rejectedVariant(x.code)) {

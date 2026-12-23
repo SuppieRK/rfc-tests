@@ -90,8 +90,8 @@ func TestAdvertisedFormatsAndPreferences(t *testing.T) {
 
 func TestDispositionParameters(t *testing.T) {
 	checkExtension(t, "Content-Disposition", "R6266-4.1-01.01",
-		[]string{`attachment; filename = "a;b"; filename*=UTF-8'en'%E2%82%AC.txt`, "inline", "extension; x=1"},
-		[]string{`attachment; filename="a"; FILENAME=b`, `attachment; filename*="UTF-8''file"`, "attachment; filename*=UTF-8''%XX", "attachment; filename*=utf-8'no_und'%20", "attachment; filename*=utf-8''%FF", "attachment; filename", "/"})
+		[]string{`attachment; filename = "a;b"; filename*=UTF-8'en'%E2%82%AC.txt`, "attachment; filename*=iso-8859-1''%E9", "inline", "extension; x=1"},
+		[]string{`attachment; filename="a"; FILENAME=b`, `attachment; filename*="UTF-8''file"`, "attachment; filename*=UTF-8''%XX", "attachment; filename*=utf-8'no_und'%20", "attachment; filename*=utf-8''%FF", "attachment; filename*=x''y", "attachment; filename", "/"})
 }
 
 func TestAlternativeServiceSyntax(t *testing.T) {

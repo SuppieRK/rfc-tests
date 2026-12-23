@@ -161,7 +161,7 @@ func (a audit) partialLength(x observation, limit int) {
 		return
 	}
 	n, err := strconv.ParseUint(cl, 10, 64)
-	a.check("R9110-15.3.7-03.01", "Length of actual partial content", fmt.Sprintf("%s declared, %d read", cl, len(x.body)), err == nil && n == uint64(len(x.body)))
+	a.check("R9110-15.3.7-03.01", "Length of actual partial content", fmt.Sprintf("%d octets read", len(x.body)), err == nil && n == uint64(len(x.body)))
 }
 
 // RFC 9110 section 14.2. Only add Range after a successful HEAD control.
@@ -174,15 +174,13 @@ func (a audit) headRange(ctx context.Context, o Options, j contracts.Job, head h
 		a.block(id, x.err.Error())
 		return
 	}
-	if x.framedStream() {
-		a.metadata(x.message, x.hasClock)
-	} else {
+	if !x.framedStream() {
 		a.response(x, "HEAD", false)
 	}
 	a.headContent(x.body, x.framedStream() || x.ended("HEAD"))
 	span := x.fields.Get(contentRange)
 	before, after := head.Get(contentLength), x.fields.Get(contentLength)
-	seen := fmt.Sprintf("Status %d, Content-Range %q, Content-Length %q (control %q)", x.code, span, after, before)
+	seen := fmt.Sprintf("Status %d, Content-Range present %t, same Content-Length %t", x.code, span != "", after == before)
 	const want = "Ignore Range on HEAD"
 	switch {
 	case x.code == 206 || x.code == 416:
