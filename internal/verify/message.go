@@ -13,14 +13,14 @@ import (
 func (o Options) enclosedField(ctx context.Context, j contracts.Job, value string) observation {
 	body := "HTTP/1.1 204 No Content\r\nX-Example: " + value + "\r\n\r\n"
 	fields := fmt.Sprintf("Content-Type: message/http; msgtype=response\r\nContent-Length: %d\r\n", len(body))
-	return o.observe(ctx, j, requestLine(j, "POST", j.Fixture.Path, fields)+body, false)
+	return o.capture(ctx, j, requestLine(j, "POST", j.Fixture.Path, fields)+body, false)
 }
 
 func (r *Report) checkMessage(ctx context.Context, o Options, i int, j contracts.Job) {
 	a := audit{r, i, "embedded-fold", "Consume message/http with a folded X-Example value"}
-	x := o.enclosedField(ctx, j, "a\r\n b")
+	x := a.checkedStatus(o.enclosedField(ctx, j, "a\r\n b"))
 	value, err := x.content(4096)
-	if x.code != 200 || err != nil || len(value) > 4096 {
+	if x.err != nil || x.code != 200 || err != nil || len(value) > 4096 {
 		a.block("R9112-10.1-01.03", "No observable consumed value")
 		return
 	}

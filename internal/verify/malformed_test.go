@@ -89,12 +89,12 @@ func TestMalformedRequestErrorType(t *testing.T) {
 		if err := f.WriteSettings(); err != nil {
 			return err
 		}
-		return f.WriteRSTStream(1, http2.ErrCodeInternal)
+		return f.WriteRSTStream(1, http2.ErrCodeFlowControl)
 	})
 	defer s.Close()
 	r := evaluate(t, protocolTarget(t, s, "http2", "HTTP/2"), Options{})
 	expectRule(t, r, "R9113-8.2.2-02.01", "connection-field", "pass")
-	expectRule(t, r, "R9113-8.1.1-02.01", "connection-field", "fail")
+	expectRule(t, r, "R9113-8.1.1-02.01", "connection-field", "warning")
 }
 
 func (m malformedRequest) served(category string) string {
@@ -195,9 +195,9 @@ func TestMalformedRequestErrorTypeHTTP3(t *testing.T) {
 	expectRule(t, r, "R9114-4.1.2-03.01", "connection-field", "fail")
 }
 
-// RFC 9114 section 8. Unknown error codes are equivalent to H3_NO_ERROR.
+// RFC 9114 section 8. Unknown codes and CONNECT errors on GET are equivalent to H3_NO_ERROR.
 func TestUnknownStreamErrorHTTP3(t *testing.T) {
-	for _, code := range []quic.StreamErrorCode{0x424242, quic.StreamErrorCode(http3.ErrCodeNoError)} {
+	for _, code := range []quic.StreamErrorCode{0x424242, quic.StreamErrorCode(http3.ErrCodeConnectError), quic.StreamErrorCode(http3.ErrCodeNoError)} {
 		r := malformedReply3(t, func(s *quic.Stream) { s.CancelWrite(code) })
 		expectScenarioGap(t, r, "R9114-4.2-04.01", "connection-field", "unobservable")
 		for _, f := range r.Findings {
@@ -352,4 +352,67 @@ func resetOrigin(t *testing.T, code http2.ErrCode, streams ...uint32) Report {
 func TestEarlyResponseStopsReading(t *testing.T) {
 	r := resetOrigin(t, http2.ErrCodeNo, 1)
 	expectScenarioGap(t, r, "R9113-8.3-03.01", "pseudo-trailer", "unobservable")
+}
+
+// RFC 9113 section 5.4 permits a generic error on a malformed request.
+func TestGenericRequestError(t *testing.T) {
+	r := keepAliveReply(t, func(f *http2.Framer) error {
+		if err := f.WriteSettings(); err != nil {
+			return err
+		}
+		return f.WriteRSTStream(1, http2.ErrCodeInternal)
+	})
+	expectRule(t, r, "R9113-8.1.1-02.01", "keep-alive", "pass")
+}
+
+// RFC 9110 section 8.6. A complete error body does not excuse a
+// signed length or two conflicting length fields.
+func TestRejectionLengthGrammar(t *testing.T) {
+	r := keepAliveReply(t, func(f *http2.Framer) error {
+		if err := f.WriteSettings(); err != nil {
+			return err
+		}
+		h, err := requestHeaders2([]wireField{{":status", "400"}, {"content-length", "+3"}}, true)
+		if err != nil {
+			return err
+		}
+		if err = f.WriteHeaders(h); err != nil {
+			return err
+		}
+		return f.WriteData(1, true, []byte("xyz"))
+	})
+	expectRule(t, r, "R9113-8.2.2-02.01", "keep-alive", "pass")
+	expectRule(t, r, "R9110-8.6-01.01", "keep-alive", "fail")
+}
+
+func TestRejectionLengthGrammarHTTP3(t *testing.T) {
+	r := malformedReply3(t, func(s *quic.Stream) {
+		fields := []hpack.HeaderField{{Name: ":status", Value: "400"}, {Name: "content-length", Value: "3"}, {Name: "content-length", Value: "4"}}
+		if err := writeFields3(s, fields); err != nil {
+			t.Error(err)
+			return
+		}
+		writeFixture(t, s, "\x00\x03xyz")
+		closeFixture(t, s)
+	})
+	expectRule(t, r, "R9114-4.2-04.01", "connection-field", "pass")
+	expectRule(t, r, "R9110-8.6-01.01", "connection-field", "fail")
+}
+
+// RFC 9114 section 8.1 permits declining a more specific code.
+func TestGenericHTTP3Error(t *testing.T) {
+	r := malformedReply3(t, func(s *quic.Stream) { s.CancelWrite(quic.StreamErrorCode(http3.ErrCodeGeneralProtocolError)) })
+	expectRule(t, r, "R9114-4.1.2-03.01", "connection-field", "pass")
+}
+
+// RFC 9204 section 2.1.2. The client never acknowledges inserts and
+// advertises zero blocked streams. A nonzero Required Insert Count is invalid.
+func TestBlockedQPACKResponse(t *testing.T) {
+	r := malformedReply3(t, func(s *quic.Stream) {
+		writeFixture(t, s, "\x01\x03\x02\x00\xd9")
+		closeFixture(t, s)
+	})
+	expectRule(t, r, "R9204-2.1.2-02.01", "connection-field", "fail")
+	expectRule(t, r, "R9204-2.1.2-02.01", "get", "pass")
+	expectRule(t, r, "R9000-4.5-03.01", "get", "pass")
 }

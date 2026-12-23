@@ -69,7 +69,7 @@ func (r *Report) checkRequests(ctx context.Context, o Options, i int, j contract
 	// RFC 9112 section 9.6. A complete GET followed by a TCP write shutdown.
 	if j.Binding.Transport == "tcp" {
 		a := audit{r, i, "half-close", "Client closed only its TCP write side after GET"}
-		x := o.observe(ctx, j, requestLine(j, "GET", path, ""), true)
+		x := o.observe(ctx, j, a, requestLine(j, "GET", path, ""), true)
 		if x.echoesIdentity(j) {
 			a.check("R9112-9.6-05.02", "Complete response despite half-close", "Identity content received", true)
 		} else {
@@ -80,7 +80,7 @@ func (r *Report) checkRequests(ctx context.Context, o Options, i int, j contract
 	r.pipeline(ctx, o, i, j)
 	host := "Host: " + j.Binding.Authority + "\r\n"
 	// RFC 9112 sections 6.1 and 9.3. Never open another protocol binding.
-	legacy := o.observe(ctx, j, "GET "+path+" HTTP/1.0\r\n"+host+"Accept-Encoding: identity\r\n\r\n", false)
+	legacy := o.capture(ctx, j, "GET "+path+" HTTP/1.0\r\n"+host+"Accept-Encoding: identity\r\n\r\n", false)
 	old := audit{r, i, "http10", "HTTP/1.0 request without keep-alive"}
 	if legacy.err != nil {
 		old.block("R9112-6.1-07.01", legacy.err.Error())
@@ -138,10 +138,10 @@ func (r *Report) pipeline(ctx context.Context, o Options, i int, j contracts.Job
 	// An explicitly nonpersistent listener gets a single ordinary GET.
 	// Verify actual shutdown before applying the profile's close obligation.
 	if j.Fixture.NonPersistent {
-		r.nonPersistentResponse(i, j, o.observe(ctx, j, first, false))
+		r.nonPersistentResponse(i, j, o.observe(ctx, j, a, first, false))
 		return
 	}
-	x := o.observe(ctx, j, first+requestLine(j, "HEAD", j.Fixture.Path, ""), false)
+	x := o.observe(ctx, j, a, first+requestLine(j, "HEAD", j.Fixture.Path, ""), false)
 	if x.err != nil {
 		a.block(persistenceRule, x.err.Error())
 		return
@@ -234,7 +234,7 @@ func (r *Report) checkTransferPreferences(ctx context.Context, o Options, i int,
 	path := j.Fixture.Path
 	// RFC 9112 section 7.4. TE is hop-specific. Nominate it in Connection.
 	pref := audit{r, i, "te-quality", "GET offering deflate and excluding gzip with uppercase Q"}
-	ranked := o.observe(ctx, j, requestLine(j, "GET", path, "TE: deflate, gzip;Q=0\r\nConnection: TE\r\n"), false)
+	ranked := o.observe(ctx, j, pref, requestLine(j, "GET", path, "TE: deflate, gzip;Q=0\r\nConnection: TE\r\n"), false)
 	if ranked.err != nil || ranked.code != 200 {
 		pref.block("R9112-7.4-02.02", "No ordinary negotiated response")
 	} else {
@@ -260,7 +260,7 @@ const absoluteFormRule = "R9112-3.2.2-03.01"
 // GET on the same connection binding, with the same Host and path.
 func (r *Report) checkAbsoluteForm(ctx context.Context, o Options, i int, j contracts.Job, absolute string) {
 	direct := audit{r, i, "absolute-form", "Origin-form GET matched the file. Only the target form changed."}
-	abs := direct.checkedStatus(o.observe(ctx, j, requestLine(j, "GET", absolute, ""), false))
+	abs := o.observe(ctx, j, direct, requestLine(j, "GET", absolute, ""), false)
 	switch {
 	case abs.err == nil && abs.code == 400:
 		direct.check(absoluteFormRule, "Accept absolute form", "GET returned 400 Bad Request", false)
@@ -285,8 +285,8 @@ func (r *Report) checkTargets(ctx context.Context, o Options, i int, j contracts
 	path := j.Fixture.Path
 	r.checkTargetEscape(ctx, o, i, j, absolute)
 	// RFC 9112 sections 2.2 and 3. Recommendations produce warnings.
-	blank := o.observe(ctx, j, "\r\n"+requestLine(j, "GET", path, ""), false)
 	lead := audit{r, i, "initial-empty-line", "One empty CRLF before the request line"}
+	blank := o.observe(ctx, j, lead, "\r\n"+requestLine(j, "GET", path, ""), false)
 	if blank.err != nil {
 		lead.block("R9112-2.2-05.01", blank.err.Error())
 	} else {
@@ -298,8 +298,8 @@ func (r *Report) checkTargets(ctx context.Context, o Options, i int, j contracts
 	}
 	base := path + sep + "q="
 	if pad := 8000 - len("GET  HTTP/1.1\r\n") - len(base); pad >= 0 {
-		large := o.observe(ctx, j, requestLine(j, "GET", base+strings.Repeat("x", pad), ""), false)
 		capacity := audit{r, i, "request-line-8000", "8000 octets including CRLF"}
+		large := o.observe(ctx, j, capacity, requestLine(j, "GET", base+strings.Repeat("x", pad), ""), false)
 		if large.err != nil {
 			capacity.block(requestLineCapacityRule, large.err.Error())
 		} else if large.code == 200 || large.code == 414 {
@@ -315,7 +315,7 @@ func (r *Report) httpsOverCleartext(ctx context.Context, o Options, i int, j con
 	const id = "R9110-7.4-01.01"
 	target := "https://" + j.Binding.Authority + j.Fixture.Path
 	a := audit{r, i, "https-over-cleartext", "GET " + target + " over plain TCP"}
-	x := a.checkedStatus(o.observe(ctx, j, requestLine(j, "GET", target, ""), false))
+	x := o.observe(ctx, j, a, requestLine(j, "GET", target, ""), false)
 	switch {
 	case x.err != nil:
 		a.inconclusiveGET(id, x, "No usable response to the HTTPS target: "+x.err.Error())
@@ -331,7 +331,7 @@ func (r *Report) emptyURIHost(ctx context.Context, o Options, i int, j contracts
 	const id = "R9110-4.2.1-01.01"
 	target := scheme + "://" + j.Fixture.Path
 	a := audit{r, i, "absolute-empty-host", "GET " + target + " with a valid Host field"}
-	x := a.checkedStatus(o.observe(ctx, j, requestLine(j, "GET", target, ""), false))
+	x := o.observe(ctx, j, a, requestLine(j, "GET", target, ""), false)
 	switch {
 	case x.err != nil:
 		a.block(id, x.err.Error())
@@ -360,7 +360,7 @@ func (r *Report) checkHost(ctx context.Context, o Options, i int, j contracts.Jo
 	}
 	for _, c := range cases {
 		a := audit{r, i, c.name, "GET on a fresh HTTP/1.1 connection, " + c.name}
-		x := a.checkedStatus(o.observe(ctx, j, "GET "+c.target+requestLineEnd+c.fields+"Connection: close\r\n\r\n", false))
+		x := o.observe(ctx, j, a, "GET "+c.target+requestLineEnd+c.fields+"Connection: close\r\n\r\n", false)
 		if x.err != nil {
 			a.block(c.id, x.err.Error())
 			continue
@@ -373,7 +373,7 @@ func (r *Report) checkMalformedFields(ctx context.Context, o Options, i int, j c
 	path := j.Fixture.Path
 	// RFC 9112 section 2.2. No field-specific error rule covers this line.
 	malformed := audit{r, i, "missing-colon", "Isolated field line without a colon"}
-	bad := malformed.checkedStatus(o.observe(ctx, j, "GET "+path+requestLineEnd+host+"X-Example\r\n\r\n", false))
+	bad := o.observe(ctx, j, malformed, "GET "+path+requestLineEnd+host+"X-Example\r\n\r\n", false)
 	if bad.err != nil {
 		malformed.block("R9112-2.2-08.01", bad.err.Error())
 	} else {
@@ -424,7 +424,7 @@ func (r *Report) checkLimits(ctx context.Context, o Options, i int, j contracts.
 	f := j.Fixture
 	if n := f.LongestMethodBytes; n >= 4 && n <= 63 {
 		a := audit{r, i, "long-method", fmt.Sprintf("Method of %d octets", n+1)}
-		x := o.observe(ctx, j, requestLine(j, strings.Repeat("X", n+1), f.Path, ""), false)
+		x := o.observe(ctx, j, a, requestLine(j, strings.Repeat("X", n+1), f.Path, ""), false)
 		if x.err != nil || x.code < 400 {
 			a.block("R9112-3-03.01", "Unsupported method not established")
 		} else {
@@ -432,10 +432,10 @@ func (r *Report) checkLimits(ctx context.Context, o Options, i int, j contracts.
 		}
 	}
 	b := audit{r, i, "method-case", "Lowercase get compared with known GET"}
-	y := o.observe(ctx, j, requestLine(j, "get", f.Path, ""), false)
+	y := o.observe(ctx, j, b, requestLine(j, "get", f.Path, ""), false)
 	switch {
 	// RFC 9112 section 3.1. Compare behavior with the known GET, without inferring which layer rejected get.
-	case y.code == 400 || y.code == 405 || y.code == 501:
+	case y.err == nil && (y.code == 400 || y.code == 405 || y.code == 501):
 		b.check(methodCaseRule, "Distinguish lowercase get from the successful GET", strconv.Itoa(y.code), true)
 	case y.err == nil && y.code >= 200 && y.code <= 599:
 		r.gap(i, methodCaseRule, "unobservable", fmt.Sprintf("Status %d does not establish how the method was dispatched", y.code))
@@ -460,7 +460,7 @@ func (control audit) tlsResponse(get observation) {
 
 func (r *Report) checkOptions(ctx context.Context, o Options, i int, j contracts.Job) {
 	path := j.Fixture.Path
-	options := o.observe(ctx, j, requestLine(j, "OPTIONS", path, ""), false)
+	options := o.capture(ctx, j, requestLine(j, "OPTIONS", path, ""), false)
 	oa := audit{r, i, "options", "OPTIONS for the configured resource"}
 	if options.err != nil {
 		oa.block("R9112-2.1-01.01", options.err.Error())
@@ -470,7 +470,7 @@ func (r *Report) checkOptions(ctx context.Context, o Options, i int, j contracts
 	// RFC 9112 section 3.2.4. This tests acceptance of the form only.
 	// A 2xx cannot establish the completeness of a list of capabilities.
 	star := audit{r, i, "server-options", "OPTIONS * on the configured binding"}
-	all := o.observe(ctx, j, requestLine(j, "OPTIONS", "*", ""), false)
+	all := o.observe(ctx, j, star, requestLine(j, "OPTIONS", "*", ""), false)
 	switch {
 	case all.err != nil:
 		star.block(asteriskFormRule, all.err.Error())
@@ -509,7 +509,7 @@ func (r *Report) checkTargetEscape(ctx context.Context, o Options, i int, j cont
 	badPath := route + "%" + suffix
 	corrected := route + "%25" + suffix
 	invalid := audit{r, i, "invalid-target", "Unfinished percent escape in path"}
-	reply := o.observe(ctx, j, requestLine(j, "GET", badPath, ""), false)
+	reply := o.observe(ctx, j, invalid, requestLine(j, "GET", badPath, ""), false)
 	if reply.err != nil {
 		invalid.block(invalidTargetRule, reply.err.Error())
 	} else {
@@ -540,12 +540,12 @@ func (r *Report) checkTargetLimit(ctx context.Context, o Options, i int, j contr
 			return
 		}
 		at := base + strings.Repeat("a", n-len(base))
-		control := o.observe(ctx, j, requestLine(j, "GET", at, ""), false)
+		control := o.observe(ctx, j, a, requestLine(j, "GET", at, ""), false)
 		if !control.echoesIdentity(j) {
 			a.block(targetLimitRule, "Boundary GET did not return the control content")
 			return
 		}
-		x := o.observe(ctx, j, requestLine(j, "GET", at+"a", ""), false)
+		x := o.observe(ctx, j, a, requestLine(j, "GET", at+"a", ""), false)
 		if x.err != nil || x.code < 400 || x.code >= 500 {
 			a.block(targetLimitRule, "URI refusal beyond the declared parser limit not established")
 			return

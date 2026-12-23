@@ -14,7 +14,7 @@ const emptyAuthorityRule = "R9112-3.3-05.01"
 // This optional public representation is one absolute self link.
 // Readiness checks only its shape. Never follow the returned link.
 func (x observation) selfLink() (*url.URL, bool) {
-	if x.version != http11 || x.code != 200 {
+	if x.err != nil || x.version != http11 || x.code != 200 {
 		return nil, false
 	}
 	data, err := x.content(8192)
@@ -31,7 +31,7 @@ func (r *Report) checkURI(ctx context.Context, o Options, i int, j contracts.Job
 	scheme, path := uriTarget(j)
 	host := j.Binding.Authority
 	a := audit{r, i, "origin-uri", "Self link for " + path}
-	x := o.observe(ctx, j, requestLine(j, "GET", path, ""), false)
+	x := o.observe(ctx, j, a, requestLine(j, "GET", path, ""), false)
 	if u, ok := x.selfLink(); ok {
 		a.check("R9112-3.3-02.01", "Direct binding scheme "+scheme, u.Scheme, u.Scheme == scheme)
 		a.check("R9112-3.3-03.01", "Host authority "+host, u.Host, strings.EqualFold(host, u.Host))
@@ -47,8 +47,8 @@ func (r *Report) checkURI(ctx context.Context, o Options, i int, j contracts.Job
 	empty := audit{r, i, "empty-authority", "Empty Host on the same direct connection profile"}
 	blank := j
 	blank.Binding.Authority = ""
-	y := o.observe(ctx, j, requestLine(blank, "GET", path, ""), false)
-	if y.code >= 400 && y.code < 500 {
+	y := o.observe(ctx, j, empty, requestLine(blank, "GET", path, ""), false)
+	if y.err == nil && y.code >= 400 && y.code < 500 {
 		empty.check(emptyAuthorityRule, "Reject or select a consistent default", strconv.Itoa(y.code), true)
 	} else if u, ok := y.selfLink(); ok && u.Scheme == scheme && strings.EqualFold(u.Host, host) && u.RequestURI() == path {
 		empty.check(emptyAuthorityRule, "Reject or select a consistent default", "Known binding self link", true)
@@ -78,7 +78,7 @@ func (r *Report) checkAlternate(ctx context.Context, o Options, i int, j contrac
 	alt := j
 	alt.Binding.Authority = j.Fixture.AlternateAuthority
 	b := audit{r, i, "absolute-authority", "Two public authorities on the same origin"}
-	z := o.observe(ctx, j, requestLine(alt, "GET", absolute, ""), false)
+	z := o.observe(ctx, j, b, requestLine(alt, "GET", absolute, ""), false)
 	u, ok := z.selfLink()
 	if !ok || (!strings.EqualFold(u.Host, host) && !strings.EqualFold(u.Host, alt.Binding.Authority)) {
 		b.block("R9112-3.2.2-02.01", "Cannot separate authority policy from target selection")

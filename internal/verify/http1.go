@@ -98,7 +98,7 @@ func (o Options) clientTLS(b contracts.Binding) (*tls.Config, error) {
 
 // Readiness identifies a stable public representation independently of HEAD.
 func (o Options) baseline(ctx context.Context, j contracts.Job) (observation, error) {
-	x := o.observe(ctx, j, requestLine(j, "GET", j.Fixture.Path, ""), false)
+	x := o.capture(ctx, j, requestLine(j, "GET", j.Fixture.Path, ""), false)
 	if x.err != nil {
 		return x, x.err
 	}

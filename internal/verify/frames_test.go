@@ -169,3 +169,15 @@ func TestPingBetweenFragments(t *testing.T) {
 	})
 	expectRule(t, r, "R6455-5.4-03.01", "ping-between-fragments", "fail")
 }
+
+// RFC 6455 section 5.4. The server may echo each fragment as it arrives.
+func TestStreamingPingBetweenFragments(t *testing.T) {
+	r := frameOrigin(t, func(rw io.ReadWriter, f ws.Frame) bool {
+		if f.Header.OpCode == ws.OpPing {
+			return ws.WriteFrame(rw, ws.NewPongFrame(f.Payload)) == nil
+		}
+		return ws.WriteFrame(rw, f) == nil && f.Header.OpCode != ws.OpClose
+	})
+	expectRule(t, r, "R6455-5.4-02.01", "ping-between-fragments", "pass")
+	expectRule(t, r, "R6455-5.4-03.01", "ping-between-fragments", "pass")
+}

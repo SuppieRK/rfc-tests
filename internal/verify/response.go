@@ -167,7 +167,12 @@ func (a audit) metadata(m message, hasClock *bool) {
 		}
 		a.check("R9110-10.2.1-01.01", "Allow on 405 includes the known GET method", fmt.Sprint(allow), slices.Contains(allow, "GET"))
 	}
-	cl := m.fields.Values(contentLength)
+	a.lengthGrammar(m.fields)
+}
+
+// RFC 9110 section 8.6 applies even if the body is incomplete.
+func (a audit) lengthGrammar(fields http.Header) {
+	cl := fields.Values(contentLength)
 	if len(cl) > 0 {
 		a.check("R9110-8.6-01.01", "One nonnegative decimal length", fmt.Sprint(cl), len(cl) == 1 && digits(cl[0]))
 	}

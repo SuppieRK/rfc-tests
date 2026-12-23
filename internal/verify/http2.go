@@ -14,6 +14,17 @@ import (
 	"github.com/SuppieRK/rfc-tests/contracts"
 )
 
+// RFC 9113 section 3.4. Use the same preface and limits on all connections.
+func startHTTP2(c io.ReadWriter, extra ...http2.Setting) (*http2.Framer, error) {
+	f := http2.NewFramer(c, c)
+	f.SetMaxReadFrameSize(16384)
+	if _, err := io.WriteString(c, http2.ClientPreface); err != nil {
+		return nil, err
+	}
+	settings := []http2.Setting{{ID: http2.SettingEnablePush, Val: 0}}
+	return f, f.WriteSettings(append(settings, extra...)...)
+}
+
 // RFC 9113 sections 3.4 and 8.1. Each exchange uses one fresh stream.
 func (o Options) exchange2(ctx context.Context, j contracts.Job, r streamRequest) (exchange, error) {
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
@@ -23,16 +34,12 @@ func (o Options) exchange2(ctx context.Context, j contracts.Job, r streamRequest
 		return exchange{}, err
 	}
 	defer release()
-	f := http2.NewFramer(c, c)
-	f.SetMaxReadFrameSize(16384)
+	f, err := startHTTP2(c)
+	if err != nil {
+		return exchange{}, err
+	}
 	decoder := hpack.NewDecoder(4096, nil)
 	decoder.SetMaxStringLength(64 << 10)
-	if _, err = io.WriteString(c, http2.ClientPreface); err != nil {
-		return exchange{}, err
-	}
-	if err = f.WriteSettings(http2.Setting{ID: http2.SettingEnablePush, Val: 0}); err != nil {
-		return exchange{}, err
-	}
 	headers, err := requestHeaders2(r.fields, r.use != nil || len(r.trailers) > 0)
 	if err != nil {
 		return exchange{}, err
@@ -131,6 +138,9 @@ func writeRequest2(f *http2.Framer, headers http2.HeadersFrameParam, trailers []
 func requestHeaders2(fields []wireField, more bool) (http2.HeadersFrameParam, error) {
 	var buf bytes.Buffer
 	enc := hpack.NewEncoder(&buf)
+	// RFC 9113 section 4.3.1. Blocks are encoded independently. Declare a
+	// zero dynamic table, valid even after the peer reduces its limit to zero.
+	enc.SetMaxDynamicTableSize(0)
 	for _, field := range fields {
 		if err := enc.WriteField(hpack.HeaderField{Name: field.name, Value: field.value}); err != nil {
 			return http2.HeadersFrameParam{}, err

@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"strings"
 
-	rfctests "github.com/SuppieRK/rfc-tests"
 	"github.com/SuppieRK/rfc-tests/contracts"
 )
 
@@ -33,14 +32,15 @@ var sharedWS = strings.Fields(`R6455-5.4-03.01 R6455-7.4.1-03.01 R6455-5.2-04.02
  R6455-5.5.1-03.01 R6455-5.6-01.01 R6455-7.1.7-01.01 R6455-8.1-01.01
  R6455-5.1-01.01 R6455-5.2-02.02 R6455-5.2-03.01`)
 var plannedRules = map[string][]string{
-	"http2": append(strings.Fields(`R9113-8.2.1-06.01 R9113-6.4-01.01 R9113-8.3-03.01 R9113-8.2.1-05.01 R9113-8.6-01.01 R9113-8.2.1-04.01 R9113-6.7-02.01 R9113-3.3-01.02 R9113-3.4-02.01 R9113-3.4-02.02 R9113-4.1-02.01
+	"http2": append(strings.Fields(`R9113-5.2.1-01.01 R9113-6.9-01.01 R7541-4.2-01.01 R9113-8.2.1-06.01 R9113-6.4-01.01 R9113-8.3-03.01 R9113-8.2.1-05.01 R9113-8.6-01.01 R9113-8.2.1-04.01 R9113-6.7-02.01 R9113-3.3-01.02 R9113-3.4-02.01 R9113-3.4-02.02 R9113-4.1-02.01
  R9113-8.2-01.01 R9113-8.2.2-01.01 R9113-8.3-01.01 R9113-8.3-01.02 R9113-8.3-01.03 R9113-8.3-01.04 R9113-8.3.2-01.01
  R9113-8.1.1-01.01 R9113-8.1.1-01.02 R9113-8.1.1-02.01 R9113-8.2.1-02.01 R9113-8.2.1-03.01 R9113-8.2.2-02.01
  R9113-8.3-02.01 R9113-8.3.1-02.01`), append(frameRules2(), sharedHTTP...)...),
-	"http3": append(strings.Fields(`R9114-4.3-04.01 R9114-10.3-03.01 R9114-4.5-01.01 R9114-10.3-02.01 R9114-6.2.1-01.02 R9114-7.2.4-03.01 R9114-3.2-01.01 R9114-3.2-01.02 R9114-4.2-01.01 R9114-4.2-02.01
+	"http3": append(strings.Fields(`R9114-5.2-06.02 R9204-2.1.2-02.01 R9000-4.5-03.01
+ R9114-4.3-04.01 R9114-10.3-03.01 R9114-4.5-01.01 R9114-10.3-02.01 R9114-6.2.1-01.02 R9114-7.2.4-03.01 R9114-3.2-01.01 R9114-3.2-01.02 R9114-4.2-01.01 R9114-4.2-02.01
  R9114-4.3-01.01 R9114-4.3-01.02 R9114-4.3-01.03 R9114-4.3-02.01 R9114-4.3.2-01.01
  R9114-4.1.2-01.01 R9114-4.1.2-02.01 R9114-4.1.2-03.01 R9114-4.2-03.01 R9114-4.2-04.01 R9114-4.3-03.01 R9114-4.3.1-01.01
- R9114-10.3-01.01`), sharedHTTP...),
+ R9114-10.3-01.01`), append(frameRules3(), sharedHTTP...)...),
 	"sse": strings.Fields("SSE-01 SSE-02 SSE-03 SSE-04 SSE-05 SSE-06 SSE-07"),
 	"upgrade": append([]string{"R6455-4.2.2-08.01", "R6455-4.2.2-08.02", "R6455-4.2.2-08.03", "R6455-4.2.2-09.04", "R6455-5.5.1-05.01",
 		openingRule, openingVersionRule, supportedVersionRule, upgradeRequiredRule, upgradeConnectionRule}, sharedWS...),
@@ -115,7 +115,6 @@ func (r *Report) summarize(jobs []contracts.Job) {
 	r.routeGaps(jobs, covered)
 	for i, j := range jobs {
 		scope := r.Scopes[i]
-		r.protocolGaps(i, j.Category)
 		state, reason := notExercised, "No observation exercised this rule in the selected scope"
 		if scope.Gate == "blocked" {
 			state, reason = "blocked", scope.Reason
@@ -131,28 +130,6 @@ func (r *Report) summarize(jobs []contracts.Job) {
 				r.addGap(i, id, g)
 			}
 		}
-	}
-}
-
-func (r *Report) protocolGaps(i int, category string) {
-	// Deferred frame and compression checks remain visible on every selected scope.
-	var ids []string
-	switch category {
-	case "http2":
-		ids = []string{"R9113-6.9-01.01", "R7541-4.2-01.01"}
-	case "http3":
-		ids = strings.Fields(`
-            R9114-7.2.8-01.01 R9114-7.2.5-01.01 R9114-7.2.7-01.01 R9114-7.2.7-01.02
-            R9114-7.2.3-01.01 R9114-7.2.3-01.02 R9114-7.2.3-01.03 R9114-6.2.2-01.01
-            R9114-6.2.1-04.01 R9114-6.2.1-04.02 R9114-4.1-01.01
-            R9114-6.2.1-03.01 R9114-7.1-02.01 R9114-5.2-06.02 R9204-2.1.2-02.01
-            R9000-4.5-03.01 R9114-7.2.1-01.01 R9114-7.2.2-01.01 R9114-7.2.4-04.01
-            R9114-7.2.4-04.02 R9114-7.2.4.1-01.01 R9204-3.1-01.01
-        `)
-	}
-	for _, id := range ids {
-		rule := rfctests.LookupRule(id)
-		r.gap(i, id, "unimplemented", rule.Condition+" - "+rule.Requirement)
 	}
 }
 

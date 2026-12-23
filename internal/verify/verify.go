@@ -89,7 +89,7 @@ func (r Report) ExitCode() int {
 	return 0
 }
 
-const inventoryRevision = "origin-wire-22"
+const inventoryRevision = "origin-wire-24"
 const statusLine = "R9112-4-01.01"
 const noBody = "R9110-9.3.2-01.01"
 const headLength = "R9110-8.6-03.02"
@@ -184,7 +184,7 @@ func (r *Report) blockHead(i int, reason string) {
 
 func (r *Report) checkHead(ctx context.Context, opt Options, i int, j contracts.Job, get observation) {
 	// RFC 9112 sections 4-6. Preserve each header before any normalization.
-	head := opt.observe(ctx, j, requestLine(j, "HEAD", j.Fixture.Path, ""), false)
+	head := opt.capture(ctx, j, requestLine(j, "HEAD", j.Fixture.Path, ""), false)
 	if head.err != nil {
 		r.blockHead(i, "HEAD: "+head.err.Error())
 		return

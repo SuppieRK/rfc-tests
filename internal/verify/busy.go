@@ -17,7 +17,7 @@ func (r *Report) checkBusy(ctx context.Context, o Options, i int, j contracts.Jo
 	const rule = "R9112-9.5-04.01"
 	a := audit{r, i, "temporary-busy", "Configured 503 followed by OPTIONS * on one connection"}
 	first := "GET " + j.Fixture.Path + " HTTP/1.1\r\nHost: " + j.Binding.Authority + "\r\nAccept-Encoding: identity\r\n\r\n"
-	x := o.observe(ctx, j, first+requestLine(j, "OPTIONS", "*", ""), false)
+	x := o.observe(ctx, j, a, first+requestLine(j, "OPTIONS", "*", ""), false)
 	if x.err != nil || x.version != "HTTP/1.1" || x.code != 503 {
 		a.block(rule, "Simulated temporary unavailability no longer established")
 		return

@@ -126,7 +126,7 @@ func (s *Scope) eventReadiness(x exchange) {
 func (opt Options) http1Readiness(ctx context.Context, j contracts.Job, s *Scope) {
 	switch j.Fixture.Mode {
 	case "busy":
-		x := opt.observe(ctx, j, requestLine(j, "GET", j.Fixture.Path, ""), false)
+		x := opt.capture(ctx, j, requestLine(j, "GET", j.Fixture.Path, ""), false)
 		s.Reason = "Simulated busy response unavailable"
 		if x.version == http11 {
 			s.Observed = &x.version
@@ -139,7 +139,7 @@ func (opt Options) http1Readiness(ctx context.Context, j contracts.Job, s *Scope
 	case "alternate":
 		opt.authorityReadiness(ctx, j, s)
 	case "uri":
-		x := opt.observe(ctx, j, requestLine(j, "GET", j.Fixture.Path, ""), false)
+		x := opt.capture(ctx, j, requestLine(j, "GET", j.Fixture.Path, ""), false)
 		if x.version == http11 {
 			s.Observed = &x.version
 		}
@@ -164,7 +164,7 @@ func (opt Options) authorityReadiness(ctx context.Context, j contracts.Job, s *S
 	for _, host := range []string{j.Binding.Authority, j.Fixture.AlternateAuthority} {
 		alt := j
 		alt.Binding.Authority = host
-		x := opt.observe(ctx, j, requestLine(alt, "GET", path, ""), false)
+		x := opt.capture(ctx, j, requestLine(alt, "GET", path, ""), false)
 		if x.version == http11 {
 			s.Observed = &x.version
 		}
@@ -183,12 +183,12 @@ func (opt Options) controlReadiness(ctx context.Context, j contracts.Job, s *Sco
 	want := "normal"
 	switch j.Fixture.Mode {
 	case "field":
-		x = opt.observe(ctx, j, requestLine(j, "GET", j.Fixture.Path, "X-Example: normal\r\n"), false)
+		x = opt.capture(ctx, j, requestLine(j, "GET", j.Fixture.Path, "X-Example: normal\r\n"), false)
 	case "message":
 		x = opt.enclosedField(ctx, j, "normal")
 	case "echo":
 		want = "test"
-		x = opt.observe(ctx, j, requestLine(j, "POST", j.Fixture.Path, "Content-Length: 4\r\n")+want, false)
+		x = opt.capture(ctx, j, requestLine(j, "POST", j.Fixture.Path, "Content-Length: 4\r\n")+want, false)
 	}
 	if x.version == http11 {
 		s.Observed = &x.version

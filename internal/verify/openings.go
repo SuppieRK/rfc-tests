@@ -67,6 +67,7 @@ func (r *Report) checkEncodedKeys(ctx context.Context, o Options, i int, j contr
 		res, err := o.opening(ctx, j, "GET", http11, func(h http.Header) { h.Set(webSocketKey, tc.value) })
 		// Section 4.2.2 permits processing the encoded string without decoding.
 		if err == nil && res.StatusCode == http.StatusSwitchingProtocols {
+			a.upgradeFields(res)
 			r.gap(i, openingRule, "unobservable", tc.name+" - 101 does not establish key decoding")
 			continue
 		}
@@ -110,16 +111,34 @@ func (o Options) opening(ctx context.Context, j contracts.Job, method, version s
 	if _, err = io.WriteString(c, "\r\n"); err != nil {
 		return nil, err
 	}
-	in := bufio.NewReader(c)
+	return openingResponse(c)
+}
+
+// RFC 9110 section 7.8. Keep the original Connection options. Reading
+// through http.ReadResponse removes the field when it contains close.
+func openingResponse(c io.Reader) (*http.Response, error) {
+	in := bufio.NewReader(io.LimitReader(c, 64<<10))
+	var header []byte
 	for {
-		res, err := http.ReadResponse(in, req)
+		line, err := in.ReadBytes('\n')
 		if err != nil {
 			return nil, err
 		}
-		_ = res.Body.Close()
-		if res.StatusCode == http.StatusSwitchingProtocols || res.StatusCode >= 200 {
-			return res, nil
+		header = append(header, line...)
+		if string(line) != "\r\n" && string(line) != "\n" {
+			continue
 		}
+		m, _, err := lines(header)
+		if err != nil {
+			return nil, err
+		}
+		if !m.validHTTPStatus() {
+			return nil, errInvalidStatus
+		}
+		if m.code == http.StatusSwitchingProtocols || m.code >= 200 {
+			return &http.Response{StatusCode: m.code, Header: m.fields}, nil
+		}
+		header = header[:0]
 	}
 }
 
@@ -131,16 +150,7 @@ func (a audit) refusedOpening(id, want string, res *http.Response, err error) bo
 		return false
 	}
 	seen := strconv.Itoa(res.StatusCode)
-	// RFC 9110 section 15.5.22 applies to every 426, even if a version is listed.
-	upgrades := res.Header.Values("Upgrade")
-	if res.StatusCode == http.StatusUpgradeRequired {
-		a.check(upgradeRequiredRule, "Upgrade identifying a required protocol", fmt.Sprint(upgrades), validProtocols(upgrades))
-	}
-	// RFC 9110 section 7.8 applies even when the opening was refused.
-	if len(upgrades) > 0 {
-		options := list(res.Header, "Connection")
-		a.check(upgradeConnectionRule, "Connection includes Upgrade", fmt.Sprint(options), slices.Contains(options, "upgrade"))
-	}
+	a.upgradeFields(res)
 	switch {
 	case res.StatusCode == http.StatusSwitchingProtocols:
 		a.check(id, want, seen, false)
@@ -165,4 +175,18 @@ func validProtocols(lines []string) bool {
 		}
 	}
 	return len(lines) > 0
+}
+
+func (a audit) upgradeFields(res *http.Response) {
+	// RFC 9110 section 15.5.22 applies to every 426, even if a version is listed.
+	upgrades := res.Header.Values("Upgrade")
+	if res.StatusCode == http.StatusUpgradeRequired {
+		a.check(upgradeRequiredRule, "Upgrade identifying a required protocol", fmt.Sprint(upgrades), validProtocols(upgrades))
+	}
+	// RFC 9110 section 7.8 applies even when the opening was refused.
+	if len(upgrades) > 0 {
+		options := list(res.Header, "Connection")
+		a.check(upgradeConnectionRule, "Connection includes Upgrade", fmt.Sprint(options), slices.Contains(options, "upgrade"))
+	}
+
 }

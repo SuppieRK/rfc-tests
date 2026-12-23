@@ -230,7 +230,9 @@ func TestHTTP2(t *testing.T) {
 			serveHTTP2File(t, w, q, &calls)
 		})
 		r := evaluate(t, target, opt)
-		if r.ExitCode() != 1 || calls.Load() != 3 {
+		// GETs for the window and stream-state checks can reach the
+		// handler before the peer processes the rest of the exchange.
+		if r.ExitCode() != 1 || calls.Load() < 4 {
 			t.Fatal(secure, r.ExitCode(), calls.Load(), r.Scopes)
 		}
 		expectRule(t, r, headLength, "head", "fail")
@@ -1779,5 +1781,20 @@ func strictStreamFields(handler http.HandlerFunc) http.HandlerFunc {
 			}
 		}
 		handler(w, q)
+	}
+}
+
+// RFC 9114 section 5.2. Server GOAWAY IDs may stay equal or decrease.
+func TestGoAwayOrder(t *testing.T) {
+	for _, tc := range []struct {
+		last    byte
+		outcome string
+	}{{0, "pass"}, {8, "fail"}} {
+		target, opt := rawHTTP3Fixture(t, "http3", func(t *testing.T, c *quic.Conn) {
+			writeUni3(t, c, []byte{0, 4, 0, 7, 1, 4, 7, 1, tc.last})
+			serveHTTP3HeadData(t, c)
+		})
+		r := evaluate(t, target, opt)
+		expectRule(t, r, "R9114-5.2-06.02", "control-stream", tc.outcome)
 	}
 }

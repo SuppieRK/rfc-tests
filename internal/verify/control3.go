@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/quicvarint"
 )
 
 type control3 struct {
+	goAway    []uint64
 	first     uint64
 	hasFirst  bool
 	duplicate bool
@@ -43,7 +45,7 @@ func observeControl3(ctx context.Context, conn *quic.Conn) *control3 {
 			return &control3{err: err}
 		}
 		if kind == 0 {
-			return readControl3(r)
+			return observeSettings3(r, stream, deadline)
 		}
 	}
 	return &control3{err: errors.New("control stream not identified within 16 streams")}
@@ -103,6 +105,15 @@ func (a audit) controlStream(c *control3) {
 	const unique = "R9114-7.2.4-03.01"
 	a.scenario = "control-stream"
 	a.evidence = "HTTP/3 server control stream on the HEAD connection"
+	if len(c.goAway) > 1 {
+		increasing := false
+		for i, v := range c.goAway[1:] {
+			if v > c.goAway[i] {
+				increasing = true
+			}
+		}
+		a.check("R9114-5.2-06.02", "Non-increasing GOAWAY identifiers", fmt.Sprint(c.goAway), !increasing)
+	}
 	if !c.hasFirst {
 		a.block(first, c.err.Error())
 		a.block(unique, "No initial SETTINGS available")
@@ -121,4 +132,45 @@ func (a audit) controlStream(c *control3) {
 		observed = fmt.Sprintf("Repeated setting ID 0x%x", c.setting)
 	}
 	a.check(unique, "Each setting ID appears at most once", observed, !c.duplicate)
+}
+
+// RFC 9114 sections 5.2 and 7.2.6. Ignore unrelated frames and
+// compare only complete single-varint identifiers.
+func (c *control3) readGoAway(r *bufio.Reader) {
+	for range 16 {
+		kind, size, err := frameHeader3(r)
+		if err != nil {
+			return
+		}
+		if kind != 7 {
+			if skipFrame3(r, size) != nil {
+				return
+			}
+			continue
+		}
+		if size > 8 {
+			return
+		}
+		var buf [8]byte
+		if _, err = io.ReadFull(r, buf[:size]); err != nil {
+			return
+		}
+		id, n, err := quicvarint.Parse(buf[:size])
+		if err != nil || uint64(n) != size {
+			return
+		}
+		c.goAway = append(c.goAway, id)
+	}
+}
+
+func observeSettings3(r *bufio.Reader, stream *quic.ReceiveStream, deadline time.Time) *control3 {
+	control := readControl3(r)
+	if control.err == nil && control.first == 4 {
+		// GOAWAY is optional. Only compare IDs observed during this exchange.
+		if end := time.Now().Add(50 * time.Millisecond); end.Before(deadline) {
+			_ = stream.SetReadDeadline(end)
+		}
+		control.readGoAway(r)
+	}
+	return control
 }
