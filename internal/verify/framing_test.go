@@ -445,3 +445,44 @@ func TestRejectionWithoutReasonSpace(t *testing.T) {
 	expectRule(t, r, "R9112-4-01.01", "host-alpha-port", "fail")
 	expectRule(t, r, "R9112-3.2-04.03", "host-alpha-port", "pass")
 }
+
+// RFC 9112 section 4. A number after an unknown version cannot
+// establish rejection even when it happens to be 400.
+func TestAmbiguousRejectionStatus(t *testing.T) {
+	for _, tc := range []struct{ request, scenario, rule string }{
+		{"get /", "method-case", "R9112-3.1-01.01"},
+		{"% HTTP/1.1", "invalid-target", "R9112-3.2-02.01"},
+		{"OPTIONS *", "server-options", asteriskFormRule},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			r := bareFramingOrigin(t, tc.request, "NOTHTTP 400 Bad")
+			expectRule(t, r, "R9112-4-01.01", tc.scenario, "fail")
+			expectScenarioGap(t, r, tc.rule, tc.scenario, "blocked")
+		})
+	}
+}
+
+// RFC 9112 section 9.6. A second final response can span TLS records.
+func TestSplitUnsolicitedReply(t *testing.T) {
+	s := httptest.NewTLSServer(closeCoded(func(w http.ResponseWriter, q *http.Request) {
+		if q.Method != "GET" || !q.Close {
+			staticRepresentation(w, q)
+			return
+		}
+		c, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer closeFixture(t, c)
+		writeFixture(t, c, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n"+identity+"HTTP/1.1 200")
+		writeFixture(t, c, " OK\r\nContent-Length: 0\r\n\r\n")
+	}))
+	defer s.Close()
+	target := fixture(t, s, "/")
+	opt := trustServer(t, s, &target.Endpoints[0], "http/1.1")
+	r := evaluate(t, target, opt)
+	expectRule(t, r, "R9112-9.6-02.01", "request-after-close", "fail")
+	expectRule(t, r, "R9112-9.6-04.01", "request-after-close", "fail")
+	expectScenarioGap(t, r, "R9112-9.6-02.02", "request-after-close", "unobservable")
+}

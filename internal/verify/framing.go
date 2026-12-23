@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"slices"
 	"strconv"
@@ -64,7 +63,9 @@ func (o Options) follow(ctx context.Context, j contracts.Job, a audit, request s
 	}
 	// Extra bytes already received cannot answer a future request.
 	if len(rest) > 0 {
-		return followed{observation: first, next: a.checkedStatus(parseWire(rest)), unsolicited: true}
+		// Finish this response within the original deadline and byte budget.
+		next, _ := readFirst(ctx, io.MultiReader(bytes.NewReader(rest), c), captureLimit(j)-int64(len(first.raw)))
+		return followed{observation: first, next: a.checkedStatus(next), unsolicited: true}
 	}
 	// The peer may have closed already. Its transport end decides the outcome.
 	_, _ = io.WriteString(c, requestLine(j, "GET", j.Fixture.Path, ""))
@@ -115,8 +116,9 @@ func (m message) validHTTPStatus() bool {
 
 // Read until the first final response is complete or the transport ends.
 // An empty end means that the response completed on an open connection.
-func readFirst(ctx context.Context, c net.Conn, limit int64) (observation, []byte) {
+func readFirst(ctx context.Context, c io.Reader, limit int64) (observation, []byte) {
 	var data []byte
+	c = io.LimitReader(c, limit)
 	buf := make([]byte, 4096)
 	for {
 		n, err := c.Read(buf)
@@ -353,7 +355,7 @@ func (r *Report) checkCodingPrecedence(ctx context.Context, o Options, i int, j 
 	const coded = "4\r\n" + text + "\r\n0\r\n\r\n"
 	const want = "Decode the chunked content"
 	a := audit{r, i, "coding-over-length", "POST with Transfer-Encoding: chunked and Content-Length: " + strconv.Itoa(len(coded))}
-	x := a.checkedStatus(o.observe(ctx, j, requestLine(j, "POST", j.Fixture.Path, "Content-Length: "+strconv.Itoa(len(coded))+"\r\nTransfer-Encoding: chunked\r\n")+coded, false))
+	x := o.observe(ctx, j, a, requestLine(j, "POST", j.Fixture.Path, "Content-Length: "+strconv.Itoa(len(coded))+"\r\nTransfer-Encoding: chunked\r\n")+coded, false)
 	switch {
 	case x.echoes(text):
 		a.check(codingPrecedenceRule, want, "Exact decoded content", true)
@@ -376,7 +378,7 @@ func (r *Report) checkChunkSizes(ctx context.Context, o Options, i int, j contra
 	} {
 		a := audit{r, i, tc.name, "POST with four content bytes and chunk size " + tc.size}
 		// End the upload where possible. A server may wait for a large chunk.
-		x := a.checkedStatus(o.observe(ctx, j, requestLine(j, "POST", j.Fixture.Path, "Transfer-Encoding: chunked\r\n")+tc.size+"\r\ntest\r\n0\r\n\r\n", j.Binding.Transport == "tcp"))
+		x := o.observe(ctx, j, a, requestLine(j, "POST", j.Fixture.Path, "Transfer-Encoding: chunked\r\n")+tc.size+"\r\ntest\r\n0\r\n\r\n", j.Binding.Transport == "tcp")
 		decide, accepted := a.recommend, x.delimited("POST") && x.code < 300
 		if tc.id == chunkOverflowRule {
 			// Other content can also result from an accepted partial upload.

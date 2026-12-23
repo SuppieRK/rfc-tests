@@ -87,10 +87,15 @@ func peerError3(err error) string {
 // RFC 9114 sections 8 and 8.1. Only the HTTP/3 codes defined for this
 // exchange can explain a rejection. Treat unknown codes as H3_NO_ERROR.
 func rejectionCode3(code http3.ErrCode) string {
-	if code < http3.ErrCodeNoError || code > http3.ErrCodeVersionFallback {
+	// These probes send ordinary HTTP requests with malformed fields.
+	// CONNECT, framing, stream setup and SETTINGS errors cannot be
+	// attributed to those fields. Extended CONNECT takes a separate path.
+	switch code {
+	case http3.ErrCodeMessageError, http3.ErrCodeGeneralProtocolError, http3.ErrCodeInternalError:
+		return code.String()
+	default:
 		return http3.ErrCodeNoError.String()
 	}
-	return code.String()
 }
 
 func startHTTP3(ctx context.Context, conn *quic.Conn, connect bool) error {

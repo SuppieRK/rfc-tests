@@ -46,12 +46,14 @@ func acceptValue(key string) string {
 type socket struct {
 	io.Reader
 	io.Writer
-	status      int
-	fields      http.Header
-	key         string
-	upstream    io.ReadWriter
-	frameNumber int
-	lastText    string
+	status       int
+	fields       http.Header
+	key          string
+	upstream     io.ReadWriter
+	frameNumber  int
+	lastText     string
+	fragmentOp   ws.OpCode
+	fragmentData []byte
 }
 
 // RFC 8441 section 5 and RFC 9220 section 3. Only a final 2xx
@@ -288,8 +290,9 @@ var errSocketFrameLimit = errors.New("WebSocket frame limit reached")
 
 // Reassemble a bounded message, allowing control frames between fragments.
 func (c *socket) receive(a audit, target replyTarget, pending *bytes.Buffer) (ws.OpCode, []byte, error) {
-	var data []byte
-	var first ws.OpCode
+	// RFC 6455 section 5.4. A matching Pong can interrupt the echo.
+	first, data := c.fragmentOp, c.fragmentData
+	c.fragmentOp, c.fragmentData = 0, nil
 	for c.frameNumber < maxSocketFrames {
 		frame, err := c.readReplyFrame(a, first != 0, len(data), pending)
 		if err != nil {
@@ -307,6 +310,7 @@ func (c *socket) receive(a audit, target replyTarget, pending *bytes.Buffer) (ws
 			continue
 		case ws.OpPong:
 			if target.matches(ws.OpPong, payload) {
+				c.fragmentOp, c.fragmentData = first, data
 				return ws.OpPong, payload, nil
 			}
 			continue

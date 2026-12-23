@@ -169,7 +169,7 @@ func upgradeEchoFixture(w http.ResponseWriter, q *http.Request) net.Conn {
 // RFC 9110 section 7.8. Sending Upgrade also requires its connection option.
 func TestUpgradeConnectionOption(t *testing.T) {
 	for _, tc := range []struct{ connection, outcome string }{
-		{"", "fail"}, {"close", "fail"}, {"keep-alive, uPgRaDe", "pass"},
+		{"", "fail"}, {"close", "fail"}, {"keep-alive, uPgRaDe", "pass"}, {"Upgrade, close", "pass"},
 	} {
 		r := versionRefusal(t, "websocket", tc.connection)
 		expectRule(t, r, "R9110-7.8-01.01", "unsupported-version", tc.outcome)
@@ -194,4 +194,20 @@ func versionRefusal(t *testing.T, upgrade, connection string) Report {
 			_ = c.Close()
 		}
 	})
+}
+
+// RFC 9110 section 7.8 applies even when RFC 6455 section 4.2.2
+// leaves decoding a malformed key unobservable.
+func TestUpgradeFieldsOnAcceptedKey(t *testing.T) {
+	r := openingOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if strings.HasPrefix(q.Header.Get(webSocketKey), "!") {
+			raw(t, w, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: "+acceptValue(q.Header.Get(webSocketKey))+"\r\n\r\n")
+			return
+		}
+		if c, _, _, err := ws.UpgradeHTTP(q, w); err == nil {
+			_ = c.Close()
+		}
+	})
+	expectScenarioGap(t, r, openingRule, "invalid-base64-key", "unobservable")
+	expectRule(t, r, upgradeConnectionRule, "invalid-base64-key", "fail")
 }

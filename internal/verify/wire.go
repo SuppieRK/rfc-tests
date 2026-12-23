@@ -140,7 +140,13 @@ func boundConnection(ctx context.Context, c net.Conn) (func() bool, error) {
 	return context.AfterFunc(ctx, func() { _ = c.SetDeadline(time.Now()) }), nil
 }
 
-func (o Options) observe(ctx context.Context, j contracts.Job, request string, halfClose bool) observation {
+// RFC 9112 section 4. Check the status before using it as evidence.
+// Readiness and complete response audits inspect the raw capture separately.
+func (o Options) observe(ctx context.Context, j contracts.Job, a audit, request string, halfClose bool) observation {
+	return a.checkedStatus(o.capture(ctx, j, request, halfClose))
+}
+
+func (o Options) capture(ctx context.Context, j contracts.Job, request string, halfClose bool) observation {
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
 	c, release, err := o.open(ctx, j)

@@ -2,9 +2,11 @@ package verify
 
 import (
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"testing"
+	"time"
 
 	"golang.org/x/net/http2"
 )
@@ -23,7 +25,7 @@ func frameLimitOrigin(t *testing.T, limit uint32, reply func(*http2.Framer, [8]b
 		}
 		return writeWireResponse(f, "valid")
 	}, func(f *http2.Framer, r io.Reader) error {
-		if err := f.WriteSettings(http2.Setting{ID: http2.SettingMaxFrameSize, Val: limit}); err != nil {
+		if err := f.WriteSettings(http2.Setting{ID: http2.SettingMaxFrameSize, Val: limit}, http2.Setting{ID: http2.SettingHeaderTableSize, Val: 0}); err != nil {
 			return err
 		}
 		first, err := f.ReadFrame()
@@ -39,22 +41,38 @@ func frameLimitOrigin(t *testing.T, limit uint32, reply func(*http2.Framer, [8]b
 	return evaluate(t, protocolTarget(t, s, "http2", "HTTP/2"), Options{})
 }
 
+func probeFrameBytes(t *testing.T, r io.Reader, limit uint32) ([9]byte, []byte, error) {
+	t.Helper()
+	var h [9]byte
+	if _, err := io.ReadFull(r, h[:]); err != nil {
+		return h, nil, err
+	}
+	payload := make([]byte, binary.BigEndian.Uint32(h[:4])>>8)
+	if len(payload) >= 16384 && len(payload) != int(limit)+1 {
+		t.Errorf("payload %d for advertised size %d", len(payload), limit)
+	}
+	_, err := io.ReadFull(r, payload)
+	return h, payload, err
+}
+
 func readProbe2(t *testing.T, f *http2.Framer, r io.Reader, limit uint32, reply func(*http2.Framer, [8]byte) error) error {
 	t.Helper()
+	firstBlock := true
 	for {
-		var h [9]byte
-		if _, err := io.ReadFull(r, h[:]); err != nil {
-			if err == io.EOF { // The advertised limit may rule out this case.
-				return nil
+		h, payload, err := probeFrameBytes(t, r, limit)
+		if errors.Is(err, io.EOF) {
+			return nil
+		} // An advertised limit may rule out this case.
+		if err != nil {
+			return err
+		}
+		// RFC 9113 section 4.3.1. Reject a setup field block without a
+		// size update after the client acknowledges a zero table limit.
+		if firstBlock && h[3] == byte(http2.FrameHeaders) && h[4]&byte(http2.FlagHeadersPadded) == 0 && h[8] != 0 {
+			firstBlock = false
+			if len(payload) == 0 || payload[0] != 0x20 {
+				return f.WriteGoAway(0, http2.ErrCodeCompression, nil)
 			}
-			return err
-		}
-		payload := make([]byte, binary.BigEndian.Uint32(h[:4])>>8)
-		if _, err := io.ReadFull(r, payload); err != nil {
-			return err
-		}
-		if len(payload) >= 16384 && len(payload) != int(limit)+1 {
-			t.Errorf("payload %d for advertised size %d", len(payload), limit)
 		}
 		if h[3] == byte(http2.FramePing) && binary.BigEndian.Uint32(h[5:]) == 0 && len(payload) == 8 {
 			return reply(f, [8]byte(payload))
@@ -78,7 +96,11 @@ func TestFrameErrorScope(t *testing.T) {
 	}{
 		{"reset", "pass", func(f *http2.Framer, _ [8]byte) error { return f.WriteRSTStream(1, http2.ErrCodeFrameSize) }},
 		{"connection", "pass", func(f *http2.Framer, _ [8]byte) error { return f.WriteGoAway(1, http2.ErrCodeFrameSize, nil) }},
-		{"wrong", "fail", func(f *http2.Framer, _ [8]byte) error { return f.WriteGoAway(1, http2.ErrCodeProtocol, nil) }},
+		{"generic", "pass", func(f *http2.Framer, _ [8]byte) error { return f.WriteGoAway(1, http2.ErrCodeProtocol, nil) }},
+		{"internal", "pass", func(f *http2.Framer, _ [8]byte) error { return f.WriteRSTStream(1, http2.ErrCodeInternal) }},
+		{"wrong", "fail", func(f *http2.Framer, _ [8]byte) error { return f.WriteGoAway(1, http2.ErrCodeFlowControl, nil) }},
+		{"load", "", func(f *http2.Framer, _ [8]byte) error { return f.WriteGoAway(1, http2.ErrCodeEnhanceYourCalm, nil) }},
+		{"fallback", "", func(f *http2.Framer, _ [8]byte) error { return f.WriteGoAway(1, http2.ErrCodeHTTP11Required, nil) }},
 		{"closed", "", func(*http2.Framer, [8]byte) error { return nil }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -93,7 +115,7 @@ func TestFrameErrorScope(t *testing.T) {
 }
 
 // RFC 9113 sections 5.1 and 6.1–6.8. The required error depends on
-// which part of the frame was invalid.
+// which part of the frame was invalid. Section 5.4 also permits a generic error.
 func TestFrameProtocolAndSizeErrors(t *testing.T) {
 	r := frameErrorOrigin(t, func(f *http2.Framer, _ [8]byte) error {
 		return f.WriteGoAway(0, http2.ErrCodeProtocol, nil)
@@ -105,6 +127,13 @@ func TestFrameProtocolAndSizeErrors(t *testing.T) {
 	expectRule(t, r, "R9113-6.4-02.02", "reset-idle", "pass")
 	expectRule(t, r, "R9113-6.7-02.02", "ping-stream", "pass")
 	expectRule(t, r, "R9113-6.8-01.01", "goaway-stream", "pass")
+	expectRule(t, r, "R9113-6.7-03.01", "ping-length", "pass")
+	r = frameErrorOrigin(t, func(f *http2.Framer, _ [8]byte) error { return f.WriteGoAway(0, http2.ErrCodeFlowControl, nil) })
+	expectRule(t, r, "R9113-6.5-01.01", "settings-stream", "fail")
+	expectRule(t, r, "R9113-6.5-01.02", "settings-ack-payload", "fail")
+	expectRule(t, r, "R9113-6.5-01.03", "settings-length", "fail")
+	expectRule(t, r, "R9113-6.5.2-01.01", "settings-push", "fail")
+	expectRule(t, r, "R9113-6.9-02.03", "window-length", "fail")
 	expectRule(t, r, "R9113-6.4-02.03", "reset-length", "fail")
 	expectRule(t, r, "R9113-6.7-03.01", "ping-length", "fail")
 	expectRule(t, r, "R9113-6.8-01.02", "goaway-length", "fail")
@@ -152,4 +181,30 @@ func TestFrameSizeNegotiation(t *testing.T) {
 	expectRule(t, r, "R9113-4.2-02.01", "above-frame-limit", "pass")
 	r = frameLimitOrigin(t, 1<<24-1, reply)
 	expectScenarioGap(t, r, "R9113-4.2-02.01", "above-frame-limit", "unobservable")
+}
+
+// RFC 9113 section 6.7. If the control PING times out, no malformed
+// frame has been tested. The report must remain incomplete.
+func TestFrameControlTimeout(t *testing.T) {
+	s := wireServer2(t, func(f *http2.Framer, _ net.Conn) error {
+		if _, err := f.ReadFrame(); err != nil {
+			return err
+		}
+		return writeWireResponse(f, "valid")
+	}, func(f *http2.Framer, r io.Reader) error {
+		if err := f.WriteSettings(); err != nil {
+			return err
+		}
+		_, _ = io.Copy(io.Discard, r)
+		return nil
+	})
+	defer s.Close()
+	r := evaluate(t, protocolTarget(t, s, "http2", "HTTP/2"), Options{Timeout: 50 * time.Millisecond})
+	expectScenarioGap(t, r, "R9113-6.7-03.01", "ping-length", "blocked")
+}
+
+func TestZeroHeaderTableSetup(t *testing.T) {
+	r := frameErrorOrigin(t, func(f *http2.Framer, _ [8]byte) error { return f.WriteGoAway(0, http2.ErrCodeProtocol, nil) })
+	expectRule(t, r, "R9113-6.3-01.02", "priority-length", "pass")
+	expectRule(t, r, "R9113-6.10-01.01", "continuation-stream", "pass")
 }

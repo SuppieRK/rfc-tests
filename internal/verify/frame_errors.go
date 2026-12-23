@@ -43,7 +43,7 @@ var frameCases2 = []frameCase2{
 	// RFC 9113 sections 5.1, 6.1 and 6.2.
 	{"idle-data", "R9113-5.1-02.01", http2.FrameData, 1, 0, nil, http2.ErrCodeProtocol, connectionError},
 	{"data-zero", "R9113-6.1-01.01", http2.FrameData, 0, 0, nil, http2.ErrCodeProtocol, connectionError},
-	{"headers-zero", "R9113-6.2-01.01", http2.FrameHeaders, 0, http2.FlagHeadersEndHeaders, []byte{0x82, 0x86, 0x84}, http2.ErrCodeProtocol, connectionError},
+	{"headers-zero", "R9113-6.2-01.01", http2.FrameHeaders, 0, http2.FlagHeadersEndHeaders, []byte{0x20, 0x82, 0x86, 0x84}, http2.ErrCodeProtocol, connectionError},
 	// RFC 9113 sections 6.4, 6.7 and 6.8.
 	{"reset-zero", "R9113-6.4-02.01", http2.FrameRSTStream, 0, 0, make([]byte, 4), http2.ErrCodeProtocol, connectionError},
 	{"reset-idle", "R9113-6.4-02.02", http2.FrameRSTStream, 1, 0, make([]byte, 4), http2.ErrCodeProtocol, connectionError},
@@ -66,8 +66,8 @@ var frameCases2 = []frameCase2{
 	{"window-length", "R9113-6.9-02.03", http2.FrameWindowUpdate, 0, 0, make([]byte, 3), http2.ErrCodeFrameSize, connectionError},
 	{"window-overflow-stream", "R9113-6.9.1-01.01", http2.FrameWindowUpdate, 1, 0, []byte{127, 255, 255, 255}, http2.ErrCodeFlowControl, streamError},
 	{"window-overflow-connection", "R9113-6.9.1-01.02", http2.FrameWindowUpdate, 0, 0, []byte{127, 255, 255, 255}, http2.ErrCodeFlowControl, connectionError},
-	// RFC 9113 sections 4.3 and 5.1.1. HPACK index zero is invalid (RFC 7541 section 6.1).
-	{"hpack-index-zero", "R9113-4.3-01.01", http2.FrameHeaders, 1, http2.FlagHeadersEndHeaders | http2.FlagHeadersEndStream, []byte{0x80}, http2.ErrCodeCompression, connectionError},
+	// RFC 9113 sections 4.3 and 5.1.1. Prefix raw field blocks with a zero table size update (0x20). HPACK index zero is invalid (RFC 7541 section 6.1).
+	{"hpack-index-zero", "R9113-4.3-01.01", http2.FrameHeaders, 1, http2.FlagHeadersEndHeaders | http2.FlagHeadersEndStream, []byte{0x20, 0x80}, http2.ErrCodeCompression, connectionError},
 	{"decreasing-stream", "R9113-5.1.1-01.01", http2.FrameHeaders, 1, http2.FlagHeadersEndHeaders | http2.FlagHeadersEndStream, nil, http2.ErrCodeProtocol, higherStream},
 	// RFC 9113 sections 6.1 and 6.2. The single pad length octet leaves no padding.
 	{"data-padding", "R9113-6.1-02.01", http2.FrameData, 1, http2.FlagDataPadded, []byte{1}, http2.ErrCodeProtocol, openStream},
@@ -111,18 +111,18 @@ func (a audit) checkFrameError2(ctx context.Context, o Options, j contracts.Job,
 		return
 	}
 	defer release()
-	f := http2.NewFramer(c, c)
-	f.SetMaxReadFrameSize(16384)
-	if _, err = io.WriteString(c, http2.ClientPreface); err != nil {
-		a.block(tc.rule, err.Error())
-		return
-	}
-	if err = f.WriteSettings(http2.Setting{ID: http2.SettingEnablePush, Val: 0}); err != nil {
+	f, err := startHTTP2(c)
+	if err != nil {
 		a.block(tc.rule, err.Error())
 		return
 	}
 	x := response2{frames: f, maxFrameSize: 16384}
-	if p := x.ping2(false); p.err != nil || p.received != p.sent {
+	p := x.ping2(false)
+	if p.err != nil {
+		a.block(tc.rule, "Control PING failed: "+p.err.Error())
+		return
+	}
+	if p.received != p.sent {
 		a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - No matching control PING acknowledgement")
 		return
 	}
@@ -180,7 +180,7 @@ func (a audit) frameVerdict2(frame http2.Frame, tc frameCase2, nonce [8]byte) bo
 			if tc.mode == streamError {
 				a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - Connection PING cannot prove stream handling")
 			} else {
-				a.check(tc.rule, "GOAWAY "+tc.want.String(), "Acknowledged a later PING", false)
+				a.check(tc.rule, "GOAWAY "+expectedError2(tc.want.String()), "Acknowledged a later PING", false)
 			}
 			return true
 		}
@@ -190,7 +190,7 @@ func (a audit) frameVerdict2(frame http2.Frame, tc frameCase2, nonce [8]byte) bo
 
 func (a audit) frameCode2(tc frameCase2, kind string, code http2.ErrCode, scopeOK bool) {
 	seen := kind + " " + code.String()
-	if code == http2.ErrCodeNo || code == http2.ErrCodeCancel || code == http2.ErrCodeRefusedStream {
+	if slices.Contains(unrelatedErrors, code.String()) {
 		a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - "+seen+" does not establish a frame error")
 		return
 	}
@@ -198,7 +198,20 @@ func (a audit) frameCode2(tc frameCase2, kind string, code http2.ErrCode, scopeO
 	if tc.mode == streamError {
 		want = "RST_STREAM or GOAWAY "
 	}
-	a.check(tc.rule, want+tc.want.String(), seen, scopeOK && code == tc.want)
+	a.check(tc.rule, want+expectedError2(tc.want.String()), seen, scopeOK && allowedError2(code.String(), tc.want.String()))
+}
+
+// RFC 9113 section 5.4. Generic codes can replace a specific code,
+// without changing which stream or connection must be closed.
+func allowedError2(code, want string) bool {
+	return code == want || code == http2.ErrCodeProtocol.String() || code == http2.ErrCodeInternal.String()
+}
+
+func expectedError2(code string) string {
+	if code == http2.ErrCodeProtocol.String() {
+		return "PROTOCOL_ERROR or INTERNAL_ERROR"
+	}
+	return code + " or a generic HTTP/2 error"
 }
 
 func settingBytes(id http2.SettingID, value uint32) []byte {
@@ -210,7 +223,7 @@ func settingBytes(id http2.SettingID, value uint32) []byte {
 func (tc frameCase2) send(ctx context.Context, j contracts.Job, f *http2.Framer) error {
 	switch tc.mode {
 	case unfinishedBlock:
-		if err := f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, BlockFragment: []byte{0x82, 0x86, 0x84}}); err != nil {
+		if err := f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, BlockFragment: []byte{0x20, 0x82, 0x86, 0x84}}); err != nil {
 			return err
 		}
 	case higherStream, openStream, streamError:
