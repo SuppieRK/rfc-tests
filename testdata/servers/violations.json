@@ -14,10 +14,6 @@
     "R9110-13.1.4-01.01 if-match-precedence",
     "R9110-13.1.4-01.02 invalid-if-unmodified-since",
     "R9110-14.2-02.02 head-range",
-    "R9114-10.3-01.01 leading-space",
-    "R9114-10.3-01.01 leading-tab",
-    "R9114-10.3-01.01 trailing-space",
-    "R9114-10.3-01.01 trailing-tab",
     "R9114-4.1.2-03.01 empty-name"
   ],
   "nginx": [

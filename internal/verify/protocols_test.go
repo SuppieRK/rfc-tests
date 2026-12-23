@@ -452,8 +452,8 @@ func TestWebSocket(t *testing.T) {
 		if q.URL.Path != "/websocket" || q.Host != "app.example.test" {
 			t.Error("wrong route")
 		}
-		c, _, _, err := ws.UpgradeHTTP(q, w)
-		if err != nil {
+		c := upgradeEchoFixture(w, q)
+		if c == nil {
 			return
 		}
 		defer closeFixture(t, c)
@@ -859,6 +859,8 @@ func writeWireBody(f *http2.Framer, name string) error {
 
 func wireResponseFields(name string) []hpack.HeaderField {
 	switch name {
+	case "bad-rejection":
+		return []hpack.HeaderField{{Name: ":status", Value: "400"}, {Name: "x-bad", Value: "a\x00b"}}
 	case "103", "204":
 		return []hpack.HeaderField{{Name: ":status", Value: name}, {Name: "content-length", Value: "0"}}
 	case "101", "205", "600":
@@ -882,6 +884,9 @@ func wireResponseFields(name string) []hpack.HeaderField {
 		fields = append(fields, hpack.HeaderField{Name: "bad name", Value: "ok"})
 	case "nul-value":
 		fields = append(fields, hpack.HeaderField{Name: "x-example", Value: "a\x00b"})
+	case "mixed-invalid":
+		fields = append(fields, hpack.HeaderField{Name: "x-bad", Value: "a\x00b"})
+		fallthrough
 	case "leading-tab":
 		fields = append(fields, hpack.HeaderField{Name: "x-example", Value: "\tdata"})
 	case "uppercase":
@@ -1349,13 +1354,33 @@ func readFixtureMessage(c io.Reader) ([]byte, bool) {
 
 // RFC 9114 sections 4.2 and 4.3. Use the same ordered field lists as
 // the HTTP/2 tests, encoded directly with QPACK.
+// RFC 9114 section 10.3 refers to RFC 9110 section 5.5 without an explicit position ban.
+func TestHTTP3ResponseWhitespace(t *testing.T) {
+	for _, value := range []string{" x", "x ", "\tx", "x\t"} {
+		target, opt := rawHTTP3Fixture(t, "http3", func(t *testing.T, c *quic.Conn) {
+			s, err := c.AcceptStream(t.Context())
+			if err != nil {
+				return
+			}
+			defer closeFixture(t, s)
+			if _, err = io.Copy(io.Discard, s); err != nil {
+				return
+			}
+			if err = writeFields3(s, []hpack.HeaderField{{Name: ":status", Value: "200"}, {Name: "x-example", Value: value}}); err != nil {
+				t.Error(err)
+			}
+		})
+		expectRule(t, evaluate(t, target, opt), "R9114-10.3-02.01", "get", "warning")
+	}
+}
+
 func TestHTTP3WireRules(t *testing.T) {
 	for _, tc := range []struct{ name, id string }{
 		{"uppercase", "R9114-4.2-01.01"},
 		{"101", "R9114-4.5-01.01"},
 		{"invalid-name", "R9114-10.3-02.01"},
 		{"nul-value", "R9114-10.3-02.01"},
-		{"leading-tab", "R9114-10.3-02.01"},
+		{"mixed-invalid", "R9114-10.3-02.01"},
 		{"unknown", "R9114-4.3-01.01"},
 		{"request", "R9114-4.3-01.02"},
 		{"trailer", "R9114-4.3-01.03"},

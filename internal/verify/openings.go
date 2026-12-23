@@ -15,6 +15,7 @@ import (
 )
 
 const (
+	upgradeRequiredRule  = "R9110-15.5.22-01.01"
 	openingRule          = "R6455-4.2.1-01.01"
 	openingVersionRule   = "R6455-4.2.2-04.01"
 	supportedVersionRule = "R6455-4.2.2-04.02"
@@ -128,6 +129,11 @@ func (a audit) refusedOpening(id, want string, res *http.Response, err error) bo
 		return false
 	}
 	seen := strconv.Itoa(res.StatusCode)
+	// RFC 9110 section 15.5.22 applies to every 426, even if a version is listed.
+	if res.StatusCode == http.StatusUpgradeRequired {
+		upgrades := list(res.Header, "Upgrade")
+		a.check(upgradeRequiredRule, "Upgrade identifying a required protocol", fmt.Sprint(upgrades), slices.ContainsFunc(upgrades, func(v string) bool { return v != "" }))
+	}
 	switch {
 	case res.StatusCode == http.StatusSwitchingProtocols:
 		a.check(id, want, seen, false)

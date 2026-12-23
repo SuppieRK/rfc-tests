@@ -134,9 +134,9 @@ func (r *Report) recordCase(scope int, tc textCase, result caseReport) {
 		}
 	}
 	for n, g := range r.Gaps {
-		if g.Scope == scope && g.Rule == rule && g.State == "unobservable" && g.caseID == tc.id {
+		if g.Scope == scope && g.caseID == tc.id {
 			r.Gaps[n].Reason += ". " + evidence
-			observed = true
+			observed = observed || g.Rule == rule
 		}
 	}
 	if !observed && !slices.Contains([]string{"OK", "NON-STRICT", "INFORMATIONAL"}, result.Behavior) {
@@ -147,7 +147,7 @@ func (r *Report) recordCase(scope int, tc textCase, result caseReport) {
 type caseReport struct {
 	ID, Agent, Behavior, BehaviorClose string
 	IsServer                           *bool
-	WasClean, FailedByMe               bool
+	WasClean, FailedByMe               *bool
 	RemoteCloseCode                    *int
 }
 

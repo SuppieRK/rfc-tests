@@ -17,6 +17,7 @@ import (
 )
 
 const (
+	exactEcho                = "Exact echo"
 	fixedRequest             = "fixed-request"
 	plainChunked             = "chunked-plain"
 	equalLengthRule          = "R9112-6.3-07.02"
@@ -40,7 +41,7 @@ func (r *Report) checkEcho(ctx context.Context, o Options, i int, j contracts.Jo
 	equal := o.observe(ctx, j, requestLine(j, "POST", j.Fixture.Path, "Content-Length: 4, 4\r\n")+"test", false)
 	switch {
 	case equal.echoes("test"):
-		listCase.check(equalLengthRule, "One four-byte content length", "Exact echo", true)
+		listCase.check(equalLengthRule, "One four-byte content length", exactEcho, true)
 	case equal.code == 400:
 		r.gap(i, equalLengthRule, "inapplicable", "Identical length list rejected as permitted by RFC 9110 section 8.6")
 	default:
@@ -209,7 +210,7 @@ func (r *Report) checkFields(ctx context.Context, o Options, i int, j contracts.
 		{"bare-cr-field", "R9112-2.2-04.01", "X-Example: a\rb", "a b", true},
 	} {
 		a := audit{r, i, c.name, "GET " + j.Fixture.Path + " with one controlled field value"}
-		x := o.observe(ctx, j, requestLine(j, "GET", j.Fixture.Path, c.line+"\r\n"), false)
+		x := a.checkedStatus(o.observe(ctx, j, requestLine(j, "GET", j.Fixture.Path, c.line+"\r\n"), false))
 		if x.err != nil {
 			a.block(c.id, x.err.Error())
 			continue
@@ -222,10 +223,14 @@ func (r *Report) checkFields(ctx context.Context, o Options, i int, j contracts.
 			a.block(c.id, fmt.Sprintf("No public field value, status %d", x.code))
 			continue
 		}
-		match := x.echoes(c.want)
+		v, err := x.content(4096)
+		if err != nil || !x.delimited("GET") {
+			a.incompleteResponse(c.id, x, "No complete field echo")
+			continue
+		}
+		match := string(v) == c.want
 		if c.name == "folded-field" && !match {
-			v, err := x.content(4096)
-			match = err == nil && len(v) >= 3 && v[0] == 'a' && v[len(v)-1] == 'b' && strings.Trim(string(v[1:len(v)-1]), " ") == ""
+			match = len(v) >= 3 && v[0] == 'a' && v[len(v)-1] == 'b' && strings.Trim(string(v[1:len(v)-1]), " ") == ""
 		}
 		a.check(c.id, "Preserve the specified field value after parsing", fmt.Sprintf("Matching echo %t", match), match)
 	}
@@ -330,12 +335,15 @@ func (r *Report) checkTransferEcho(ctx context.Context, o Options, i int, j cont
 			continue
 		}
 		if x.echoes(text) {
-			if c.name == plainChunked {
+			switch c.name {
+			case plainChunked:
 				r.checkSupportedChunking(ctx, o, i, j, chunks)
+			case "chunked-request":
+				r.chunkWhitespace(ctx, o, i, j, chunks, text)
 			}
 			control = true
 			a.check("R9112-9.3-04.02", "Read the entire request or close", "Full request content echoed", true)
-			a.check(c.id, "Decode and preserve the 12 content octets", "Exact echo", true)
+			a.check(c.id, "Decode and preserve the 12 content octets", exactEcho, true)
 			continue
 		}
 		// RFC 9112 section 6.3 permits a service to require a known length.
@@ -343,6 +351,27 @@ func (r *Report) checkTransferEcho(ctx context.Context, o Options, i int, j cont
 	}
 	if !control {
 		r.blockTransferChecks(i, j)
+	}
+}
+
+// RFC 9110 section 5.6.3 and RFC 9112 section 7.1.1. Vary only the
+// optional bad whitespace after the unpadded extension succeeded.
+func (r *Report) chunkWhitespace(ctx context.Context, o Options, i int, j contracts.Job, chunks, text string) {
+	const id = "R9110-5.6.3-01.01"
+	a := audit{r, i, "chunk-extension-bws", "Chunk size line a ; example = ok"}
+	req := requestLine(j, "POST", j.Fixture.Path, "Transfer-Encoding: chunked\r\n") + "a ; example = ok" + chunks[1:]
+	x := a.checkedStatus(o.observe(ctx, j, req, false))
+	switch {
+	case len(x.raw) == 0 && (x.transportEOF() || x.end == tcpReset):
+		r.gap(i, id, "unobservable", a.scenario+" - Closed without a response to the padded extension")
+	case x.err != nil:
+		a.block(id, x.err.Error())
+	case x.echoes(text):
+		a.check(id, "Same decoded content", exactEcho, true)
+	case x.code >= 400 && x.code < 500:
+		a.recommend(id, "Parse the padded extension", strconv.Itoa(x.code), false)
+	default:
+		r.gap(i, id, "unobservable", a.scenario+" - No comparable echo")
 	}
 }
 
@@ -433,7 +462,7 @@ func (r *Report) legacyExpect(ctx context.Context, o Options, i int, j contracts
 	const id = "R9110-15.2-01.01"
 	a := audit{r, i, "http10-expect", "HTTP/1.0 POST with Expect: 100-continue"}
 	req := "POST " + j.Fixture.Path + " HTTP/1.0\r\nHost: " + j.Binding.Authority + "\r\nExpect: 100-continue\r\nContent-Length: 4\r\n\r\ntest"
-	x := o.observe(ctx, j, req, false)
+	x := a.checkedStatus(o.observe(ctx, j, req, false))
 	if len(x.interim) == 0 && x.err != nil {
 		a.block(id, x.err.Error())
 		return
@@ -446,7 +475,7 @@ func (r *Report) checkTrailerField(ctx context.Context, o Options, i int, j cont
 	const id = "R9112-7.1.2-01.01"
 	a := audit{r, i, "trailer-as-header", "X-Example sent only as a trailer on a zero-length chunked GET"}
 	req := requestLine(j, "GET", j.Fixture.Path, "Transfer-Encoding: chunked\r\nTrailer: X-Example\r\n") + "0\r\nX-Example: trailer-only\r\n\r\n"
-	x := o.observe(ctx, j, req, false)
+	x := a.checkedStatus(o.observe(ctx, j, req, false))
 	switch {
 	case x.err != nil:
 		a.block(id, x.err.Error())

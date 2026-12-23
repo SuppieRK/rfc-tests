@@ -68,6 +68,8 @@ func selectedRule(j contracts.Job, id string) bool {
 // A rule for another WebSocket carrier is outside the plan and has no gap.
 func ruleExclusion(j contracts.Job, id string, jobs []contracts.Job) (Gap, bool) {
 	switch id {
+	case "R9110-7.4-01.01":
+		return Gap{State: "inapplicable", Reason: "Requires a cleartext connection"}, j.Binding.Transport != "tcp"
 	case "SSE-07":
 		return capacityExclusion(j, jobs)
 	case "R9113-3.3-01.02", "R9112-9.7-01.01", "R9112-9.8-02.01":

@@ -44,6 +44,8 @@ func (x *exchange) addSection(fields []wireField) error {
 	return nil
 }
 
+type fieldRules struct{ prefix, order, connection, syntax, switching string }
+
 // RFC 9113 sections 8.2 and 8.3, RFC 9114 sections 4.2 and 4.3.
 func (a audit) responseFrames(x exchange, err error) {
 	if len(x.data) > 0 || err == nil {
@@ -56,15 +58,18 @@ func (a audit) responseFrames(x exchange, err error) {
 			a.check("R9110-15.3.6-01.02", "No content in 205", fmt.Sprintf("%d observed bytes", len(x.data)), len(x.data) == 0)
 		}
 	}
-	prefix, order, connectionID := "R9113-8", "R9113-8.3-01.04", "R9113-8.2.2-01.01"
+	rules := fieldRules{"R9113-8", "R9113-8.3-01.04", "R9113-8.2.2-01.01", "R9113-8.2.1-04.01", "R9113-8.6-01.01"}
 	if x.protocol == protocolHTTP3 {
-		prefix, order, connectionID = "R9114-4", "R9114-4.3-02.01", "R9114-4.2-02.01"
+		rules = fieldRules{"R9114-4", "R9114-4.3-02.01", "R9114-4.2-02.01", "R9114-10.3-02.01", "R9114-4.5-01.01"}
 	} else {
 		if x.firstFrame != "" {
 			a.check("R9113-3.4-02.01", "SETTINGS as the server preface", x.firstFrame, x.firstFrame == "SETTINGS")
 		}
 		if x.ack {
 			a.check("R9113-3.4-02.02", "Acknowledge the client preface SETTINGS", "SETTINGS ACK", true)
+		}
+		if x.resetStream != 0 {
+			a.check("R9113-6.4-01.01", "RST_STREAM on the open stream", fmt.Sprintf("Stream %d", x.resetStream), x.resetStream == 1)
 		}
 		if x.oversized {
 			a.check("R9113-4.1-02.01", "Frame payload at most 16384 octets", "Frame exceeded advertised limit", false)
@@ -73,28 +78,33 @@ func (a audit) responseFrames(x exchange, err error) {
 	for n, section := range x.sections {
 		sub := a
 		sub.evidence += fmt.Sprintf(", field section %d", n+1)
-		sub.fieldSyntax(section.fields, x.protocol)
-		sub.responseSection(section, prefix, order, connectionID)
+		sub.fieldSyntax(section.fields, rules.syntax)
+		sub.responseSection(section, rules)
 	}
 }
 
 // RFC 9113 section 8.2.1 and RFC 9114 section 10.3. Check raw fields
 // before converting names or trimming whitespace. Do not log field values.
-func (a audit) fieldSyntax(fields []wireField, protocol string) {
-	id := "R9113-8.2.1-04.01"
-	if protocol == protocolHTTP3 {
-		id = "R9114-10.3-02.01"
-	}
-	var invalid []string
+func (a audit) fieldSyntax(fields []wireField, id string) {
+	var invalid, padded []string
 	for _, f := range fields {
-		if !token(strings.TrimPrefix(f.name, ":")) || !httpguts.ValidHeaderFieldValue(f.value) || strings.Trim(f.value, " \t") != f.value {
+		if !token(strings.TrimPrefix(f.name, ":")) || !httpguts.ValidHeaderFieldValue(f.value) {
 			invalid = append(invalid, f.name)
+		} else if strings.Trim(f.value, " \t") != f.value {
+			padded = append(padded, f.name)
 		}
 	}
+	// RFC 9114 section 10.3 is ambiguous about the position of legal characters.
+	if len(invalid) == 0 && len(padded) > 0 && id == "R9114-10.3-02.01" {
+		a.recommend(id, "Avoid leading or trailing SP or HTAB", fmt.Sprintf("Padded fields %q", padded), false)
+		return
+	}
+	invalid = append(invalid, padded...)
 	a.check(id, "Valid field names and values", fmt.Sprintf("Invalid fields %q", invalid), len(invalid) == 0)
 }
 
-func (a audit) responseSection(section fieldSection, prefix, order, connectionID string) {
+func (a audit) responseSection(section fieldSection, rules fieldRules) {
+	prefix := rules.prefix
 	var connection, upper, late, other, requestOnly []string
 	var status []string
 	regular := false
@@ -122,31 +132,27 @@ func (a audit) responseSection(section fieldSection, prefix, order, connectionID
 		}
 	}
 	a.check(prefix+".2-01.01", "Lowercase field names", fmt.Sprintf("Uppercase names %q", upper), len(upper) == 0)
-	a.check(connectionID, "Omit connection-specific response fields", fmt.Sprintf("Present %q", connection), len(connection) == 0)
+	a.check(rules.connection, "Omit connection-specific response fields", fmt.Sprintf("Present %q", connection), len(connection) == 0)
 	if section.trailer {
 		a.check(prefix+".3-01.03", "Omit pseudo-fields in trailers", fmt.Sprintf("%d pseudo-fields", len(status)+len(other)+len(requestOnly)), len(status)+len(other)+len(requestOnly) == 0)
 		return
 	}
-	a.check(order, "Send pseudo-fields before regular fields", fmt.Sprintf("Late fields %q", late), len(late) == 0)
+	a.check(rules.order, "Send pseudo-fields before regular fields", fmt.Sprintf("Late fields %q", late), len(late) == 0)
 	a.check(prefix+".3-01.01", "Only defined pseudo-fields", fmt.Sprintf("Unknown pseudo-fields %q", other), len(other) == 0)
 	a.check(prefix+".3-01.02", "Omit request pseudo-fields from responses", fmt.Sprintf("Request pseudo-fields %q", requestOnly), len(requestOnly) == 0)
 	valid := len(status) == 1 && len(status[0]) == 3 && digits(status[0]) && status[0] >= "100" && status[0] <= "599"
 	a.check(prefix+".3.2-01.01", "Exactly one three-digit :status", fmt.Sprintf("%q", status), valid)
 	if len(status) == 1 {
-		a.statusFields(status[0], valid, section.fields, prefix)
+		a.statusFields(status[0], valid, section.fields, rules.switching)
 	}
 }
 
 // RFC 9110 sections 8.6 and 15 apply even when a stream lacks a usable
 // final response. A missing or duplicate :status has its own mapping rule.
-func (a audit) statusFields(status string, valid bool, fields []wireField, prefix string) {
+func (a audit) statusFields(status string, valid bool, fields []wireField, switching string) {
 	// RFC 9113 section 8.6 and RFC 9114 section 4.5 prohibit switching protocols.
 	if valid {
-		id := "R9113-8.6-01.01"
-		if prefix == "R9114-4" {
-			id = "R9114-4.5-01.01"
-		}
-		a.check(id, "No 101 Switching Protocols", status, status != "101")
+		a.check(switching, "No 101 Switching Protocols", status, status != "101")
 	}
 	a.check("R9110-15-01.01", "Three digits in 100-599", strconv.Quote(status), valid)
 	if !valid || (status[0] != '1' && status != "204") {

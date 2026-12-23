@@ -351,22 +351,15 @@ func (c socket) readReplyFrame(a audit, fragmented bool, used int, pending *byte
 func (c socket) readFrame(frame audit, number int, fragmented bool, used int) (ws.Frame, error) {
 	var header bytes.Buffer
 	h, err := ws.ReadHeader(io.TeeReader(c.Reader, &header))
+	// RFC 6455 section 5.2. A truncated header proves neither outcome.
+	if errors.Is(err, ws.ErrHeaderLengthMSB) || (err == nil && header.Bytes()[1]&0x7f == 127) {
+		frame.check("R6455-5.2-04.02", "Clear high bit of the 64-bit length", fmt.Sprintf("Frame %d, high bit set: %t", number, err != nil), err == nil)
+	}
 	if err != nil {
 		return ws.Frame{}, err
 	}
 	frame.evidence += fmt.Sprintf(", frame %d opcode %d", number, h.OpCode)
-	// RFC 6455 sections 5.1, 5.2 and 5.5. Inspect the header before
-	// the WebSocket reader can turn a violation into an opaque error.
-	marker := header.Bytes()[1] & 0x7f
-	minimal := marker < 126 || marker == 126 && h.Length >= 126 || marker == 127 && h.Length >= 65536
-	frame.check("R6455-5.2-04.01", "Minimal payload length encoding", fmt.Sprintf("Length %d, marker %d", h.Length, marker), minimal)
-	frame.check("R6455-5.1-02.01", "Unmasked server frames", fmt.Sprintf("Masked: %t", h.Masked), !h.Masked)
-	frame.check("R6455-5.2-02.01", "No reserved bits without extensions", fmt.Sprintf("RSV %d", h.Rsv), h.Rsv == 0)
-	frame.check("R6455-5.2-03.02", "Defined opcode", strconv.Itoa(int(h.OpCode)), !h.OpCode.IsReserved())
-	if h.OpCode.IsControl() {
-		frame.check("R6455-5.5-01.01", "At most 125 control payload octets", strconv.FormatInt(h.Length, 10), h.Length <= 125)
-		frame.check("R6455-5.5-01.02", "Control frame is final", strconv.FormatBool(h.Fin), h.Fin)
-	}
+	frame.frameHeader(h, header.Bytes()[1]&0x7f, fragmented)
 	state := ws.StateClientSide
 	if fragmented {
 		state |= ws.StateFragmented
@@ -390,6 +383,24 @@ func (c socket) readFrame(frame audit, number int, fragmented bool, used int) (w
 	return ws.Frame{Header: h, Payload: payload}, nil
 }
 
+// RFC 6455 sections 5.1, 5.2 and 5.5. Inspect the header before
+// the WebSocket reader can turn a violation into an opaque error.
+func (frame audit) frameHeader(h ws.Header, marker byte, fragmented bool) {
+	minimal := marker < 126 || marker == 126 && h.Length >= 126 || marker == 127 && h.Length >= 65536
+	frame.check("R6455-5.2-04.01", "Minimal payload length encoding", fmt.Sprintf("Length %d, marker %d", h.Length, marker), minimal)
+	frame.check("R6455-5.1-02.01", "Unmasked server frames", fmt.Sprintf("Masked: %t", h.Masked), !h.Masked)
+	frame.check("R6455-5.2-02.01", "No reserved bits without extensions", fmt.Sprintf("RSV %d", h.Rsv), h.Rsv == 0)
+	frame.check("R6455-5.2-03.02", "Defined opcode", strconv.Itoa(int(h.OpCode)), !h.OpCode.IsReserved())
+	// RFC 6455 section 5.4. Control frames can interrupt a data message.
+	if !h.OpCode.IsControl() && (fragmented || h.OpCode == ws.OpContinuation) {
+		frame.check("R6455-5.4-02.01", "Continue an open message", fmt.Sprintf("Fragment in progress: %t, opcode %d", fragmented, h.OpCode), fragmented && h.OpCode == ws.OpContinuation)
+	}
+	if h.OpCode.IsControl() {
+		frame.check("R6455-5.5-01.01", "At most 125 control payload octets", strconv.FormatInt(h.Length, 10), h.Length <= 125)
+		frame.check("R6455-5.5-01.02", "Control frame is final", strconv.FormatBool(h.Fin), h.Fin)
+	}
+}
+
 // RFC 6455 sections 5.5.1 and 7.4.1. No particular close code is required.
 func (a audit) closePayload(data []byte) {
 	if len(data) == 0 {
@@ -402,6 +413,7 @@ func (a audit) closePayload(data []byte) {
 	code := binary.BigEndian.Uint16(data)
 	// RFC 6455 section 7.4.2. Include registered and private-use ranges.
 	a.check("R6455-7.4.2-01.01", "Close code in 1000–4999", strconv.Itoa(int(code)), code >= 1000 && code <= 4999)
+	a.recommend("R6455-7.4.1-03.01", "Avoid reserved code 1004", strconv.Itoa(int(code)), code != 1004)
 	for n, reserved := range []uint16{1005, 1006, 1015} {
 		id := []string{"R6455-7.4.1-03.02", "R6455-7.4.1-03.03", "R6455-7.4.1-03.04"}[n]
 		a.check(id, fmt.Sprintf("Do not transmit %d", reserved), strconv.FormatUint(uint64(code), 10), code != reserved)
@@ -565,6 +577,7 @@ func (r *Report) webSocket(ctx context.Context, o Options, i int, j contracts.Jo
 func (a audit) runTextCase(ctx context.Context, o Options, j contracts.Job, tc textCase, peer io.ReadWriteCloser, matched bool) {
 	r := a.r
 	start := len(r.Findings)
+	gapStart := len(r.Gaps)
 	if peer != nil {
 		defer func() { _ = peer.Close() }()
 	}
@@ -580,6 +593,9 @@ func (a audit) runTextCase(ctx context.Context, o Options, j contracts.Job, tc t
 	}
 	if err != nil {
 		a.block(tc.rule(), err.Error())
+	}
+	for n := gapStart; n < len(r.Gaps); n++ {
+		r.Gaps[n].caseID = tc.id
 	}
 }
 
@@ -641,7 +657,7 @@ func (a audit) invalidTextResponse(c socket) error {
 	_, _ = c.sendPing()
 	op, _, err := c.awaitReply(a, replyTarget{mode: waitRejection}, maxSocketFrames)
 	if errors.Is(err, net.ErrClosed) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, errSocketFrameLimit) {
-		a.r.addGap(a.i, rejectInvalidUTF8, Gap{caseID: a.scenario, State: "unobservable", Reason: a.scenario + " - No matching echo or connection end within the observation limit"})
+		a.r.gap(a.i, rejectInvalidUTF8, "unobservable", a.scenario+" - No matching echo or connection end within the observation limit")
 		return nil
 	}
 	return a.failedConnection(c, rejectInvalidUTF8, "Fail the connection on invalid UTF-8", op, err)

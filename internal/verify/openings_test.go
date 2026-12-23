@@ -137,3 +137,40 @@ func TestCloseBeforeLastFragment(t *testing.T) {
 	}
 	expectRule(t, r, rejectInvalidUTF8, "6.3.2", "pass")
 }
+
+// RFC 9110 section 15.5.22. Listing WebSocket versions does not replace Upgrade.
+func TestUpgradeRequired(t *testing.T) {
+	for _, tc := range []struct{ upgrade, outcome string }{{"", "fail"}, {"websocket", "pass"}} {
+		r := openingOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+			if q.Header.Get(webSocketVersion) == "99" {
+				if tc.upgrade != "" {
+					w.Header().Set("Upgrade", tc.upgrade)
+				}
+				w.Header().Set(webSocketVersion, "13")
+				w.WriteHeader(http.StatusUpgradeRequired)
+				return
+			}
+			if c, _, _, err := ws.UpgradeHTTP(q, w); err == nil {
+				_ = c.Close()
+			}
+		})
+		expectRule(t, r, "R9110-15.5.22-01.01", "unsupported-version", tc.outcome)
+		expectRule(t, r, supportedVersionRule, "unsupported-version", "pass")
+	}
+}
+
+// RFC 9110 section 15.5.22. Positive echo fixtures advertise both fields.
+func upgradeEchoFixture(w http.ResponseWriter, q *http.Request) net.Conn {
+	if version := q.Header.Get(webSocketVersion); version == "" || version == "13" {
+		c, _, _, err := ws.UpgradeHTTP(q, w)
+		if err != nil {
+			return nil
+		}
+		return c
+	}
+	w.Header().Set("Connection", "Upgrade")
+	w.Header().Set("Upgrade", "websocket")
+	w.Header().Set(webSocketVersion, "13")
+	w.WriteHeader(http.StatusUpgradeRequired)
+	return nil
+}

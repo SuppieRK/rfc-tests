@@ -362,3 +362,32 @@ func TestTLSBareOrdinaryGET(t *testing.T) {
 	r := bareFramingOrigin(t, "GET /file HTTP/1.0", "HTTP/1.1 400 Bad Request")
 	expectScenarioGap(t, r, "R9112-9.3-02.04", "request-after-http10", "unobservable")
 }
+
+// RFC 9112 sections 3.2 and 4. A number in a non-HTTP reply is not a rejection.
+func TestHostRequiresHTTPStatus(t *testing.T) {
+	r := bareFramingOrigin(t, "Host: host:port", "NOTHTTP 400 Bad Request")
+	expectRule(t, r, "R9112-4-01.01", "host-alpha-port", "fail")
+	expectScenarioGap(t, r, "R9112-3.2-04.03", "host-alpha-port", "blocked")
+}
+
+// RFC 9112 section 9.6. Both messages arrive in one TLS record before
+// the server can read a second request.
+func TestUnsolicitedReplyAfterClose(t *testing.T) {
+	for _, extra := range []string{"HTTP/1.1 200 OK", "NOTHTTP 200 OK"} {
+		s := httptest.NewTLSServer(closeCoded(func(w http.ResponseWriter, q *http.Request) {
+			if q.Method == "GET" && q.Close {
+				raw(t, w, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n"+identity+extra+"\r\nContent-Length: 0\r\n\r\n")
+				return
+			}
+			staticRepresentation(w, q)
+		}))
+		target := fixture(t, s, "/")
+		opt := trustServer(t, s, &target.Endpoints[0], "http/1.1")
+		r := evaluate(t, target, opt)
+		s.Close()
+		expectScenarioGap(t, r, "R9112-9.6-02.02", "request-after-close", "unobservable")
+		if strings.HasPrefix(extra, "NOTHTTP") {
+			expectRule(t, r, "R9112-4-01.01", "request-after-close", "fail")
+		}
+	}
+}

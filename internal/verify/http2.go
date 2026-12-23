@@ -49,7 +49,11 @@ func (o Options) exchange2(ctx context.Context, j contracts.Job, r streamRequest
 	}
 	err = response.read()
 	if err == nil && r.connection {
-		response.ping = response.ping2()
+		response.ping = response.ping2(false)
+	} else if err == nil && len(r.trailers) > 0 && response.status >= 200 && response.status < 300 {
+		// RFC 9113 section 8.1.1 permits an early response before the
+		// error. Observe through the matching ACK, bounded by the same deadline.
+		response.ping2(true)
 	}
 	return response.exchange, err
 }
@@ -61,7 +65,7 @@ type pingReply struct {
 	err            error
 }
 
-func (x *response2) ping2() *pingReply {
+func (x *response2) ping2(afterTrailers bool) *pingReply {
 	p := new(pingReply)
 	rand.Read(p.sent[:])
 	if p.err = x.frames.WritePing(false, p.sent); p.err != nil {
@@ -73,19 +77,33 @@ func (x *response2) ping2() *pingReply {
 			p.err = err
 			return p
 		}
-		switch v := frame.(type) {
-		case *http2.PingFrame:
-			if v.IsAck() {
-				p.received = v.Data
-				return p
-			}
-		case *http2.GoAwayFrame:
-			p.err = errors.New("GOAWAY before PING acknowledgement")
+		if x.pingFrame(p, frame, afterTrailers) {
 			return p
 		}
 	}
 	p.err = errFrameLimit
 	return p
+}
+
+// The HEAD check reports an incorrect ACK. The trailer check waits for
+// its own ACK and retains any intervening stream or connection error.
+func (x *response2) pingFrame(p *pingReply, frame http2.Frame, afterTrailers bool) bool {
+	switch v := frame.(type) {
+	case *http2.PingFrame:
+		if v.IsAck() && (!afterTrailers || v.Data == p.sent) {
+			p.received = v.Data
+			return true
+		}
+	case *http2.RSTStreamFrame, *http2.GoAwayFrame:
+		if afterTrailers {
+			_, _ = x.consume(v)
+		}
+		if v.Header().Type == http2.FrameGoAway {
+			p.err = errors.New("GOAWAY before PING acknowledgement")
+			return true
+		}
+	}
+	return false
 }
 
 func (a audit) pingReply(p *pingReply) {
@@ -198,6 +216,11 @@ func (x *response2) consume(frame http2.Frame) (bool, error) {
 	case *http2.DataFrame:
 		return x.content(v)
 	case *http2.RSTStreamFrame:
+		// RFC 9113 section 6.4. No other stream is open and push is disabled.
+		x.resetStream = v.StreamID
+		if v.StreamID != 1 {
+			return false, errors.New("reset on idle stream")
+		}
 		x.peerError = v.ErrCode.String()
 		return false, fmt.Errorf("response stream reset: %s", v.ErrCode)
 	case *http2.GoAwayFrame:

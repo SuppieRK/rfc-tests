@@ -4,6 +4,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,22 +37,38 @@ func TestMalformedRequestsServed(t *testing.T) {
 	defer s.Close()
 	r := evaluate(t, protocolTarget(t, s, "http2", "HTTP/2"), Options{})
 	expectRule(t, r, "R9113-8.3-03.01", "pseudo-trailer", "warning")
-	for _, name := range []string{"space-name", "colon-name", "nul-name", "empty-name"} {
-		expectRule(t, r, "R9113-8.2.1-05.01", name, "fail")
-	}
-	for _, name := range []string{"leading-space", "leading-tab", "trailing-space", "trailing-tab"} {
-		expectRule(t, r, fieldValueRule2, name, "fail")
-	}
-	for _, name := range []string{"keep-alive", "upgrade", "proxy-connection"} {
-		expectRule(t, r, connectionFieldRule2, name, "fail")
-	}
-	expectRule(t, r, "R9113-8.3-02.01", "unknown-pseudo", "fail")
+	expectRule(t, r, "R9113-8.2.1-06.01", "empty-name", "warning")
 	expectRule(t, r, "R9113-8.3-02.01", "duplicate-authority", "fail")
-	for _, name := range []string{"duplicate-method", "duplicate-scheme", "duplicate-path", "missing-method", "missing-scheme", "empty-path"} {
-		expectRule(t, r, "R9113-8.3.1-02.01", name, "fail")
-	}
+	expectRejectedFields(t, r, "http2")
 	for _, tc := range malformedFor("http2") {
-		expectRule(t, r, tc.id2, tc.name, tc.served())
+		expectRule(t, r, tc.id2, tc.name, tc.served("http2"))
+	}
+}
+
+// Keep the expected clauses independent of the production request table.
+func expectRejectedFields(t *testing.T, r Report, protocol string) {
+	t.Helper()
+	for _, name := range []string{"leading-space", "leading-tab", "trailing-space", "trailing-tab"} {
+		if protocol == "http3" {
+			expectRule(t, r, "R9114-10.3-01.01", name, "warning")
+		} else {
+			expectRule(t, r, "R9113-8.2.1-03.01", name, "fail")
+		}
+	}
+	for _, tc := range []struct{ id2, id3, scenarios string }{
+		{"R9113-8.2.1-05.01", "R9114-10.3-03.01", "space-name colon-name nul-name"},
+		{"R9113-8.2.1-03.01", "R9114-10.3-01.01", "nul-in-value cr-in-value lf-in-value"},
+		{"R9113-8.2.2-02.01", "R9114-4.2-04.01", "keep-alive upgrade proxy-connection"},
+		{"R9113-8.3-02.01", "R9114-4.3-03.01", "unknown-pseudo"},
+		{"R9113-8.3.1-02.01", "R9114-4.3.1-01.01", "duplicate-method duplicate-scheme duplicate-path missing-method missing-scheme empty-path"},
+	} {
+		id := tc.id2
+		if protocol == "http3" {
+			id = tc.id3
+		}
+		for name := range strings.FieldsSeq(tc.scenarios) {
+			expectRule(t, r, id, name, "fail")
+		}
 	}
 }
 
@@ -79,9 +96,11 @@ func TestMalformedRequestErrorType(t *testing.T) {
 	expectRule(t, r, "R9113-8.1.1-02.01", "connection-field", "fail")
 }
 
-// The RFCs require an error only for a wrong length that the server detects.
-func (m malformedRequest) served() string {
-	if m.undetected {
+func (m malformedRequest) served(category string) string {
+	if category == "http3" && (strings.HasPrefix(m.name, "leading-") || strings.HasPrefix(m.name, "trailing-")) {
+		return "warning"
+	}
+	if m.undetected || category == "http2" && m.name == "empty-name" {
 		return "warning"
 	}
 	return "fail"
@@ -135,28 +154,23 @@ func TestMalformedRequestsServedHTTP3(t *testing.T) {
 		}
 		defer closeFixture(t, s)
 		if _, err = io.Copy(io.Discard, s); err == nil {
+			// RFC 9114 section 4.5 also applies to responses to malformed requests.
+			if err = writeFields3(s, wireResponseFields("101")); err != nil {
+				t.Error(err)
+				return
+			}
 			writeLengthResponse3(t, s, "11")
 		}
 	})
 	opt.Timeout = 500 * time.Millisecond
 	r := evaluate(t, target, opt)
+	expectRule(t, r, "R9114-4.5-01.01", "keep-alive", "fail")
 	expectRule(t, r, "R9114-4.3-04.01", "pseudo-trailer", "warning")
-	for _, name := range []string{"space-name", "colon-name", "nul-name", "empty-name"} {
-		expectRule(t, r, "R9114-10.3-03.01", name, "fail")
-	}
-	for _, name := range []string{"leading-space", "leading-tab", "trailing-space", "trailing-tab"} {
-		expectRule(t, r, fieldValueRule3, name, "fail")
-	}
-	for _, name := range []string{"keep-alive", "upgrade", "proxy-connection"} {
-		expectRule(t, r, connectionFieldRule3, name, "fail")
-	}
-	expectRule(t, r, "R9114-4.3-03.01", "unknown-pseudo", "fail")
+	expectRule(t, r, "R9114-10.3-03.01", "empty-name", "fail")
 	expectRule(t, r, "R9114-4.3.1-01.01", "missing-authority", "fail")
-	for _, name := range []string{"duplicate-method", "duplicate-scheme", "duplicate-path", "missing-method", "missing-scheme", "empty-path"} {
-		expectRule(t, r, "R9114-4.3.1-01.01", name, "fail")
-	}
+	expectRejectedFields(t, r, "http3")
 	for _, tc := range malformedFor("http3") {
-		expectRule(t, r, tc.id3, tc.name, tc.served())
+		expectRule(t, r, tc.id3, tc.name, tc.served("http3"))
 	}
 	expectRule(t, r, "R9114-4.1.2-01.01", "get", "fail")
 }
@@ -195,4 +209,84 @@ func TestMalformedRequestErrorTypeHTTP3(t *testing.T) {
 	r := evaluate(t, target, opt)
 	expectRule(t, r, "R9114-4.2-04.01", "connection-field", "pass")
 	expectRule(t, r, "R9114-4.1.2-03.01", "connection-field", "fail")
+}
+
+// RFC 9113 sections 8.2.1 and 8.6. A rejection is still an HTTP response.
+func keepAliveReply(t *testing.T, reply func(*http2.Framer) error) Report {
+	t.Helper()
+	s := wireServer(t, func(f *http2.Framer, _ net.Conn) error {
+		fr, err := f.ReadFrame()
+		if err != nil {
+			return err
+		}
+		fields, err := hpack.NewDecoder(4096, nil).DecodeFull(fr.(*http2.HeadersFrame).HeaderBlockFragment())
+		if err != nil {
+			return err
+		}
+		for _, kv := range fields {
+			if kv.Name == "keep-alive" {
+				return reply(f)
+			}
+		}
+		return writeWireResponse(f, "valid")
+	})
+	defer s.Close()
+	return evaluate(t, protocolTarget(t, s, "http2", "HTTP/2"), Options{})
+}
+
+func TestMalformedRequestInvalidResponse(t *testing.T) {
+	r := keepAliveReply(t, func(f *http2.Framer) error { return writeWireResponse(f, "bad-rejection") })
+	expectRule(t, r, "R9113-8.2.2-02.01", "keep-alive", "pass")
+	expectRule(t, r, "R9113-8.2.1-04.01", "keep-alive", "fail")
+}
+
+// RFC 9113 section 6.4. Stream 3 is idle. Only stream 1 carries a request.
+func TestResetOnIdleStream(t *testing.T) {
+	r := keepAliveReply(t, func(f *http2.Framer) error {
+		if err := f.WriteSettings(); err != nil {
+			return err
+		}
+		return f.WriteRSTStream(3, http2.ErrCodeProtocol)
+	})
+	expectRule(t, r, "R9113-6.4-01.01", "keep-alive", "fail")
+	expectScenarioGap(t, r, "R9113-8.2.2-02.01", "keep-alive", "unobservable")
+}
+
+// RFC 9113 sections 8.1.1 and 8.3. A response may precede the stream error.
+func TestTrailerErrorAfterSuccess(t *testing.T) {
+	s := wireServer(t, func(f *http2.Framer, _ net.Conn) error {
+		fr, err := f.ReadFrame()
+		if err != nil {
+			return err
+		}
+		if fr.(*http2.HeadersFrame).StreamEnded() {
+			return writeWireResponse(f, "valid")
+		}
+		if _, err = f.ReadFrame(); err != nil {
+			return err
+		}
+		if err = writeWireResponse(f, "valid"); err != nil {
+			return err
+		}
+		return resetBeforeAck(f)
+	})
+	defer s.Close()
+	r := evaluate(t, protocolTarget(t, s, "http2", "HTTP/2"), Options{})
+	expectRule(t, r, "R9113-8.3-03.01", "pseudo-trailer", "pass")
+	expectRule(t, r, "R9113-8.1.1-02.01", "pseudo-trailer", "pass")
+}
+
+func resetBeforeAck(f *http2.Framer) error {
+	for {
+		next, err := f.ReadFrame()
+		if err != nil {
+			return nil
+		}
+		if ping, ok := next.(*http2.PingFrame); ok && !ping.IsAck() {
+			if err = f.WriteRSTStream(1, http2.ErrCodeProtocol); err != nil {
+				return err
+			}
+			return f.WritePing(true, ping.Data)
+		}
+	}
 }

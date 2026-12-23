@@ -146,3 +146,25 @@ func TestFileRangeSelection(t *testing.T) {
 		}
 	}
 }
+
+// RFC 9110 section 15.5.22 and RFC 6455 section 4.2.2.
+func TestUnsupportedWebSocketVersion(t *testing.T) {
+	s := httptest.NewServer(routes())
+	defer s.Close()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, s.URL+"/websocket", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "websocket")
+	req.Header.Set("Sec-WebSocket-Version", "99")
+	req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	res, err := s.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != 426 || res.Header.Get("Upgrade") != "websocket" || res.Header.Get("Sec-WebSocket-Version") != "13" {
+		t.Fatalf("unexpected upgrade response %d %v", res.StatusCode, res.Header)
+	}
+}
