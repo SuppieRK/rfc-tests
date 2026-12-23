@@ -227,12 +227,7 @@ func (x observation) content(limit int) ([]byte, error) {
 }
 
 func (x observation) echoes(want string) bool {
-	if x.err != nil || x.code != 200 {
-		return false
-	}
-	// RFC 9112 section 6.3. Reaching the end of a capture cannot
-	// establish the end of a close-delimited message.
-	if !x.framedStream() && (!http1Version(x.version) || !x.delimited("GET")) {
+	if x.err != nil || (x.version != http11 && !x.framedStream()) || x.code != 200 {
 		return false
 	}
 	body, err := x.content(len(want))
@@ -287,7 +282,7 @@ func (a audit) inconclusiveGET(id string, x observation, reason string) {
 		a.r.gap(a.i, id, "unobservable", a.scenario+" - "+reason)
 		return
 	}
-	a.block(id, reason)
+	a.incompleteResponse(id, x, reason)
 }
 
 func (r *Report) checkTargets(ctx context.Context, o Options, i int, j contracts.Job, absolute string) {
@@ -544,7 +539,7 @@ func (a audit) invalidTarget(j contracts.Job, x observation, origin, corrected s
 	case a.scenario == "target-query-control" || a.scenario == "target-fragment" && strings.Contains(j.Fixture.Path, "?"):
 		// The file contract permits ignoring an unrelated query entirely.
 		a.inconclusiveGET(repair, x, "Cannot distinguish an ignored query from a repaired one")
-	case x.echoesIdentity(j):
+	case x.delimited("GET") && x.echoesIdentity(j):
 		a.recommend(repair, "Avoid silent repair", "200 with the control file and no redirect", false)
 	default:
 		a.inconclusiveGET(repair, x, "Status "+status+" does not reveal which target was processed")
@@ -585,7 +580,7 @@ func (r *Report) checkHigherMinor(ctx context.Context, o Options, i int, j contr
 	line := strings.Replace(requestLine(j, "GET", j.Fixture.Path, ""), requestLineEnd, " HTTP/1.2\r\n", 1)
 	x := o.observe(ctx, j, a, line, false)
 	switch {
-	case x.echoesIdentity(j):
+	case x.delimited("GET") && x.echoesIdentity(j):
 		a.recommend(higherMinorRule, want, "200 with the control file", true)
 	case x.err == nil && (x.code == 400 || x.code == 505):
 		a.recommend(higherMinorRule, want, strconv.Itoa(x.code), false)
