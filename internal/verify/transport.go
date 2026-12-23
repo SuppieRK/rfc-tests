@@ -26,6 +26,7 @@ const (
 // An exchange keeps response headers separate from a body read error. In
 // particular, an EventSource opening is observable even if the stream is cut.
 type exchange struct {
+	target                                          string
 	fieldLimit                                      *uint64
 	firstHTTP1                                      *observation
 	control                                         *control3
@@ -36,17 +37,18 @@ type exchange struct {
 	ping                                            *pingReply
 	firstFrame                                      string
 	serverFrames2
-	requestReset   bool
-	peerError      string // Code of a stream or connection error from the peer
-	ack, oversized bool
-	sections       []fieldSection
-	status         int
-	protocol       string
-	fields         http.Header
-	data           []byte
-	readErr        error
-	prefixStop     bool
-	readEnds       []int
+	requestReset              bool
+	peerError                 string // Code of a stream or connection error from the peer
+	ack, oversized            bool
+	sections                  []fieldSection
+	status                    int
+	protocol                  string
+	fields                    http.Header
+	data                      []byte
+	bodyComplete, headRequest bool
+	readErr                   error
+	prefixStop                bool
+	readEnds                  []int
 }
 
 func (x exchange) eventOpening() bool {

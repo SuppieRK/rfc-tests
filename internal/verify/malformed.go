@@ -164,11 +164,6 @@ func (r *Report) checkMalformed(ctx context.Context, o Options, i int, j contrac
 		limit := max(contentLimit(j, "GET", nil), 64<<10)
 		x, err := o.streamExchange(ctx, j, streamRequest{malformed: true, fields: fields, trailers: tc.trailers, limit: limit})
 		a.responseFrames(x, err, j.Fixture.HasClock)
-		a.lengthGrammar(x.fields)
-		// RFC 9113 section 8.1.1 and RFC 9114 section 4.1.2.
-		if err == nil && len(x.data) <= limit && x.status >= 200 && x.status != 204 && x.status != 205 && x.status != 304 {
-			a.contentLength(x)
-		}
 		a.malformedReply(tc, j.Category, x, err)
 	}
 }

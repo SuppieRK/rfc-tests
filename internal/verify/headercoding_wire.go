@@ -115,6 +115,8 @@ func writeCoded2(f *http2.Framer, r streamRequest, id uint32) error {
 	return f.WriteHeaders(p)
 }
 
+var errNoDynamicHPACK = errors.New("the first conditional request did not establish a reusable dynamic index")
+
 func codedExchange2(f *http2.Framer, input *bufio.Reader, d *hpack.Decoder, r streamRequest) (exchange, error) {
 	x := response2{protocol: protocolHTTP2, input: input, frames: f, decoder: d, limit: r.limit, tableSize: 4096, sent: true}
 	x.request.StreamID = 1
@@ -125,8 +127,15 @@ func codedExchange2(f *http2.Framer, input *bufio.Reader, d *hpack.Decoder, r st
 	if r.coding != dynamicHPACK && r.coding != repeatLiteral {
 		return x.exchange, err
 	}
+	if r.first != nil {
+		x.bodyComplete = err == nil && x.streamFIN && len(x.data) <= r.limit
+		r.first(x.exchange, err)
+	}
 	if err != nil || x.status != 304 || x.tableSize < 4096 || len(r.fields[len(r.fields)-1].value)+len(ifNoneMatch)+32 > 4096 {
-		return exchange{}, errors.New("the first conditional request did not establish a reusable dynamic index")
+		if err != nil && x.status == 0 && x.peerError == "" {
+			return exchange{}, err
+		}
+		return exchange{}, errNoDynamicHPACK
 	}
 	if err := writeCoded2(f, r, 3); err != nil {
 		return exchange{}, err

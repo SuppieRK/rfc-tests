@@ -46,6 +46,9 @@ type fieldRules struct{ prefix, order, connection, syntax, switching string }
 // RFC 9113 sections 8.2 and 8.3, RFC 9114 sections 4.2 and 4.3.
 func (a audit) responseFrames(x exchange, err error, hasClock *bool) {
 	a.bodylessStream(x, err)
+	if x.bodyComplete && !x.headRequest && x.status >= 200 && x.status != 204 && x.status != 304 {
+		a.contentLength(x)
+	}
 	rules := fieldRules{"R9113-8", "R9113-8.3-01.04", "R9113-8.2.2-01.01", "R9113-8.2.1-04.01", "R9113-8.6-01.01"}
 	if x.protocol == protocolHTTP3 {
 		a.streamLimits3(x)
@@ -55,10 +58,14 @@ func (a audit) responseFrames(x exchange, err error, hasClock *bool) {
 		a.responseSequence2(x)
 		a.extensions2(x)
 	}
+	// RFC 9530 section 2 applies to complete error responses as well.
+	if x.bodyComplete {
+		a.contentDigest(x.observation(err, hasClock), x.responseTrailers())
+	}
 	a.statusRequirements(x.status, x.fields)
 	if x.fields != nil {
 		a.trailers(x.fields, x.responseTrailers())
-		a.metadata(message{code: x.status, fields: x.fields}, hasClock)
+		a.metadata(message{code: x.status, fields: x.fields, target: x.target}, hasClock)
 	}
 	for n, section := range x.sections {
 		sub := a
@@ -67,7 +74,7 @@ func (a audit) responseFrames(x exchange, err error, hasClock *bool) {
 			sub.responseValues(section.fields)
 		}
 		sub.fieldSyntax(section.fields, rules.syntax, x.protocol)
-		sub.responseSection(section, rules)
+		sub.responseSection(section, rules, hasClock)
 	}
 }
 
@@ -128,7 +135,7 @@ func (a audit) fieldSyntax(fields []wireField, id, protocol string) {
 	a.check(id, "Valid field names and values", fmt.Sprintf("Invalid fields %q", invalid), len(invalid) == 0)
 }
 
-func (a audit) responseSection(section fieldSection, rules fieldRules) {
+func (a audit) responseSection(section fieldSection, rules fieldRules, hasClock *bool) {
 	prefix := rules.prefix
 	var connection, upper, late, other, requestOnly []string
 	var status []string
@@ -168,20 +175,21 @@ func (a audit) responseSection(section fieldSection, rules fieldRules) {
 	valid := len(status) == 1 && len(status[0]) == 3 && digits(status[0]) && status[0] >= "100" && status[0] <= "599"
 	a.check(prefix+".3.2-01.01", "Exactly one three-digit :status", fmt.Sprintf("%q", status), valid)
 	if len(status) == 1 {
-		a.statusFields(status[0], valid, section.fields, rules.switching)
+		a.statusFields(status[0], valid, section.fields, rules.switching, hasClock)
 	}
 }
 
 // RFC 9110 sections 8.6 and 15 apply even when a stream lacks a usable
 // final response. A missing or duplicate :status has its own mapping rule.
-func (a audit) statusFields(status string, valid bool, fields []wireField, switching string) {
+func (a audit) statusFields(status string, valid bool, fields []wireField, switching string, hasClock *bool) {
 	// RFC 9113 section 8.6 and RFC 9114 section 4.5 prohibit switching protocols.
 	if valid {
 		a.check(switching, "No 101 Switching Protocols", status, status != "101")
 	}
 	a.check("R9110-15-01.01", "Three digits in 100-599", strconv.Quote(status), valid)
 	if valid && status[0] == '1' {
-		a.metadata(message{fields: sectionHeader(fields)}, nil)
+		code, _ := strconv.Atoi(status)
+		a.metadata(message{code: code, fields: sectionHeader(fields)}, hasClock)
 	}
 	if !valid || (status[0] != '1' && status != "204") {
 		return

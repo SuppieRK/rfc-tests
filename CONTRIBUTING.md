@@ -87,7 +87,7 @@ CI runs four HTTP/1.1 file samples and one Python `websockets` echo sample. The 
 | Sample | Observed behavior | Requirement |
 |---|---|---|
 | Python websockets | An opening without Host returned 101. | [RFC 6455 section 4.2.1](https://www.rfc-editor.org/rfc/rfc6455.html#section-4.2.1) requires a valid Host field. |
-| Bundled Go origin on HTTP/1.1 | Twelve 400 responses to malformed request lines and fields omitted Date. | [RFC 9110 section 6.6.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-6.6.1) requires Date on 4xx responses when the origin has a clock. |
+| Bundled Go origin on HTTP/1.1 | Eighteen 400 responses omitted Date, including six responses to invalid or conflicting Content-Length fields. | [RFC 9110 section 6.6.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-6.6.1) requires Date on 4xx responses when the origin has a clock. |
 | Bundled Go origin on HTTP/1.1 | The plain chunk extension succeeds. Adding whitespace around its delimiters returns 400. | [RFC 9110 section 5.6.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.3) requires recipients to parse this [chunk extension syntax](https://www.rfc-editor.org/rfc/rfc9112.html#section-7.1.1). |
 | Bundled Go origin on HTTP/2 | Invalid HEADERS padding produced RST_STREAM PROTOCOL_ERROR. CI requires this single failure and exit 1 with `--fail-on incomplete`. | [RFC 9113 section 6.2](https://www.rfc-editor.org/rfc/rfc9113.html#section-6.2) requires a connection error. |
 | nginx on HTTP/2 | nginx acknowledged a later PING after DATA or RST_STREAM on an idle stream. | [RFC 9113 section 5.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-5.1) and [section 6.4](https://www.rfc-editor.org/rfc/rfc9113.html#section-6.4) require a connection error. |

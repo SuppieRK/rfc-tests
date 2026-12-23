@@ -22,6 +22,7 @@ import (
 // Keep raw lines until sender grammar has been checked. In particular,
 // net/http otherwise normalizes whitespace, lengths and transfer codings.
 type message struct {
+	target                                                   string
 	wireFields                                               []wireField
 	extraSpace                                               string
 	line                                                     string
@@ -177,7 +178,15 @@ func (o Options) capture(ctx context.Context, j contracts.Job, request string, h
 			return observation{err: err}
 		}
 	}
-	return readCapture(ctx, j, c)
+	x := readCapture(ctx, j, c)
+	x.target = requestTarget(request)
+	return x
+}
+
+func requestTarget(request string) string {
+	_, rest, _ := strings.Cut(request, " ")
+	target, _, _ := strings.Cut(rest, " ")
+	return target
 }
 
 func readCapture(ctx context.Context, j contracts.Job, r io.Reader) observation {

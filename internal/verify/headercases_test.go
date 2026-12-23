@@ -428,8 +428,80 @@ func TestConnectionCloseVariants(t *testing.T) {
 		if strings.HasPrefix(scenario, "connection-") {
 			id = caseNameRule
 		}
-		expectRule(t, r, id, scenario, "fail")
+		expectScenarioGap(t, r, id, scenario, "unobservable")
 		expectRule(t, r, requestCloseRule, scenario, "fail")
 		expectRule(t, r, requestReuseRule, scenario, "fail")
 	}
+}
+
+// RFC 9110 sections 9.3.2 and 15.4.5 permit GET-only metadata.
+func TestConditionalHeadMetadata(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.Method == "GET" {
+			w.Header().Set("Vary", "Accept-Encoding")
+		}
+		if q.Method == "HEAD" && q.Header.Get("If-None-Match") == "" {
+			w.Header().Set("Expires", "Sun, 06 Nov 1994 08:49:37 GMT")
+		}
+		staticRepresentation(w, q)
+	})
+	for _, f := range r.Findings {
+		if f.Scenario == "head-if-none-match" && f.Rule == "R9110-15.4.5-07.01" {
+			t.Error("GET-only Vary influenced HEAD")
+		}
+	}
+	expectRule(t, r, "R9110-15.4.5-09.01", "head-if-none-match", "fail")
+}
+
+// RFC 9110 section 15.5.6. Allow belongs to the actual request target.
+func TestAllowOnSeparateResource(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if strings.HasSuffix(q.URL.Path, "/rfc-tests-absent") {
+			w.Header().Set("Allow", "POST")
+			w.WriteHeader(405)
+			return
+		}
+		serveIdentity(w, q)
+	})
+	expectRule(t, r, "R9110-10.2.1-01.01", "missing-control", "pass")
+}
+
+// RFC 9112 section 4. A number in an invalid status line is not a status.
+func TestAmbiguousOptionsCondition(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.Method == "OPTIONS" {
+			if q.Header.Get("If-Match") != "" {
+				raw(t, w, "NOTHTTP 412 Invalid\r\nContent-Length: 0\r\n\r\n")
+				return
+			}
+			w.WriteHeader(204)
+			return
+		}
+		staticRepresentation(w, q)
+	})
+	const id = "R9110-13.2.1-02.01"
+	expectRule(t, r, statusLine, "options-if-match", "fail")
+	expectScenarioGap(t, r, id, "options-if-match", "blocked")
+	for _, f := range r.Findings {
+		if f.Rule == id && f.Scenario == "options-if-match" {
+			t.Fatal("invalid status decided a precondition")
+		}
+	}
+}
+
+func TestSilentRangeControl(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.Header.Get("Range") == "bytes=0-0,2-2" {
+			raw(t, w, "")
+			return
+		}
+		staticRepresentation(w, q)
+	})
+	expectScenarioGap(t, r, "R9110-14.1.1-03.01", "range-spaces-control", "blocked")
+}
+
+func TestCloseCaseWithWorkingControl(t *testing.T) {
+	r := reuseOrigin(t, "HTTP/1.1 200 OK", true)
+	expectRule(t, r, requestCloseRule, "request-after-close", "pass")
+	expectRule(t, r, "R9110-7.6.1-03.01", "close-mixed", "fail")
 }

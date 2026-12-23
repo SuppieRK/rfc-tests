@@ -4,6 +4,8 @@ import (
 	"context"
 	"strconv"
 	"strings"
+
+	"github.com/SuppieRK/rfc-tests/contracts"
 )
 
 const testExtensionField = "x-rfc-tests"
@@ -21,7 +23,7 @@ func (f *fileChecks) extensionCases(ctx context.Context) {
 		if a.missingResponse(tc.id, x) || a.limitedRequest(tc.id, x.code) {
 			continue
 		}
-		if x.err != nil || validatorsChanged(f.control, x) {
+		if validatorsChanged(f.control, x) {
 			a.uncertain(tc.id, "No comparable response")
 			continue
 		}
@@ -44,29 +46,35 @@ func (f *fileChecks) authorityCase(ctx context.Context) {
 		j.Binding.Authority = host
 		a := f.audit("host-uppercase", "GET with upper-case host and unchanged port")
 		x := a.fileRequest(ctx, f.options, j, "GET")
-		if a.missingResponse(id, x) || a.limitedRequest(id, x.code) {
+		if a.unavailable(id, x) {
 			return
 		}
-		if x.err == nil && (x.echoesIdentity(j) || rejectedVariant(x.code) || x.code == 404 || x.code == 421) {
+		if x.echoesIdentity(j) || rejectedVariant(x.code) || x.code == 404 || x.code == 421 {
 			a.check(id, "Return the known file", strconv.Itoa(x.code), x.echoesIdentity(j))
 		}
 	}
 }
 
 func (f *fileChecks) connectionFields(ctx context.Context) {
-	const closeRule = "R9110-7.6.1-03.01"
 	j := f.job
 	base := requestLine(j, "GET", j.Fixture.Path, "")
 	for _, name := range []string{"host", "HOST"} {
 		a := f.audit("host-name-"+name, "GET with field name "+name)
 		x := f.options.observe(ctx, j, a, strings.Replace(base, "\r\nHost:", "\r\n"+name+":", 1), false)
-		if a.missingResponse(caseNameRule, x) || a.limitedRequest(caseNameRule, x.code) {
+		if a.unavailable(caseNameRule, x) {
 			continue
 		}
-		if x.err == nil && (x.echoesIdentity(j) || rejectedVariant(x.code) || x.code == 404 || x.code == 421) {
+		if x.echoesIdentity(j) || rejectedVariant(x.code) || x.code == 404 || x.code == 421 {
 			a.check(caseNameRule, "Recognize Host", strconv.Itoa(x.code), x.echoesIdentity(j))
 		}
 	}
+	f.upgradeCases(ctx, base)
+}
+
+func (r *Report) closeVariants(ctx context.Context, o Options, i int, j contracts.Job, control followed) {
+	const closeRule = "R9110-7.6.1-03.01"
+	base := requestLine(j, "GET", j.Fixture.Path, "")
+	controlClosed, _ := control.closed()
 	for _, tc := range []struct{ name, id, line string }{
 		{"close-mixed", closeRule, "Connection: Close"},
 		{"close-list", closeRule, "Connection: x-note, close"},
@@ -75,22 +83,24 @@ func (f *fileChecks) connectionFields(ctx context.Context) {
 		{"connection-lower", caseNameRule, "connection: close"},
 		{"connection-upper", caseNameRule, "CONNECTION: close"},
 	} {
-		a := f.audit(tc.name, "GET with "+strconv.Quote(tc.line))
+		a := audit{r, i, tc.name, "GET with " + strconv.Quote(tc.line)}
 		// RFC 9110 section 7.6.1 and RFC 9112 section 9.6. Test the same
 		// closure and reuse obligations as for a single lowercase close.
-		x := f.options.follow(ctx, j, a, strings.Replace(base, "Connection: close", tc.line, 1))
+		x := o.follow(ctx, j, a, strings.Replace(base, "Connection: close", tc.line, 1))
 		if a.missingResponse(tc.id, x.observation) {
 			continue
 		}
 		a.checkCloseResponse(x)
-		if closed, known := x.closed(); known && x.echoesIdentity(j) {
+		if !controlClosed || !control.echoesIdentity(j) {
+			a.uncertain(tc.id, "Plain close did not establish a working control")
+		} else if closed, known := x.closed(); known && x.echoesIdentity(j) {
 			a.check(tc.id, "Close after the file response", "Closed: "+strconv.FormatBool(closed), closed)
 		} else {
 			a.uncertain(tc.id, "Connection closure not established")
 		}
 	}
-	f.upgradeCases(ctx, base)
 }
+
 func (f *fileChecks) upgradeCases(ctx context.Context, base string) {
 	j := f.job
 	for _, tc := range []struct{ name, id, version string }{

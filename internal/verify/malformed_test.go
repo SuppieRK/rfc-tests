@@ -438,3 +438,9 @@ func TestBlockedQPACKResponse(t *testing.T) {
 	expectRule(t, r, "R9204-2.1.2-02.01", "get", "pass")
 	expectRule(t, r, "R9000-4.5-03.01", "get", "pass")
 }
+
+// RFC 9530 section 2. A refusal still has independently checkable content.
+func TestRejectionDigest(t *testing.T) {
+	r := keepAliveReply(t, func(f *http2.Framer) error { return writeWireResponse(f, "bad-digest") })
+	expectRule(t, r, "R9530-2-01.01", "keep-alive", "fail")
+}

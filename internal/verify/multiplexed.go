@@ -26,6 +26,10 @@ func contentLimit(j contracts.Job, method string, extra []wireField) int {
 	return size
 }
 
+func (x exchange) observation(err error, clock *bool) observation {
+	return observation{version: x.protocol, code: x.status, fields: x.fields, body: x.data, err: err, hasClock: clock}
+}
+
 func (x exchange) identity(j contracts.Job) bool {
 	coding := x.fields.Get("Content-Encoding")
 	return x.status == 200 && x.readErr == nil && (coding == "" || strings.EqualFold(coding, "identity")) && strings.EqualFold(hex.EncodeToString(x.data), j.Fixture.IdentityHex)
@@ -34,8 +38,9 @@ func (x exchange) identity(j contracts.Job) bool {
 // One request on a fresh HTTP/2 or HTTP/3 connection. For extended CONNECT,
 // use runs while the negotiated stream is open.
 type streamRequest struct {
-	coding    string   // Explicit HPACK or QPACK representation for a conditional GET.
-	body      [][]byte // Each slice is one small DATA frame before any trailers.
+	first     func(exchange, error) // First response of a two-stream HPACK comparison.
+	coding    string                // Explicit HPACK or QPACK representation for a conditional GET.
+	body      [][]byte              // Each slice is one small DATA frame before any trailers.
 	malformed bool
 	trailers  []wireField
 	fields    []wireField
@@ -60,10 +65,24 @@ func (o Options) frames(ctx context.Context, j contracts.Job, method string, use
 }
 
 func (o Options) streamExchange(ctx context.Context, j contracts.Job, r streamRequest) (exchange, error) {
+	var x exchange
+	var err error
 	if j.Binding.Protocol == protocolHTTP2 {
-		return o.exchange2(ctx, j, r)
+		x, err = o.exchange2(ctx, j, r)
+	} else {
+		x, err = o.exchange3(ctx, j, r)
 	}
-	return o.exchange3(ctx, j, r)
+	// Both readers retain one extra octet when the capture limit is exceeded.
+	x.bodyComplete = err == nil && x.streamFIN && len(x.data) <= r.limit
+	for _, field := range r.fields {
+		switch field.name {
+		case ":method":
+			x.headRequest = field.value == "HEAD"
+		case ":path":
+			x.target = field.value
+		}
+	}
+	return x, err
 }
 
 func (o Options) httpExchange(ctx context.Context, j contracts.Job, method string, extra ...wireField) (exchange, error) {
@@ -93,7 +112,6 @@ func (r *Report) multiplexed(ctx context.Context, o Options, i int, j contracts.
 	}
 	a = audit{r, i, "get", fmt.Sprintf("%s GET %s matched %d known bytes", get.protocol, j.Fixture.Path, len(get.data))}
 	a.check("R9110-9.1-05.01", "Support GET", "200 and matching content", true)
-	a.contentLength(get)
 	if j.Binding.Protocol == protocolHTTP2 && j.Binding.Transport == "tls/tcp" {
 		a.check("R9113-3.3-01.02", "Negotiate h2 through TLS ALPN", "h2", true)
 	}
@@ -102,7 +120,7 @@ func (r *Report) multiplexed(ctx context.Context, o Options, i int, j contracts.
 		a.check("R9114-3.2-01.02", "Negotiate h3 through TLS ALPN", "h3", true)
 	}
 	r.multiplexedHead(ctx, o, i, j, get)
-	r.checkFile(ctx, o, i, j, observation{version: get.protocol, code: get.status, fields: get.fields, body: get.data})
+	r.checkFile(ctx, o, i, j, get.observation(err, j.Fixture.HasClock))
 	r.checkMalformed(ctx, o, i, j)
 	switch j.Category {
 	case "http2":
@@ -175,7 +193,7 @@ func (r *Report) multiplexedHead(ctx context.Context, o Options, i int, j contra
 }
 
 func (a audit) framedContent(x exchange, j contracts.Job) {
-	if x.readErr == nil && x.streamFIN && len(x.data) <= contentLimit(j, "GET", nil) {
-		a.knownContent(observation{version: x.protocol, code: x.status, fields: x.fields, body: x.data}, x.responseTrailers()...)
+	if x.bodyComplete && x.status == 200 {
+		a.knownContent(x.observation(x.readErr, j.Fixture.HasClock), x.responseTrailers()...)
 	}
 }

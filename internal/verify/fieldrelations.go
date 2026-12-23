@@ -10,7 +10,6 @@ import (
 	"maps"
 	"mime"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 
@@ -206,22 +205,19 @@ func (a audit) locations(fields []wireField) {
 		if len(lines) == 0 {
 			continue
 		}
-		u, err := url.Parse(lines[0])
-		if err != nil {
+		scheme := strings.ToLower(uriScheme.FindString(lines[0]))
+		authority, _, present := splitAuthority(lines[0][len(scheme):])
+		if scheme != "http:" && scheme != "https:" && (scheme != "" || !present) {
 			continue
 		}
-		offset := len(u.Scheme) + 3
-		if u.Scheme == "" && strings.HasPrefix(lines[0], "//") {
-			offset = 2
-		} else if u.Scheme != "http" && u.Scheme != "https" {
-			continue
-		}
+		offset := len(scheme) + 2
 		host, user := "", ""
-		if u.Hostname() == "" {
-			host = "empty host"
-		}
-		if u.User != nil {
+		if _, rest, hasUser := strings.Cut(authority, "@"); hasUser {
 			user = "userinfo in authority"
+			authority = rest
+		}
+		if authority == "" || strings.HasPrefix(authority, ":") {
+			host = "empty host"
 		}
 		a.fieldResult("R9110-4.2.1-04.01", fields, name, host, offset, "fail")
 		a.fieldResult("R9110-4.2.4-03.01", fields, name, user, offset, "fail")
@@ -297,14 +293,14 @@ func sameField(a, b http.Header, name string) bool {
 		return slices.Equal(list(a, name), list(b, name))
 	case contentType:
 		if a.Get(name) != b.Get(name) {
-			left, p, e := mime.ParseMediaType(a.Get(name))
-			right, q, f := mime.ParseMediaType(b.Get(name))
-			if e != nil || f != nil || left != right || !strings.EqualFold(p["charset"], q["charset"]) {
+			left, leftParams, leftErr := mime.ParseMediaType(a.Get(name))
+			right, rightParams, rightErr := mime.ParseMediaType(b.Get(name))
+			if leftErr != nil || rightErr != nil || left != right || !strings.EqualFold(leftParams["charset"], rightParams["charset"]) {
 				return false
 			}
-			delete(p, "charset")
-			delete(q, "charset")
-			return maps.Equal(p, q)
+			delete(leftParams, "charset")
+			delete(rightParams, "charset")
+			return maps.Equal(leftParams, rightParams)
 		}
 	}
 	return a.Get(name) == b.Get(name)

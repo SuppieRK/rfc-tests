@@ -174,6 +174,18 @@ var (
 	ipvFuture       = regexp.MustCompile("^[Vv][0-9a-fA-F]+[.](" + uriChars + "|:)+$")
 )
 
+// RFC 3986 section 3.2. Keep percent-encoded host octets intact.
+func splitAuthority(rest string) (string, string, bool) {
+	authority, ok := strings.CutPrefix(rest, "//")
+	if !ok {
+		return "", rest, false
+	}
+	if end := strings.IndexAny(authority, "/?#"); end >= 0 {
+		return authority[:end], authority[end:], true
+	}
+	return authority, "", true
+}
+
 func validURIReference(value string, fragment bool) bool {
 	base, frag, has := strings.Cut(value, "#")
 	if has && (!fragment || !uriPathAndQuery.MatchString(frag)) {
@@ -181,15 +193,11 @@ func validURIReference(value string, fragment bool) bool {
 	}
 	scheme := uriScheme.FindString(base)
 	rest := base[len(scheme):]
-	if authority, ok := strings.CutPrefix(rest, "//"); ok {
-		end := strings.IndexAny(authority, "/?")
-		if end < 0 {
-			end = len(authority)
-		}
-		if !validURIAuthority(authority[:end]) {
+	if authority, path, ok := splitAuthority(rest); ok {
+		if !validURIAuthority(authority) {
 			return false
 		}
-		rest = authority[end:]
+		rest = path
 	} else if scheme == "" && strings.IndexAny(rest, "/:?") == strings.IndexByte(rest, ':') && strings.Contains(rest, ":") {
 		return false
 	}

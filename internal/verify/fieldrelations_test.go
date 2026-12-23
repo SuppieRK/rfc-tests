@@ -3,6 +3,7 @@ package verify
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -81,6 +82,8 @@ func TestResponseHeaderRelations(t *testing.T) {
 		{"empty-host", "302 Found\r\nLocation: http:///path", "R9110-4.2.1-04.01", "fail"},
 		{"userinfo", "200 OK\r\nContent-Location: https://user@example.com", "R9110-4.2.4-03.01", "fail"},
 		{"network-userinfo", "302 Found\r\nLocation: //user:pass@host/x", "R9110-4.2.4-03.01", "fail"},
+		{"escaped-authority", "302 Found\r\nLocation: //example@%65xample.com/x", "R9110-4.2.4-03.01", "fail"},
+		{"escaped-host", "200 OK\r\nContent-Location: https://%65xample.com/?x=@", "R9110-4.2.4-03.01", "pass"},
 		{"network-content", "200 OK\r\nContent-Location: //user@host/x", "R9110-4.2.4-03.01", "fail"},
 		{"network-path", "200 OK\r\nLocation: //host/path@name", "R9110-4.2.4-03.01", "pass"},
 		{"ows", "200 OK\r\nX-Test:  yes", "R9110-5.6.3-02.01", "warning"},
@@ -303,4 +306,61 @@ func expectNoUpgradeRequirement(t *testing.T, r Report) {
 			t.Errorf("unexpected 426 gap on %s", r.Scopes[g.Scope].Category)
 		}
 	}
+}
+
+// RFC 9110 sections 15.3.5, 15.3.6 and 15.4.5 apply on sample paths too.
+func TestBodylessSamples(t *testing.T) {
+	for _, tc := range []struct{ status, id string }{
+		{"204 No Content", "R9110-15.3.5-01.02"},
+		{"205 Reset Content\r\nContent-Length: 1", "R9110-15.3.6-01.02"},
+		{"304 Not Modified", "R9110-15.4.5-01.02"},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			r := sampleResponse(t, "HTTP/1.1 "+tc.status+"\r\nConnection: close\r\n\r\nx")
+			expectRule(t, r, tc.id, "sample", "fail")
+		})
+	}
+}
+
+// RFC 9110 section 6.6.1 applies to each exchange with a configured clock.
+func TestClockOnCloseVariant(t *testing.T) {
+	s := httptest.NewServer(closeCoded(func(w http.ResponseWriter, q *http.Request) {
+		if q.Header.Get("Connection") == "Close" {
+			raw(t, w, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n"+identity)
+			return
+		}
+		serveIdentity(w, q)
+	}))
+	defer s.Close()
+	target := fixture(t, s, "/file")
+	target.Suites["http1"][0].HasClock = new(true)
+	expectRule(t, evaluate(t, target, Options{}), "R9110-6.6.1-01.01", "close-mixed", "fail")
+}
+
+func TestClockOnInformationalResponse(t *testing.T) {
+	target, opt := http2Fixture(t, "http2", false, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Date", "Sun, 06 Nov 1994 08:49:37 GMT")
+		w.WriteHeader(103)
+		w.Header()["Date"] = nil
+		w.WriteHeader(404)
+	})
+	target.Suites["http2"][0].SamplePaths = []string{"/sample"}
+	target.Suites["http2"][0].HasClock = new(false)
+	for _, f := range evaluate(t, target, opt).Findings {
+		if f.Rule == "R9110-6.6.1-02.01" && f.Scenario == "sample" && f.Outcome == "fail" && strings.Contains(f.Observed, "103") {
+			return
+		}
+	}
+	t.Fatal("Date on a clockless 103 went unchecked")
+}
+
+// RFC 9113 section 8.1.1. The end of DATA is independent of Content-Length.
+func TestFramedSampleLength(t *testing.T) {
+	target, opt := http2Fixture(t, "http2", false, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "4")
+		w.WriteHeader(400)
+		writeFixture(t, w, "abc")
+	})
+	target.Suites["http2"][0].SamplePaths = []string{"/sample"}
+	expectRule(t, evaluate(t, target, opt), "R9113-8.1.1-01.02", "sample", "fail")
 }
