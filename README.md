@@ -114,7 +114,9 @@ Return to the `rfc-tests` repository and [run your image](#run-your-image). This
 
 ## Read the report
 
-Here is the start of a text report from the nginx example. Counts depend on the server and validator versions.
+This report comes from the [nginx example](#build-the-static-file-base-image). Counts depend on the server and validator versions.
+
+In the [default target](testdata/http1-only.json), `clear` is the **endpoint ID** for the HTTP/1.1 listener at `origin:8080`. The **route** is `/static/file`. Both nginx and Spring Boot use that same route. You do not need a `/clear` route.
 
 ```text
 HTTP conformance · origin · server-1
@@ -132,7 +134,7 @@ Plan complete true · Inventory complete false · Fail on none · Exit 0
 3. **Violations.** Compare expected and observed behavior, then follow the source link. Review warnings next.
 4. **Coverage.** `Inventory complete false` means the validator covers a subset of the standards. Review missing settings and unchecked rules even when the plan completed.
 
-The first violation in this report shows why the server failed the range check.
+Read `clear HTTP/1.1 /static/file` in the first violation as the endpoint ID, protocol and request path, in that order.
 
 ```text
 R9110-14.2-02.02 · MUST · clear HTTP/1.1 /static/file
@@ -141,7 +143,7 @@ R9110-14.2-02.02 · MUST · clear HTTP/1.1 /static/file
   https://www.rfc-editor.org/rfc/rfc9110.html#section-14.2
 ```
 
-The endpoint `clear` returned partial content on HEAD. [RFC 9110 §14.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-14.2) requires the server to ignore `Range` for this method. Check the range handling on `/static/file`.
+In this run, nginx returned `200 OK` for `HEAD /static/file`. When the validator repeated the request with `Range: bytes=0-0`, nginx returned `206 Partial Content`. [RFC 9110 §14.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-14.2) requires the server to ignore `Range` for this method. Check the range handling on `/static/file`.
 
 ### Coverage and evidence
 
@@ -263,7 +265,7 @@ The [combined target](testdata/target.json) shows several suites on one containe
 |---|---|
 | `container` and `destination` | Use the Docker alias `origin` and the address to connect to, such as `origin:8080`. The destination host must match `container` or be loopback. |
 | `authority` | The virtual host for the request, such as `app.example.test:8080`. Only the destination needs DNS resolution. |
-| `endpoints[].id` | Name each listener. Use that name as `endpoint` in each suite entry. |
+| `endpoints[].id` | Give each listener an ID, such as `clear`. Use that ID as `endpoint` and the request path as `path` in each suite entry. |
 | `path` and `identityHex` | Each HTTP suite entry needs a file path and its exact bytes in hex. For `0123456789` use `30313233343536373839`. |
 | `serverName`, `alpn`, `trust` | Match the TLS listener. Use `system` or the PEM filename without its extension in `CA_DIR`. The combined and header targets use `fixture-ca`. |
 | `targetRevision` | Label the server build and configuration for this report. |
