@@ -78,12 +78,12 @@ func (o Options) follow(ctx context.Context, j contracts.Job, a audit, request s
 
 // RFC 9112 section 4. A numeric token alone cannot establish an HTTP verdict.
 func (a audit) checkedStatus(x observation) observation {
+	a.interimResponses(x)
 	for _, m := range x.interim {
 		if !a.recognizeStatus(m) {
 			x.err = errInvalidStatus
 			return x
 		}
-		a.rawFields(m)
 	}
 	if errors.Is(x.err, errInvalidStatus) || x.err == nil {
 		if !a.recognizeStatus(x.message) {
@@ -91,8 +91,7 @@ func (a audit) checkedStatus(x observation) observation {
 		}
 	}
 	if x.err == nil {
-		a.rawFields(x.message)
-		a.statusRequirements(x.code, x.fields)
+		a.headers(x.message, x.hasClock)
 	}
 	return x
 }

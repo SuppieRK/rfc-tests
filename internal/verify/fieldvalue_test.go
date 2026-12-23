@@ -9,10 +9,27 @@ import (
 	"testing"
 )
 
+// Isolate each field in a sample scope. A pass from a different request
+// must never satisfy the field assertion.
+func sampleResponse(t *testing.T, reply string) Report {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		if q.URL.Path == "/sample" {
+			raw(t, w, reply)
+			return
+		}
+		w.WriteHeader(404)
+	}))
+	defer server.Close()
+	target := fixture(t, server, "/file")
+	target.Suites["http1"][0].SamplePaths = []string{"/sample"}
+	return evaluate(t, target, Options{})
+}
+
 func TestCoreFieldValues(t *testing.T) {
 	const prefix = "HTTP/1.1 200 OK\r\nDate: Sun, 06 Nov 1994 08:49:37 GMT\r\nConnection: close\r\n"
 	const suffix = "\r\nContent-Length: 0\r\n\r\n"
-	control := responseForMethod(t, "OPTIONS", prefix+"X-Example: valid"+suffix)
+	control := sampleResponse(t, prefix+"X-Example: valid"+suffix)
 	baseline := map[string]bool{}
 	for _, f := range control.Findings {
 		if f.Outcome == "fail" || f.Outcome == "warning" {
@@ -25,7 +42,7 @@ func TestCoreFieldValues(t *testing.T) {
 		{"R3", "Content-Type: text/plain; x=a@b", "R9110-8.3-02.01", "fail"},
 		{"R4", "Content-Type: text/plain; x=\"a", "R9110-8.3-02.01", "fail"},
 		{"R7", "Content-Encoding: Identity", "R9110-8.4-05.02", "warning"},
-		{"R7valid", "Content-Encoding: gzip", "R9110-8.4-05.02", "pass"},
+		{"R7valid", "Content-Encoding: br", "R9110-8.4-05.02", "pass"},
 		{"R8", "Content-Language: en_US", "R9110-8.5-02.01", "fail"},
 		{"R9", "Content-Location: /a b", "R9110-8.7-02.01", "fail"},
 		{"R10", "Location: /a b", "R9110-10.2.2-02.01", "fail"},
@@ -87,6 +104,7 @@ func TestCoreFieldValues(t *testing.T) {
 		{"ipv6", "Content-Location: //[::1]/a:b", "R9110-8.7-02.01", "pass"},
 		{"lang", "Content-Language: i-klingon,zh-Hant-HK,fr-CA-u-nu-latn-x-a,x-a", "R9110-8.5-02.01", "pass"},
 		{"multi", "WWW-Authenticate: First, Second dG9rZW4=, Third realm=\"one,two\", q=\"x\"", "R9110-11.6.1-02.01", "pass"},
+		{"emptyCharset", "WWW-Authenticate: Basic realm=\"demo\", charset=", "R9110-11.6.1-02.01", "fail"},
 		{"multiRealm", "WWW-Authenticate: A realm=\"one\", B realm=\"two\"", "R9110-11.2-04.01", "pass"},
 		{"noCache", "Cache-Control: no-cache=Cookie", "R9111-5.2.2.4-07.01", "warning"},
 		{"pairOK", "Content-Type: text/plain; x=\"a\\\"b\"", "R9110-5.6.4-05.01", "pass"},
@@ -105,28 +123,11 @@ func TestCoreFieldValues(t *testing.T) {
 	} {
 		field, _, _ := strings.Cut(tc.fields, ":")
 		t.Run(field+"/"+tc.name, func(t *testing.T) {
-			r := responseForMethod(t, "OPTIONS", prefix+tc.fields+suffix)
+			r := sampleResponse(t, prefix+tc.fields+suffix)
 			checkFieldDelta(t, r, baseline, tc.rule)
-			expectFieldVerdict(t, r, tc.rule, tc.outcome)
+			expectSampleField(t, r, tc.rule, tc.outcome)
 		})
 	}
-}
-
-func expectFieldVerdict(t *testing.T, r Report, rule, outcome string) {
-	t.Helper()
-	found := false
-	for _, f := range r.Findings {
-		if f.Rule == rule && outcome == "pass" && f.Outcome != "pass" {
-			t.Fatalf("unexpected %s: %s", f.Outcome, f.Observed)
-		}
-		if f.Rule == rule && f.Outcome == outcome {
-			found = true
-		}
-	}
-	if found {
-		return
-	}
-	t.Fatalf("no %s finding with outcome %s", rule, outcome)
 }
 
 // The same synthetic marker exercises every checked field in one
@@ -135,10 +136,10 @@ func TestCoreFieldValuesPrivate(t *testing.T) {
 	const marker = "verifierprivatemarker"
 	var head strings.Builder
 	head.WriteString("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n")
-	for name := range strings.FieldsSeq("Content-Type Content-Encoding Content-Language Content-Location Location Age Accept-Ranges Allow Trailer Vary Retry-After Expires Server Cache-Control Connection Upgrade Accept-Encoding Authentication-Info WWW-Authenticate Set-Cookie") {
+	for name := range strings.FieldsSeq("Content-Type Content-Encoding Content-Language Content-Location Location Age Accept-Ranges Allow Trailer Vary Retry-After Expires Server Cache-Control Connection Upgrade Accept-Encoding Authentication-Info WWW-Authenticate Set-Cookie Date Last-Modified Transfer-Encoding Content-Length") {
 		head.WriteString(name + ": " + marker + "=x\r\n")
 	}
-	r := responseForMethod(t, "OPTIONS", head.String()+"\r\n")
+	r := sampleResponse(t, head.String()+"\r\n")
 	assertFieldPrivacy(t, r, marker)
 }
 
@@ -160,8 +161,8 @@ func assertFieldPrivacy(t *testing.T, r Report, marker string) {
 }
 
 func TestMethodNotAllowedNeedsAllow(t *testing.T) {
-	r := responseForMethod(t, "OPTIONS", "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n")
-	expectRule(t, r, "R9110-10.2.1-01.01", "options", "fail")
+	r := sampleResponse(t, "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n")
+	expectRule(t, r, "R9110-10.2.1-01.01", "sample", "fail")
 }
 
 // Fuzz only field value bytes. Keep names, line breaks and the public
@@ -194,10 +195,10 @@ func FuzzCoreResponseFields(f *testing.F) {
 			"Location: " + value,
 			"Server: " + marker + " " + value,
 		}
-		r := responseForMethod(t, "OPTIONS", "HTTP/1.1 200 OK\r\n"+strings.Join(lines, "\r\n")+"\r\nContent-Length: 0\r\n\r\n")
+		r := sampleResponse(t, "HTTP/1.1 200 OK\r\n"+strings.Join(lines, "\r\n")+"\r\nContent-Length: 0\r\n\r\n")
 		assertFieldPrivacy(t, r, marker)
-		expectFieldVerdict(t, r, "R9111-5.1-02.01", grammarOutcome(seconds.MatchString(value)))
-		expectFieldVerdict(t, r, "R9110-8.3-02.01", grammarOutcome(tokenOrQuoted.MatchString(value)))
+		expectRule(t, r, "R9111-5.1-02.01", "sample", grammarOutcome(seconds.MatchString(value)))
+		expectRule(t, r, "R9110-8.3-02.01", "sample", grammarOutcome(tokenOrQuoted.MatchString(value)))
 	})
 }
 
@@ -252,5 +253,24 @@ func TestCoreFieldValuesSample(t *testing.T) {
 		if finding.Scenario == "sample" && (finding.Rule == "R9111-5.1-02.01" || finding.Outcome == "fail" || finding.Outcome == "warning") {
 			t.Fatalf("unexpected sample result %s %s", finding.Rule, finding.Outcome)
 		}
+	}
+}
+
+// One field can contain both conforming and malformed parameters.
+func expectSampleField(t *testing.T, r Report, rule, outcome string) {
+	t.Helper()
+	found := false
+	for _, f := range r.Findings {
+		if f.Scenario != "sample" || f.Rule != rule {
+			continue
+		}
+		if f.Outcome == outcome {
+			found = true
+		} else if f.Outcome != "pass" {
+			t.Errorf("%s sample: unexpected %s (%s)", rule, f.Outcome, f.Observed)
+		}
+	}
+	if !found {
+		t.Fatalf("missing %s sample %s", rule, outcome)
 	}
 }

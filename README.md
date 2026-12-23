@@ -4,7 +4,7 @@
 
 Check one origin server container against selected HTTP standards. The validator treats the server as a black box. It checks readiness first, skips protocols you omit and reports violations without failing the run by default.
 
-[Run your image](#run-your-image) · [CI example](#github-actions-example) · [Custom targets](#custom-targets) · [Report formats](#report-formats) · [Exit codes](#selection-and-outcomes) · [Coverage](#coverage-and-evidence)
+[Run your image](#run-your-image) Â· [CI example](#github-actions-example) Â· [Custom targets](#custom-targets) Â· [Report formats](#report-formats) Â· [Exit codes](#selection-and-outcomes) Â· [Coverage](#coverage-and-evidence)
 
 ## Server image checklist
 
@@ -206,7 +206,7 @@ For `alternateAuthority`, serve `/self` on both `app.example.test:8080` and `oth
 
 Set `hasClock` only when known. With `true`, checks require Date on audited 2xx, 3xx and 4xx responses. With `false`, the server must omit Date. Without the setting, the Date requirement stays unchecked. The validator checks [HTTP date syntax](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.7) for `Date` and `Last-Modified`. It accepts `23:59:60 GMT` at month end and orders it before midnight without consulting a historical leap-second table. See [RFC 9110 section 6.6.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-6.6.1).
 
-Declare `longestMethodBytes` (4–63) or `targetLimitBytes` (8–32768) only for known limits. The target length excludes method, separators and version. Allow query padding. Set `nonPersistent` only if the listener disables persistence.
+Declare `longestMethodBytes` (4â€“63) or `targetLimitBytes` (8â€“32768) only for known limits. The target length excludes method, separators and version. Allow query padding. Set `nonPersistent` only if the listener disables persistence.
 
 </details>
 
@@ -227,7 +227,9 @@ The [rule table](RULES.md) lists the field checks. These cover media types, cont
 
 The client checks a subset of [non-list fields](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.3) for duplicates, including `Date`, `Content-Type`, `ETag` and `Content-Length`. The client compares HEAD and [conditional requests](https://www.rfc-editor.org/rfc/rfc9110.html#section-13) with a fresh GET. With `hasClock: true`, [Last-Modified](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.8.2.1) must be no later than Date. With an ETag, a [nonmatching If-Match](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.2.1) must return 412 before the client can judge weak tag comparison.
 
-The client checks [HEAD responses](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.3.2) for content even when the request includes Range. For each [304 response](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.5) from a conditional GET, it checks for content and compares the required headers and any [Content-Length](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.6) with the control GET.
+The client checks [HEAD responses](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.3.2) for content even when the request includes Range. For each [304 response](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.5) from a conditional GET or HEAD, it checks for content and trailers and compares the required headers and any [Content-Length](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.6) with the control GET.
+
+If a valid HPACK or QPACK variant changes the response, the client repeats the [If-None-Match](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.2) control. If the control also returns the unchanged file, the client reports a conditional request violation and leaves the encoding result unobservable. An [identity response](https://www.rfc-editor.org/rfc/rfc9110.html#section-12.5.3) alone cannot confirm support for GZIP or x-gzip.
 
 The file checks cover [If-None-Match precedence and invalid If-Modified-Since dates](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.3). The server must ignore [If-Range without Range](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.5), Range on HEAD and unknown range units. A server can ignore [Range](https://www.rfc-editor.org/rfc/rfc9110.html#section-14.2). After a single-range 206, the client tries an unsatisfiable range, [stale and weak If-Range tags](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.5) and [multiple ranges](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.3.7.2) on files of at least three bytes.
 

@@ -88,8 +88,8 @@ func TestResponseHeaderRelations(t *testing.T) {
 		{"permanent", "308 Moved", "R9110-15.4.9-02.01", "warning"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := responseForMethod(t, "OPTIONS", "HTTP/1.1 "+tc.reply+"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-			expectFieldVerdict(t, r, tc.id, tc.want)
+			r := sampleResponse(t, "HTTP/1.1 "+tc.reply+"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+			expectRule(t, r, tc.id, "sample", tc.want)
 		})
 	}
 }
@@ -219,4 +219,54 @@ func TestTrailerDigest(t *testing.T) {
 	target := fixture(t, server, "/")
 	target.Suites["http1"][0].SamplePaths = []string{"/sample"}
 	expectRule(t, evaluate(t, target, Options{}), "R9530-2-01.01", "sample", "fail")
+}
+
+func TestErrorContentDigest(t *testing.T) {
+	r := sampleResponse(t, "HTTP/1.1 404 Not Found\r\nContent-Digest: sha-256=:AAAA:\r\nRepr-Digest: sha-256=:AAAA:\r\nContent-Length: 10\r\nConnection: close\r\n\r\n"+identity)
+	expectRule(t, r, "R9530-2-01.01", "sample", "fail")
+	for _, f := range r.Findings {
+		if f.Scenario == "sample" && f.Rule == "R9530-3-01.01" && f.Outcome == "fail" {
+			t.Fatal("the selected representation is unknown")
+		}
+	}
+}
+
+func TestTrailerTag(t *testing.T) {
+	r := sampleResponse(t, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: ETag\r\nConnection: close\r\n\r\n0\r\nETag: unquoted\r\n\r\n")
+	expectRule(t, r, "R9110-8.8.3-01.01", "sample", "fail")
+}
+
+func TestHeadMetadataComparison(t *testing.T) {
+	const rule = "R9110-9.3.2-02.01"
+	for _, tc := range []struct{ name, want string }{
+		{"equivalent", "pass"}, {"changed-second-line", "warning"}, {"changed-tag", "unobservable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+				h := w.Header()
+				h.Set("Content-Type", "text/html;charset=utf-8")
+				h.Set("ETag", "\"current\"")
+				h.Add("Content-Language", "en")
+				h.Add("Content-Language", "fr")
+				if q.Method == "HEAD" {
+					switch tc.name {
+					case "equivalent":
+						h.Set("Content-Type", "Text/HTML;Charset=\"UTF-8\"")
+						h.Set("Content-Language", "en, fr")
+					case "changed-second-line":
+						h.Set("Content-Language", "en")
+						h.Add("Content-Language", "de")
+					case "changed-tag":
+						h.Set("ETag", "\"other\"")
+					}
+				}
+				writeFixture(t, w, identity)
+			})
+			if tc.want == "unobservable" {
+				expectScenarioGap(t, r, rule, "head", tc.want)
+				return
+			}
+			expectRule(t, r, rule, "head", tc.want)
+		})
+	}
 }

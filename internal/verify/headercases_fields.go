@@ -18,7 +18,7 @@ func (f *fileChecks) extensionCases(ctx context.Context) {
 	} {
 		a := f.audit(tc.name, "GET with "+tc.field+" "+strconv.QuoteToASCII(tc.value))
 		x := a.fileRequest(ctx, f.options, f.job, "GET", wireField{tc.field, tc.value})
-		if a.limitedRequest(tc.id, x.code) {
+		if a.missingResponse(tc.id, x) || a.limitedRequest(tc.id, x.code) {
 			continue
 		}
 		if x.err != nil || validatorsChanged(f.control, x) {
@@ -43,7 +43,7 @@ func (f *fileChecks) authorityCase(ctx context.Context) {
 		j.Binding.Authority = host
 		a := f.audit("host-uppercase", "GET with upper-case host and unchanged port")
 		x := a.fileRequest(ctx, f.options, j, "GET")
-		if a.limitedRequest("R9110-4.2.3-04.01", x.code) {
+		if a.missingResponse("R9110-4.2.3-04.01", x) || a.limitedRequest("R9110-4.2.3-04.01", x.code) {
 			return
 		}
 		if x.err == nil && (x.echoesIdentity(j) || rejectedVariant(x.code) || x.code == 404 || x.code == 421) {
@@ -60,7 +60,7 @@ func (f *fileChecks) connectionFields(ctx context.Context) {
 	for _, name := range []string{"host", "HOST"} {
 		a := f.audit("host-name-"+name, "GET with field name "+name)
 		x := f.options.observe(ctx, j, a, strings.Replace(base, "\r\nHost:", "\r\n"+name+":", 1), false)
-		if a.limitedRequest(caseNameRule, x.code) {
+		if a.missingResponse(caseNameRule, x) || a.limitedRequest(caseNameRule, x.code) {
 			continue
 		}
 		if x.err == nil && (x.echoesIdentity(j) || rejectedVariant(x.code) || x.code == 404 || x.code == 421) {
@@ -77,6 +77,9 @@ func (f *fileChecks) connectionFields(ctx context.Context) {
 	} {
 		a := f.audit(tc.name, "GET with "+strconv.Quote(tc.line))
 		x := f.options.observe(ctx, j, a, strings.Replace(base, "Connection: close", tc.line, 1), false)
+		if a.missingResponse(tc.id, x) {
+			continue
+		}
 		if x.echoesIdentity(j) && x.ended("GET") {
 			a.check(tc.id, "Close after the file response", string(x.end), true)
 		} else {
@@ -95,7 +98,7 @@ func (f *fileChecks) upgradeCases(ctx context.Context, base string) {
 		req := strings.Replace(base, requestLineEnd, " "+tc.version+"\r\n", 1)
 		req = strings.Replace(req, "Connection: close", "Connection: Upgrade, close\r\nUpgrade: rfc-tests-unknown", 1)
 		x := f.options.observe(ctx, j, a, req, false)
-		if a.limitedRequest(tc.id, x.code) || x.err != nil {
+		if a.missingResponse(tc.id, x) || a.limitedRequest(tc.id, x.code) || x.err != nil {
 			continue
 		}
 		if x.code == 101 && tc.version == http11 && x.fields.Get("Upgrade") == "rfc-tests-unknown" {

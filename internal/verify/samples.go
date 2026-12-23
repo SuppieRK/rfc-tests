@@ -36,9 +36,8 @@ func (r *Report) sampleHeaders(i int, j contracts.Job, x exchange) {
 		a.knownContent(*res)
 		return
 	}
-	a.responseFrames(x, x.readErr)
+	a.responseFrames(x, x.readErr, j.Fixture.HasClock)
 	a.framedContent(x, j)
-	a.metadata(message{code: x.status, fields: x.fields}, j.Fixture.HasClock)
 }
 
 const cookieValue = "a=1; b=2"
@@ -75,7 +74,7 @@ func (r *Report) checkCookie(ctx context.Context, o Options, i int, j contracts.
 		id = "R9114-4.2.1-02.01"
 	}
 	x, err := o.reflected(ctx, j, []wireField{{"cookie", "a=1"}, {"cookie", "b=2"}}, nil)
-	a.responseFrames(x, err)
+	a.responseFrames(x, err, j.Fixture.HasClock)
 	if err != nil {
 		a.block(id, "No complete field echo")
 		return
@@ -98,7 +97,7 @@ func (r *Report) checkFramedField(ctx context.Context, o Options, i int, j contr
 	} {
 		a := audit{r, i, tc.name, "X-Example on the field echo route"}
 		x, err := o.reflected(ctx, j, tc.fields, tc.trailers)
-		a.responseFrames(x, err)
+		a.responseFrames(x, err, j.Fixture.HasClock)
 		if err != nil {
 			a.block(tc.id, "Echo unavailable")
 			continue

@@ -25,10 +25,7 @@ func (x *exchange) addSection(fields []wireField) error {
 	if x.status != 0 {
 		return nil
 	}
-	h := make(http.Header)
-	for _, f := range fields {
-		h.Add(f.name, f.value)
-	}
+	h := sectionHeader(fields)
 	status := h.Values(":status")
 	if len(status) != 1 || len(status[0]) != 3 {
 		return errors.New("missing or ambiguous :status")
@@ -47,17 +44,8 @@ func (x *exchange) addSection(fields []wireField) error {
 type fieldRules struct{ prefix, order, connection, syntax, switching string }
 
 // RFC 9113 sections 8.2 and 8.3, RFC 9114 sections 4.2 and 4.3.
-func (a audit) responseFrames(x exchange, err error) {
-	if len(x.data) > 0 || err == nil {
-		// RFC 9110 sections 15.3.5 and 15.3.6. A DATA payload is direct
-		// evidence even when the stream subsequently ends in error.
-		switch x.status {
-		case 204:
-			a.check("R9110-15.3.5-01.02", "No content in 204", fmt.Sprintf("%d observed bytes", len(x.data)), len(x.data) == 0)
-		case 205:
-			a.check("R9110-15.3.6-01.02", "No content in 205", fmt.Sprintf("%d observed bytes", len(x.data)), len(x.data) == 0)
-		}
-	}
+func (a audit) responseFrames(x exchange, err error, hasClock *bool) {
+	a.bodylessStream(x, err)
 	rules := fieldRules{"R9113-8", "R9113-8.3-01.04", "R9113-8.2.2-01.01", "R9113-8.2.1-04.01", "R9113-8.6-01.01"}
 	if x.protocol == protocolHTTP3 {
 		a.streamLimits3(x)
@@ -70,6 +58,7 @@ func (a audit) responseFrames(x exchange, err error) {
 	a.statusRequirements(x.status, x.fields)
 	if x.fields != nil {
 		a.trailers(x.fields, x.responseTrailers())
+		a.metadata(message{code: x.status, fields: x.fields}, hasClock)
 	}
 	for n, section := range x.sections {
 		sub := a
@@ -104,7 +93,7 @@ func (a audit) connectionFrames2(x exchange) {
 		a.check(fault.rule, "Valid server frame", fault.detail, false)
 	}
 	if v := x.windowSetting; v != nil {
-		a.check("R9113-6.5.2-03.03", "Initial stream window at most 2³¹−1", strconv.FormatUint(uint64(*v), 10), *v <= 1<<31-1)
+		a.check("R9113-6.5.2-03.03", "Initial stream window at most 2ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â³ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¹ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¹ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢1", strconv.FormatUint(uint64(*v), 10), *v <= 1<<31-1)
 	}
 	// RFC 9113 section 6.4. A reset on the request stream cannot
 	// cancel the evidence of a separate reset on an idle stream.
@@ -191,6 +180,9 @@ func (a audit) statusFields(status string, valid bool, fields []wireField, switc
 		a.check(switching, "No 101 Switching Protocols", status, status != "101")
 	}
 	a.check("R9110-15-01.01", "Three digits in 100-599", strconv.Quote(status), valid)
+	if valid && status[0] == '1' {
+		a.metadata(message{fields: sectionHeader(fields)}, nil)
+	}
 	if !valid || (status[0] != '1' && status != "204") {
 		return
 	}
@@ -253,4 +245,34 @@ func (x exchange) responseTrailers() []wireField {
 		}
 	}
 	return trailers
+}
+
+// RFC 9110 sections 15.3.5, 15.3.6 and 15.4.5. Even an empty trailer
+// section is forbidden on 204 and 304. A 205 forbids only content.
+func (a audit) bodylessStream(x exchange, err error) {
+	trailers := len(x.sections) > 0 && x.sections[len(x.sections)-1].trailer
+	if err != nil && len(x.data) == 0 && (!trailers || x.status == 205) {
+		return
+	}
+	seen := fmt.Sprintf("%d observed bytes, trailers present %t", len(x.data), trailers)
+	switch x.status {
+	case 204:
+		a.check("R9110-15.3.5-01.02", "No content or trailers in 204", seen, len(x.data) == 0 && !trailers)
+	case 304:
+		a.check("R9110-15.4.5-01.02", "No content or trailers in 304", seen, len(x.data) == 0 && !trailers)
+	case 205:
+		a.check("R9110-15.3.6-01.02", "No content in 205", seen, len(x.data) == 0)
+	}
+}
+
+func sectionHeader(fields []wireField) http.Header {
+	h := make(http.Header)
+	for _, f := range fields {
+		// Keep wire padding in sections for the protocol check.
+		if !strings.HasPrefix(f.name, ":") {
+			f.value = strings.Trim(f.value, " \t")
+		}
+		h.Add(f.name, f.value)
+	}
+	return h
 }

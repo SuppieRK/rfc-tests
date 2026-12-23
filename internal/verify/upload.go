@@ -190,7 +190,7 @@ func (o Options) streamUpload(ctx context.Context, j contracts.Job, a audit, c u
 	}
 	x, err := o.streamExchange(ctx, j, streamRequest{fields: fields, limit: 4096, body: chunks})
 	if a.r != nil {
-		a.responseFrames(x, err)
+		a.responseFrames(x, err, j.Fixture.HasClock)
 	}
 	if err == nil && (!x.streamFIN || len(x.data) > 4096) {
 		err = errors.New("incomplete multipart response")

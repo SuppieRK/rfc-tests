@@ -1425,7 +1425,7 @@ func readFixtureMessage(c io.Reader) ([]byte, bool) {
 // the HTTP/2 tests, encoded directly with QPACK.
 // RFC 9114 section 10.3 refers to RFC 9110 section 5.5 without an explicit position ban.
 func TestHTTP3ResponseWhitespace(t *testing.T) {
-	for _, value := range []string{" x", "x ", "\tx", "x\t"} {
+	for _, value := range []string{" text/plain", "text/plain ", "\ttext/plain", "text/plain\t"} {
 		target, opt := rawHTTP3Fixture(t, "http3", func(t *testing.T, c *quic.Conn) {
 			s, err := c.AcceptStream(t.Context())
 			if err != nil {
@@ -1435,11 +1435,13 @@ func TestHTTP3ResponseWhitespace(t *testing.T) {
 			if _, err = io.Copy(io.Discard, s); err != nil {
 				return
 			}
-			if err = writeFields3(s, []hpack.HeaderField{{Name: ":status", Value: "200"}, {Name: "x-example", Value: value}}); err != nil {
+			if err = writeFields3(s, []hpack.HeaderField{{Name: ":status", Value: "200"}, {Name: "content-type", Value: value}}); err != nil {
 				t.Error(err)
 			}
 		})
-		expectRule(t, evaluate(t, target, opt), "R9114-10.3-02.01", "get", "warning")
+		r := evaluate(t, target, opt)
+		expectRule(t, r, "R9114-10.3-02.01", "get", "warning")
+		expectRule(t, r, "R9110-8.3-02.01", "get", "pass")
 	}
 }
 
@@ -1858,5 +1860,41 @@ func fixtureBlock2(f *http2.Framer) ([]byte, error) {
 		if part.HeadersEnded() {
 			return block, nil
 		}
+	}
+}
+
+// RFC 9110 sections 8.8.3, 15.3.5 and 15.4.5.
+func TestBodylessTrailers(t *testing.T) {
+	for _, tc := range []struct{ status, rule string }{
+		{"204", "R9110-15.3.5-01.02"}, {"304", "R9110-15.4.5-01.02"},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			target, opt := rawHTTP3Fixture(t, "http3", func(t *testing.T, c *quic.Conn) {
+				serveTrailer3(t, c, tc.status)
+			})
+			target.Suites["http3"][0].SamplePaths = []string{"/sample"}
+			r := evaluate(t, target, opt)
+			expectRule(t, r, tc.rule, "sample", "fail")
+			expectRule(t, r, "R9110-8.8.3-01.01", "sample", "fail")
+		})
+	}
+}
+
+func serveTrailer3(t *testing.T, c *quic.Conn, status string) {
+	t.Helper()
+	writeUni3(t, c, []byte{0, 4, 0})
+	s, err := c.AcceptStream(t.Context())
+	if err != nil {
+		return
+	}
+	defer closeFixture(t, s)
+	if _, err = io.Copy(io.Discard, s); err != nil {
+		return
+	}
+	if err = writeFields3(s, []hpack.HeaderField{{Name: ":status", Value: status}, {Name: "trailer", Value: "etag"}}); err != nil {
+		t.Error(err)
+	}
+	if err = writeFields3(s, []hpack.HeaderField{{Name: "etag", Value: "unquoted"}}); err != nil {
+		t.Error(err)
 	}
 }

@@ -30,7 +30,7 @@ func (f *fileChecks) codingFields(ctx context.Context) {
 		}
 		a := f.audit(tc.name, "GET with "+tc.name+" on "+j.Binding.Protocol)
 		x, err := f.options.streamExchange(ctx, j, streamRequest{fields: fields, limit: len(j.Fixture.IdentityHex) / 2})
-		a.responseFrames(x, err)
+		a.responseFrames(x, err, j.Fixture.HasClock)
 		if a.limitedRequest(id, x.status) {
 			continue
 		}
@@ -83,26 +83,64 @@ func (f *fileChecks) conditionalCoding(ctx context.Context, tag string, ok bool)
 			a.uncertain(tc.id, "Conditional controls did not distinguish the current tag")
 			continue
 		}
-		x, err := f.options.streamExchange(ctx, j, streamRequest{fields: fields, coding: tc.name, limit: len(j.Fixture.IdentityHex) / 2})
-		if errors.Is(err, errNoDynamicQPACK) {
-			f.report.gap(f.scope, tc.id, "inapplicable", tc.name+" - "+err.Error())
-			continue
-		}
-		a.responseFrames(x, err)
-		if a.limitedRequest(tc.id, x.status) {
-			continue
-		}
-		switch {
-		case headerCodingRefused(x.peerError):
-			a.check(tc.id, "Decode the conditional field", x.peerError, false)
-		case err != nil || validatorsChanged(f.control, observation{fields: x.fields}):
-			a.uncertain(tc.id, "No comparable conditional response")
-		case x.status == 304 || x.identity(j) || rejectedVariant(x.status):
-			a.check(tc.id, "304 as for the original conditional request", strconv.Itoa(x.status), x.status == 304)
-		default:
-			a.uncertain(tc.id, "Unexpected response status "+strconv.Itoa(x.status))
-		}
+		req := streamRequest{fields: fields, coding: tc.name, limit: len(j.Fixture.IdentityHex) / 2}
+		f.codingVerdict(ctx, a, tc.id, req)
 	}
+}
+
+const repeatLiteral = "hpack-repeat-literal"
+
+func (f *fileChecks) codedRequest(ctx context.Context, a audit, req streamRequest) (exchange, error) {
+	x, err := f.options.streamExchange(ctx, f.job, req)
+	if x.protocol != "" {
+		a.responseFrames(x, err, f.job.Fixture.HasClock)
+		f.notModified(a, observation{version: x.protocol, code: x.status, fields: x.fields, body: x.data, err: err}, true)
+	}
+	return x, err
+}
+
+func (f *fileChecks) codingVerdict(ctx context.Context, a audit, id string, req streamRequest) {
+	x, err := f.codedRequest(ctx, a, req)
+	switch {
+	case errors.Is(err, errNoDynamicQPACK):
+		f.report.gap(f.scope, id, "inapplicable", req.coding+" - "+err.Error())
+	case a.limitedRequest(id, x.status):
+		return
+	case headerCodingRefused(x.peerError):
+		a.check(id, "Decode the conditional field", x.peerError, false)
+	case err != nil || validatorsChanged(f.control, observation{fields: x.fields}):
+		a.uncertain(id, "No comparable conditional response")
+	case x.status == 304:
+		a.check(id, "304 as for the original conditional request", "304", true)
+	case x.identity(f.job) || rejectedVariant(x.status):
+		if f.repeatCondition(ctx, req) {
+			a.check(id, "304 as for the repeated conditional request", strconv.Itoa(x.status), false)
+		} else {
+			a.uncertain(id, "Repeated control did not establish a coding difference")
+		}
+	default:
+		a.uncertain(id, "Unexpected response status "+strconv.Itoa(x.status))
+	}
+}
+
+// RFC 9110 section 13.1.2. A lost precondition can be independent of
+// compression. For a dynamic HPACK index, compare the same second stream
+// with another literal after inserting the first one.
+func (f *fileChecks) repeatCondition(ctx context.Context, req streamRequest) bool {
+	a := f.audit(req.coding+"-control", "Repeat the matching If-None-Match without the coding variant")
+	if req.coding == "hpack-dynamic" {
+		req.coding = repeatLiteral
+	} else {
+		req.coding = ""
+	}
+	x, err := f.codedRequest(ctx, a, req)
+	if err != nil || validatorsChanged(f.control, observation{fields: x.fields}) {
+		return false
+	}
+	if x.identity(f.job) || x.status == 304 {
+		a.check(ifNoneMatchRule, "304 for the matching tag", strconv.Itoa(x.status), x.status == 304)
+	}
+	return x.status == 304
 }
 
 func headerCodingRefused(code string) bool {

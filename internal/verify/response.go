@@ -67,7 +67,7 @@ func (a audit) response(x observation, method string, legacy bool) {
 		// RFC 9112 section 9.3, final alternative. No HTTP/1.0 keep-alive was requested.
 		a.closure("R9112-9.3-02.04", x, method)
 		a.check("R9110-15.2-01.01", "No 1xx response to HTTP/1.0", strconv.Itoa(len(x.interim)), len(x.interim) == 0 && x.code >= 200)
-		a.check("R9112-6.1-07.01", "No transfer coding sent to HTTP/1.0", fmt.Sprint(x.fields.Values(transferEncoding)), x.fields.Values(transferEncoding) == nil)
+		a.check("R9112-6.1-07.01", "No transfer coding sent to HTTP/1.0", fmt.Sprintf("%d Transfer-Encoding fields", len(x.fields.Values(transferEncoding))), x.fields.Values(transferEncoding) == nil)
 	}
 	if x.code == 101 {
 		return
@@ -80,7 +80,7 @@ func (a audit) response(x observation, method string, legacy bool) {
 		} else if len(te) == 1 && te[0] == "chunked" {
 			a.check("R9112-7.4-01.02", "Chunked is acceptable on HTTP/1.1", "Chunked response", true)
 		}
-		a.check("R9112-7.4-01.03", "Absent TE permits only chunked or no coding", fmt.Sprint(te), len(te) == 0 || len(te) == 1 && te[0] == "chunked")
+		a.check("R9112-7.4-01.03", "Absent TE permits only chunked or no coding", fmt.Sprintf("%d transfer codings", len(te)), len(te) == 0 || len(te) == 1 && te[0] == "chunked")
 	}
 	switch {
 	case method == "HEAD":
@@ -186,7 +186,7 @@ func (a audit) metadata(m message, hasClock *bool) {
 func (a audit) lengthGrammar(fields http.Header) {
 	cl := fields.Values(contentLength)
 	if len(cl) > 0 {
-		a.check("R9110-8.6-01.01", "One nonnegative decimal length", fmt.Sprint(cl), len(cl) == 1 && digits(cl[0]))
+		a.check("R9110-8.6-01.01", "One nonnegative decimal length", fmt.Sprintf("%d Content-Length fields", len(cl)), len(cl) == 1 && digits(cl[0]))
 	}
 }
 
@@ -195,22 +195,22 @@ func (a audit) framingFields(m message) {
 	cl := m.fields.Values(contentLength)
 	te := list(m.fields, transferEncoding)
 	if len(te) > 0 {
-		a.check("R9112-6.2-01.01", "No Content-Length with Transfer-Encoding", fmt.Sprint(cl), len(cl) == 0)
+		a.check("R9112-6.2-01.01", "No Content-Length with Transfer-Encoding", fmt.Sprintf("%d Content-Length fields", len(cl)), len(cl) == 0)
 		chunkCount := 0
 		for _, coding := range te {
 			if coding == "chunked" {
 				chunkCount++
 			}
 		}
-		a.check("R9112-6.1-02.01", "No repeated chunked transfer coding", fmt.Sprint(te), chunkCount <= 1)
+		a.check("R9112-6.1-02.01", "No repeated chunked transfer coding", fmt.Sprintf("%d transfer codings", len(te)), chunkCount <= 1)
 	}
 	if m.code < 200 {
-		a.check("R9112-6.1-06.01", "No Transfer-Encoding in 1xx", fmt.Sprint(te), len(te) == 0)
-		a.check("R9110-8.6-08.01", "No Content-Length in 1xx", fmt.Sprint(cl), len(cl) == 0)
+		a.check("R9112-6.1-06.01", "No Transfer-Encoding in 1xx", fmt.Sprintf("%d transfer codings", len(te)), len(te) == 0)
+		a.check("R9110-8.6-08.01", "No Content-Length in 1xx", fmt.Sprintf("%d Content-Length fields", len(cl)), len(cl) == 0)
 	}
 	if m.code == 204 {
-		a.check("R9112-6.1-06.02", "No Transfer-Encoding in 204", fmt.Sprint(te), len(te) == 0)
-		a.check("R9110-8.6-09.01", "No Content-Length in 204", fmt.Sprint(cl), len(cl) == 0)
+		a.check("R9112-6.1-06.02", "No Transfer-Encoding in 204", fmt.Sprintf("%d transfer codings", len(te)), len(te) == 0)
+		a.check("R9110-8.6-09.01", "No Content-Length in 204", fmt.Sprintf("%d Content-Length fields", len(cl)), len(cl) == 0)
 	}
 }
 
@@ -319,7 +319,7 @@ func (a audit) responseBody(x observation, method string, te []string) {
 		if err == nil && n == uint64(len(x.body)) {
 			a.recommend("R9112-6.3-11.02", "Use explicit length or coding", "Delimited by Content-Length", true)
 		}
-		a.check("R9112-6.3-08.01", "Content-Length "+cl, fmt.Sprintf("%d body octets", len(x.body)), err == nil && n == uint64(len(x.body)))
+		a.check("R9112-6.3-08.01", "Body length matches Content-Length", fmt.Sprintf("%d body octets", len(x.body)), err == nil && n == uint64(len(x.body)))
 	}
 }
 
@@ -400,14 +400,14 @@ func (a audit) modificationTime(fields http.Header) {
 	date, dateOK := parseHTTPDate(dates[0])
 	last, lastOK := parseHTTPDate(modified[0])
 	if dateOK && lastOK {
-		a.check("R9110-8.8.2.1-02.01", "Last-Modified no later than Date", modified[0]+" compared with "+dates[0], !last.After(date))
+		a.check("R9110-8.8.2.1-02.01", "Last-Modified no later than Date", "Compared the two timestamps", !last.After(date))
 	}
 }
 
 // RFC 9110 section 5.6.7. Judge each distinct value once.
 func (a audit) dateFormat(name string, fields http.Header) {
 	for _, d := range fields.Values(name) {
-		seen := name + " " + strconv.QuoteToASCII(d)
+		seen := name + " field"
 		_, valid := parseHTTPDate(d)
 		a.check("R9110-5.6.7-01.01", "IMF-fixdate", seen, valid)
 		// Obsolete RFC 850 dates have a different spacing pattern.

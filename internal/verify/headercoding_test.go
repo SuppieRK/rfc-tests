@@ -1,7 +1,17 @@
 package verify
 
 import (
+	"bytes"
+	"io"
+	"net"
 	"net/http"
+	"time"
+
+	"github.com/quic-go/qpack"
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/quicvarint"
+	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/hpack"
 	"sync"
 	"testing"
 )
@@ -68,20 +78,22 @@ func TestHeaderCasesLostTag(t *testing.T) {
 			if proto == "http2" {
 				target, opt := http2Fixture(t, proto, false, handler)
 				r := evaluate(t, target, opt)
-				expectRule(t, r, "R7541-6.2.1-01.01", "hpack-incremental", "fail")
-				expectRule(t, r, "R7541-6.2.2-01.01", "hpack-literal", "fail")
-				expectRule(t, r, "R7541-6.2.3-01.01", "hpack-never", "fail")
-				expectRule(t, r, "R7541-5.2-04.01", "hpack-huffman", "fail")
-				expectRule(t, r, "R7541-6.3-02.01", "hpack-zero", "fail")
-				expectRule(t, r, "R9113-6.10-02.01", "hpack-continuation", "fail")
-				expectRule(t, r, "R9113-6.2-03.01", "hpack-padded-priority", "fail")
+				expectRule(t, r, ifNoneMatchRule, "hpack-incremental-control", "fail")
+				expectScenarioGap(t, r, "R7541-6.2.1-01.01", "hpack-incremental", "unobservable")
+				expectScenarioGap(t, r, "R7541-6.2.2-01.01", "hpack-literal", "unobservable")
+				expectScenarioGap(t, r, "R7541-6.2.3-01.01", "hpack-never", "unobservable")
+				expectScenarioGap(t, r, "R7541-5.2-04.01", "hpack-huffman", "unobservable")
+				expectScenarioGap(t, r, "R7541-6.3-02.01", "hpack-zero", "unobservable")
+				expectScenarioGap(t, r, "R9113-6.10-02.01", "hpack-continuation", "unobservable")
+				expectScenarioGap(t, r, "R9113-6.2-03.01", "hpack-padded-priority", "unobservable")
 			} else {
 				target, opt := http3Fixture(t, proto, handler)
 				r := evaluate(t, target, opt)
 				expectRule(t, r, "R9114-4.3.1-04.01", "host-only", "fail")
-				expectRule(t, r, "R9204-4.5.2-01.01", "qpack-static", "fail")
-				expectRule(t, r, "R9204-4.5.4-01.01", "qpack-name", "fail")
-				expectRule(t, r, "R9204-4.5.6-01.01", "qpack-literal", "fail")
+				expectRule(t, r, ifNoneMatchRule, "qpack-static-control", "fail")
+				expectScenarioGap(t, r, "R9204-4.5.2-01.01", "qpack-static", "unobservable")
+				expectScenarioGap(t, r, "R9204-4.5.4-01.01", "qpack-name", "unobservable")
+				expectScenarioGap(t, r, "R9204-4.5.6-01.01", "qpack-literal", "unobservable")
 			}
 		})
 	}
@@ -95,7 +107,7 @@ func TestHeaderCasesLostDynamicEntry(t *testing.T) {
 		}
 		staticRepresentation(w, q)
 	})
-	expectRule(t, evaluate(t, target, opt), "R7541-6.1-01.01", "hpack-dynamic", "fail")
+	expectScenarioGap(t, evaluate(t, target, opt), "R7541-6.1-01.01", "hpack-dynamic", "unobservable")
 }
 
 func losesRepeatedCondition() http.HandlerFunc {
@@ -162,4 +174,134 @@ func TestHeaderCasesGzipCaptureLimit(t *testing.T) {
 		}
 	}
 	expectCoverageGap(t, r, "R9110-12.5.3-12.01", "unobservable")
+}
+
+// The origin accepts ordinary indexed pseudo-fields but rejects the
+// alternate literal encoding. The application still handles repeated tags.
+func TestLiteralHPACKRejection(t *testing.T) {
+	r := codingOrigin2(t, false)
+	expectRule(t, r, "R7541-6.2.1-01.01", "hpack-incremental", "fail")
+	expectRule(t, r, "R7541-6.2.2-01.01", "hpack-literal", "fail")
+	expectRule(t, r, "R7541-6.2.3-01.01", "hpack-never", "fail")
+	expectRule(t, r, "R7541-5.2-04.01", "hpack-huffman", "fail")
+	expectRule(t, r, "R7541-6.3-02.01", "hpack-zero", "fail")
+	expectRule(t, r, "R9113-6.10-02.01", "hpack-continuation", "fail")
+	expectRule(t, r, "R9113-6.2-03.01", "hpack-padded-priority", "fail")
+}
+
+func TestIndexedHPACKRejection(t *testing.T) {
+	expectRule(t, codingOrigin2(t, true), "R7541-6.1-01.01", "hpack-dynamic", "fail")
+}
+
+func codingOrigin2(t *testing.T, indexed bool) Report {
+	t.Helper()
+	server := wireServer(t, func(f *http2.Framer, _ net.Conn) error {
+		block, err := fixtureBlock2(f)
+		if err != nil {
+			return nil
+		}
+		if err = f.WriteSettings(); err != nil {
+			return nil
+		}
+		return conditionalReply2(f, block, indexed)
+	})
+	defer server.Close()
+	return evaluate(t, protocolTarget(t, server, "http2", "HTTP/2"), Options{Timeout: 500 * time.Millisecond})
+}
+
+// On the next stream reject index 62 but accept a repeated literal.
+func indexedReply2(f *http2.Framer) error {
+	for {
+		frame, err := f.ReadFrame()
+		if err != nil {
+			return nil
+		}
+		if h, ok := frame.(*http2.HeadersFrame); ok {
+			if bytes.HasSuffix(h.HeaderBlockFragment(), []byte{0xbe}) {
+				return codingReply2(f, 3, 400)
+			}
+			return codingReply2(f, 3, 304)
+		}
+	}
+}
+
+func codingReply2(f *http2.Framer, id uint32, status int) error {
+	// RFC 7541 Appendix A. Static status indexes and a literal ETag.
+	code := map[int]byte{200: 0x88, 304: 0x8b, 400: 0x8c}[status]
+	block := append([]byte{code, 0x0f, 19, 4}, "\"v1\""...)
+	if err := f.WriteHeaders(http2.HeadersFrameParam{StreamID: id, EndHeaders: true, EndStream: status != 200, BlockFragment: block}); err != nil {
+		return err
+	}
+	if status == 200 {
+		return f.WriteData(id, true, []byte(identity))
+	}
+	return nil
+}
+
+func TestLiteralQPACKRejection(t *testing.T) {
+	target, opt := rawHTTP3Fixture(t, "http3", func(t *testing.T, c *quic.Conn) {
+		s, err := c.AcceptStream(t.Context())
+		if err != nil {
+			return
+		}
+		defer closeFixture(t, s)
+		data, err := io.ReadAll(s)
+		if err != nil {
+			return
+		}
+		status := codingStatus3(data)
+		if writeFields3(s, []hpack.HeaderField{{Name: ":status", Value: status}, {Name: "etag", Value: "\"v1\""}}) == nil && status == "200" {
+			_, _ = io.WriteString(s, "\x00\x0a"+identity)
+		}
+	})
+	opt.Timeout = 500 * time.Millisecond
+	r := evaluate(t, target, opt)
+	expectRule(t, r, "R9204-4.5.2-01.01", "qpack-static", "fail")
+	expectRule(t, r, "R9204-4.5.4-01.01", "qpack-name", "fail")
+	expectRule(t, r, "R9204-4.5.6-01.01", "qpack-literal", "fail")
+}
+
+func codingStatus3(data []byte) string {
+	if bytes.Contains(data, []byte(":scheme")) {
+		return "400"
+	}
+	r := bytes.NewReader(data)
+	kind, err := quicvarint.Read(r)
+	if err != nil || kind != 1 {
+		return "400"
+	}
+	n, err := quicvarint.Read(r)
+	if err != nil || n > uint64(r.Len()) {
+		return "400"
+	}
+	decode := qpack.NewDecoder().Decode(data[len(data)-r.Len():][:n])
+	for {
+		h, err := decode()
+		if err != nil {
+			return "200"
+		}
+		if h.Name == "if-none-match" && h.Value == "\"v1\"" {
+			return "304"
+		}
+	}
+}
+
+func conditionalReply2(f *http2.Framer, block []byte, indexed bool) error {
+	reject := !indexed && bytes.Contains(block, []byte(":method"))
+	fields, err := hpack.NewDecoder(4096, nil).DecodeFull(block)
+	if err != nil {
+		return nil
+	}
+	for _, h := range fields {
+		if h.Name == "if-none-match" && h.Value == "\"v1\"" {
+			if reject {
+				return codingReply2(f, 1, 400)
+			}
+			if err = codingReply2(f, 1, 304); err != nil || !indexed {
+				return nil
+			}
+			return indexedReply2(f)
+		}
+	}
+	return codingReply2(f, 1, 200)
 }

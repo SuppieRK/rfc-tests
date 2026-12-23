@@ -36,6 +36,8 @@ func (a audit) uncertain(id, reason string) {
 // Only compare the conditional status against a stable representation.
 func (f *fileChecks) conditionalResult(a audit, id string, x observation, want int) {
 	switch {
+	case a.missingResponse(id, x):
+		return
 	case x.err != nil || validatorsChanged(f.control, x) || (x.code == 200 && !x.echoesIdentity(f.job)):
 		a.uncertain(id, "No comparable response to the conditional request")
 	case x.code == want || rejectedVariant(x.code) || x.code == 200 || (want == 200 && (x.code == 412 || x.code == 304)):
@@ -123,6 +125,7 @@ func (f *fileChecks) exactCondition(ctx context.Context, name, id, line string, 
 	a := f.audit(name, "GET using "+name+" spelling")
 	req := requestLine(f.job, "GET", f.job.Fixture.Path, line+"\r\n")
 	x := f.options.observe(ctx, f.job, a, req, false)
+	f.notModified(a, x, true)
 	f.conditionalResult(a, id, x, want)
 }
 
@@ -139,4 +142,14 @@ func (a audit) limitedRequest(id string, status int) bool {
 
 func rejectedVariant(status int) bool {
 	return status == 400 || status == 415 || status == 422 || status == 500
+}
+
+// A missing response blocks the check. A received response can still
+// leave the behavior unobservable (for example, changed validators).
+func (a audit) missingResponse(id string, x observation) bool {
+	if x.err == nil || x.code != 0 {
+		return false
+	}
+	a.block(id, "No response to the request")
+	return true
 }

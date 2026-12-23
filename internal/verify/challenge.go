@@ -69,7 +69,8 @@ func (f responseField) challenges(value string) {
 	for _, item := range splitFieldList(value) {
 		offset += strings.Index(value[offset:], item)
 		p := fieldCursor{value: item}
-		if len(current.params) == 0 || !p.startsParameter() {
+		newScheme := len(current.params) == 0 || !p.startsParameter()
+		if newScheme {
 			f.challengeScheme(current, algorithms)
 			current = p.startChallenge(offset)
 			if current.scheme == "" {
@@ -77,7 +78,7 @@ func (f responseField) challenges(value string) {
 				return
 			}
 		}
-		if !p.done() && !token68.MatchString(p.value[p.pos:]) {
+		if !p.done() && (!newScheme || !token68.MatchString(p.value[p.pos:])) {
 			param, ok := f.authParam(&p, offset)
 			if !ok {
 				f.result("invalid challenge parameter or token68", offset+p.pos)

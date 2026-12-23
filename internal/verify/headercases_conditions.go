@@ -38,7 +38,7 @@ func (f *fileChecks) missingConditions(ctx context.Context) {
 	for _, name := range []string{ifMatch, ifNoneMatch} {
 		b := f.audit("missing-"+name, "GET on the 404 control with "+name+" *")
 		x := b.fileRequest(ctx, f.options, j, "GET", wireField{name, "*"})
-		if b.limitedRequest(missingPreconditionRule, x.code) {
+		if b.missingResponse(missingPreconditionRule, x) || b.limitedRequest(missingPreconditionRule, x.code) {
 			continue
 		}
 		if x.err == nil && (x.code == 404 || x.code == 304 || x.code == 412) {
@@ -67,7 +67,11 @@ func (f *fileChecks) conditionalHead(ctx context.Context, tag string, none bool)
 		}
 		a := f.audit("head-"+tc.name, "HEAD with "+tc.name)
 		x := a.fileRequest(ctx, f.options, j, "HEAD", wireField{tc.name, tc.value})
-		if a.limitedRequest(tc.id, x.code) {
+		if x.err == nil {
+			a.headContent(x.body, x.framedStream() || x.ended("HEAD"))
+			f.notModified(a, x, true)
+		}
+		if a.missingResponse(tc.id, x) || a.limitedRequest(tc.id, x.code) {
 			continue
 		}
 		if x.err == nil && !validatorsChanged(f.control, x) && (x.code == 200 || x.code == tc.want || rejectedVariant(x.code)) {

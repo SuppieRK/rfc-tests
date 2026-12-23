@@ -70,6 +70,8 @@ func (f *fileChecks) moreRanges(ctx context.Context, data []byte) {
 
 func (f *fileChecks) rangeResult(a audit, id string, x observation, data []byte, lo, hi int) {
 	switch {
+	case a.missingResponse(id, x):
+		return
 	case x.err != nil || validatorsChanged(f.control, x):
 		a.uncertain(id, noComparableRange)
 	case x.echoesIdentity(f.job):
@@ -92,6 +94,9 @@ func (f *fileChecks) rangeSpaces(ctx context.Context) {
 		return
 	}
 	x := f.get(ctx, a, wireField{"range", "bytes=0-0 ,\t2-2"})
+	if a.missingResponse(id, x) {
+		return
+	}
 	if x.echoesIdentity(f.job) {
 		f.report.gap(f.scope, id, "inapplicable", "Origin ignored Range")
 		return
@@ -125,7 +130,7 @@ func (f *fileChecks) moreRangeConditions(ctx context.Context, data []byte) {
 func (f *fileChecks) zeroSuffix(ctx context.Context) {
 	a := f.audit("range-zero-suffix", "GET with Range bytes=-0")
 	x := f.get(ctx, a, wireField{"range", "bytes=-0"})
-	if a.limitedRequest(unsatisfiedRangeRule, x.code) {
+	if a.missingResponse(unsatisfiedRangeRule, x) || a.limitedRequest(unsatisfiedRangeRule, x.code) {
 		return
 	}
 	if x.err == nil && (x.code == 416 || x.code == 206) {
