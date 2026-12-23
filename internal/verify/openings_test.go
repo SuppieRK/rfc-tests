@@ -19,6 +19,8 @@ func TestOpeningsRefused(t *testing.T) {
 		}
 	})
 	expectRule(t, r, openingRule, "missing-key", "pass")
+	expectRule(t, r, openingRule, "invalid-base64-key", "pass")
+	expectRule(t, r, openingRule, "wrong-key-length", "pass")
 	expectRule(t, r, openingVersionRule, "unsupported-version", "pass")
 	expectRule(t, r, supportedVersionRule, "unsupported-version", "pass")
 }
@@ -29,6 +31,12 @@ func TestOpeningsAccepted(t *testing.T) {
 		raw(t, w, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: "+acceptValue(q.Header.Get(webSocketKey))+"\r\n\r\n")
 	})
 	expectRule(t, r, openingRule, "missing-key", "fail")
+	// net/http refuses a missing Host before the permissive handler runs.
+	expectRule(t, r, openingRule, "opening-no-host", "pass")
+	expectRule(t, r, openingRule, "opening-http10", "fail")
+	expectRule(t, r, openingRule, "opening-post", "fail")
+	expectScenarioGap(t, r, openingRule, "invalid-base64-key", "unobservable")
+	expectScenarioGap(t, r, openingRule, "wrong-key-length", "unobservable")
 	expectRule(t, r, openingVersionRule, "unsupported-version", "fail")
 	expectCoverageGap(t, r, supportedVersionRule, "not-exercised")
 }

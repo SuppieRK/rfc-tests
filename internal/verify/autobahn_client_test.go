@@ -30,22 +30,43 @@ func disconnectedClient() error {
 		return err
 	}
 	for _, id := range []string{"6.2.3", "6.3.1", "6.3.2"} {
-		c, _, _, err := ws.Dial(context.Background(), cases.Servers[0].URL)
-		if err != nil {
+		if err := sendFixtureCase(cases.Servers[0].URL, id); err != nil {
 			return err
 		}
-		if id == "6.3.1" {
-			if err := wsutil.WriteClientText(c, []byte(invalidText)); err != nil {
-				return err
-			}
-			if err := resetAtOrigin(c); err != nil {
-				return err
-			}
-		} else {
-			_ = c.Close()
+	}
+	if err := writeFailedCases(); err != nil {
+		return err
+	}
+	if os.Getenv("RFC_TESTS_BAD_REPORT") == "exit" {
+		return errors.New("process failed after writing reports")
+	}
+	return nil
+}
+
+func sendFixtureCase(url, id string) error {
+	c, _, _, err := ws.Dial(context.Background(), url)
+	if err != nil {
+		return err
+	}
+	if id == "6.2.3" && os.Getenv("RFC_TESTS_BAD_REPORT") == "fragment" {
+		if err = ws.WriteFrame(c, ws.MaskFrame(ws.NewFrame(ws.OpText, false, []byte("H")))); err != nil {
+			return err
+		}
+		if err = wsutil.WriteClientText(c, []byte("unexpected")); err != nil {
+			return err
 		}
 	}
-	return writeFailedCases()
+	if id == "6.3.1" {
+		if err := wsutil.WriteClientText(c, []byte(invalidText)); err != nil {
+			return err
+		}
+		if err := resetAtOrigin(c); err != nil {
+			return err
+		}
+	} else {
+		_ = c.Close()
+	}
+	return nil
 }
 
 func writeFailedCases() error {
@@ -56,6 +77,16 @@ func writeFailedCases() error {
 	}
 	for _, id := range []string{"6.2.3", "6.3.1"} {
 		summary := `{"id":"` + id + `","agent":"origin","behavior":"FAILED","behaviorClose":"FAILED","isServer":false}`
+		if id == "6.3.1" {
+			switch os.Getenv("RFC_TESTS_BAD_REPORT") {
+			case "role":
+				summary = strings.Replace(summary, `,"isServer":false`, "", 1)
+			case "behavior":
+				summary = strings.Replace(summary, "FAILED", "BOGUS", 1)
+			case "close":
+				summary = strings.Replace(summary, `"behaviorClose":"FAILED"`, `"behaviorClose":"BOGUS"`, 1)
+			}
+		}
 		name := "origin_case_" + strings.ReplaceAll(id, ".", "_") + ".json"
 		if err := os.WriteFile(filepath.Join("reports", name), []byte(summary), 0600); err != nil {
 			return err
@@ -82,6 +113,12 @@ func resetAtOrigin(c net.Conn) error {
 
 // RFC 6455 section 8.1. A local tool disconnect cannot excuse an invalid echo.
 func TestAutobahnDisconnectPreservesInvalidEcho(t *testing.T) {
+	r := runDisconnectedClient(t)
+	checkFailedCases(t, r)
+}
+
+func runDisconnectedClient(t *testing.T) Report {
+	t.Helper()
 	dir := t.TempDir()
 	exe, err := os.Executable()
 	if err != nil {
@@ -108,27 +145,45 @@ func TestAutobahnDisconnectPreservesInvalidEcho(t *testing.T) {
 			return
 		}
 		defer closeFixture(t, c)
-		data, _ := readFixtureMessage(c)
-		if string(data) != invalidText {
-			return
-		}
-		_, _ = readFixtureFrame(c)
-		_ = ln.SetDeadline(time.Now().Add(time.Second))
-		signal, err := ln.Accept()
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		defer closeFixture(t, signal)
-		_, _ = signal.Write([]byte{1})
-		_, _ = signal.Read(make([]byte, 1))
-		_ = wsutil.WriteServerText(c, data)
+		replyToClientFixture(t, c, ln)
 	}))
 	defer srv.Close()
 	r := evaluate(t, protocolTarget(t, srv, "websocket", "HTTP/1.1"), Options{})
 	expectRule(t, r, "R6455-8.1-01.01", "6.3.1", "fail")
 	expectScenarioGap(t, r, "Autobahn", "6.3.1", "blocked")
-	checkFailedCases(t, r)
+	return r
+}
+
+func replyToClientFixture(t *testing.T, c net.Conn, ln *net.TCPListener) {
+	t.Helper()
+	first, ok := readFixtureFrame(c)
+	if !ok {
+		return
+	}
+	if !first.Header.Fin {
+		_ = ws.WriteFrame(c, ws.NewCloseFrame(ws.NewCloseFrameBody(1002, "")))
+		return
+	}
+	if string(first.Payload) == validText {
+		_ = wsutil.WriteServerText(c, first.Payload)
+		echoMessages(c)
+		return
+	}
+	if string(first.Payload) != invalidText {
+		return
+	}
+	data := first.Payload
+	_, _ = readFixtureFrame(c)
+	_ = ln.SetDeadline(time.Now().Add(time.Second))
+	signal, err := ln.Accept()
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	defer closeFixture(t, signal)
+	_, _ = signal.Write([]byte{1})
+	_, _ = signal.Read(make([]byte, 1))
+	_ = wsutil.WriteServerText(c, data)
 }
 
 func checkFailedCases(t *testing.T, r Report) {
@@ -219,6 +274,39 @@ func delayedRejection(t *testing.T, mode string) http.HandlerFunc {
 			if !ok || f.Header.OpCode == ws.OpClose {
 				return
 			}
+		}
+	}
+}
+
+func TestInvalidAutobahnReport(t *testing.T) {
+	for _, field := range []string{"role", "behavior", "close"} {
+		t.Run(field, func(t *testing.T) {
+			t.Setenv("RFC_TESTS_BAD_REPORT", field)
+			r := runDisconnectedClient(t)
+			expectCoverageGap(t, r, "Autobahn 6.3.1", "blocked")
+		})
+	}
+}
+
+func TestAutobahnExitPreservesReports(t *testing.T) {
+	t.Setenv("RFC_TESTS_BAD_REPORT", "exit")
+	r := runDisconnectedClient(t)
+	checkFailedCases(t, r)
+	for _, g := range r.Gaps {
+		if g.Rule == "Autobahn" && g.State == "blocked" && strings.Contains(g.Reason, "exit status") {
+			return
+		}
+	}
+	t.Error("no process failure recorded")
+}
+
+func TestMalformedClientFragment(t *testing.T) {
+	t.Setenv("RFC_TESTS_BAD_REPORT", "fragment")
+	r := runDisconnectedClient(t)
+	expectScenarioGap(t, r, "Autobahn", "6.2.3", "blocked")
+	for _, f := range r.Findings {
+		if f.Rule == "R6455-5.4-01.02" && f.Scenario == "6.2.3" {
+			t.Error("attributed a malformed client fragment to the server")
 		}
 	}
 }

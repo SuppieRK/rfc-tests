@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -36,14 +37,15 @@ const (
 // RFC 9112 section 9.6. A timeout cannot show that a connection stays open.
 // An answer to a later request on that connection can.
 type followed struct {
-	observation             // The first complete response
-	next        observation // Anything received after it
+	observation                // The first complete response
+	next           observation // Anything received after it
+	framingRequest bool
 }
 
 // Send one request after which the server has to close. Once its response is
 // complete, send an ordinary GET for the same public file on the same connection.
 // Neither request contains bytes intended to be parsed as another request.
-func (o Options) follow(ctx context.Context, j contracts.Job, request string) followed {
+func (o Options) follow(ctx context.Context, j contracts.Job, a audit, request string) followed {
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
 	c, release, err := o.open(ctx, j)
@@ -55,6 +57,11 @@ func (o Options) follow(ctx context.Context, j contracts.Job, request string) fo
 	// or transport end decides the outcome, even after a failed write.
 	_, _ = io.WriteString(c, request)
 	first, rest := readFirst(ctx, c, captureLimit(j))
+	// RFC 9112 section 4. A status-like token alone cannot establish rejection.
+	if first.err == nil && !first.validHTTPStatus() {
+		a.check(statusLine, "HTTP status line", strconv.QuoteToASCII(first.line), false)
+		first.err = errors.New("invalid HTTP status line")
+	}
 	if first.end != "" || first.err != nil {
 		return followed{observation: first}
 	}
@@ -63,7 +70,14 @@ func (o Options) follow(ctx context.Context, j contracts.Job, request string) fo
 	data, err := io.ReadAll(io.LimitReader(c, captureLimit(j)))
 	next := parseWire(append(rest, data...))
 	next.end, _ = readEnd(ctx, err)
-	return followed{first, next}
+	return followed{observation: first, next: next}
+}
+
+func (m message) validHTTPStatus() bool {
+	if !m.statusCRLF || (m.version != http11 && m.version != "HTTP/1.0") {
+		return false
+	}
+	return validStatus([]byte(http11+m.line[len(http11):]+"\r\n"), m.code)
 }
 
 // Read until the first final response is complete or the transport ends.
@@ -136,7 +150,7 @@ func (f followed) answered() bool {
 	// RFC 9112 sections 6.1, 6.3 and 9.8. A 400 and a transport end
 	// establish rejection and closure, even when body completeness is
 	// unknown. Do not extend this to a truncated length or chunk stream.
-	if f.code == http.StatusBadRequest && f.end == bareTLS && f.fields.Values(contentLength) == nil && f.fields.Values(transferEncoding) == nil {
+	if f.framingRequest && f.code == http.StatusBadRequest && f.end == bareTLS && f.fields.Values(contentLength) == nil && f.fields.Values(transferEncoding) == nil {
 		return true
 	}
 	return f.end == "" || f.delimited(http.MethodGet)
@@ -159,7 +173,7 @@ func (a audit) followedClosure(id string, f followed) {
 // not to reuse the connection. A server must not process it.
 func (r *Report) checkClosedReuse(ctx context.Context, o Options, i int, j contracts.Job, host string) {
 	a := audit{r, i, "request-after-close", "GET with Connection: close, then a later GET on the same connection"}
-	x := o.follow(ctx, j, requestLine(j, "GET", j.Fixture.Path, ""))
+	x := o.follow(ctx, j, a, requestLine(j, "GET", j.Fixture.Path, ""))
 	a.followedClosure(requestCloseRule, x)
 	a.followedReuse(requestReuseRule, x)
 	if x.answered() && slices.Contains(list(x.fields, "Connection"), "close") {
@@ -167,7 +181,7 @@ func (r *Report) checkClosedReuse(ctx context.Context, o Options, i int, j contr
 		a.followedReuse(responseReuseRule, x)
 	}
 	old := audit{r, i, "request-after-http10", "HTTP/1.0 GET without keep-alive, then a later GET on the same connection"}
-	old.followedClosure(legacyCloseRule, o.follow(ctx, j, "GET "+j.Fixture.Path+" HTTP/1.0\r\n"+host+"\r\n"))
+	old.followedClosure(legacyCloseRule, o.follow(ctx, j, old, "GET "+j.Fixture.Path+" HTTP/1.0\r\n"+host+"\r\n"))
 }
 
 func (a audit) followedReuse(id string, f followed) {
@@ -183,6 +197,12 @@ func (a audit) followedReuse(id string, f followed) {
 	a.check(id, "No later request processed on this connection", seen, closed)
 }
 
+func (o Options) followFraming(ctx context.Context, j contracts.Job, a audit, request string) followed {
+	x := o.follow(ctx, j, a, request)
+	x.framingRequest = true
+	return x
+}
+
 // RFC 9112 sections 6.1 and 6.3. Each case uses a fresh connection. Where two
 // framing fields disagree in kind, both describe the same five bytes, so
 // neither reading leaves a remainder on the connection.
@@ -190,12 +210,12 @@ func (r *Report) checkFraming(ctx context.Context, o Options, i int, j contracts
 	const lastChunk = "0\r\n\r\n"
 	get := "GET " + j.Fixture.Path
 	both := audit{r, i, "coding-and-length", "Transfer-Encoding: chunked and Content-Length: 5, both describing the same bytes"}
-	x := o.follow(ctx, j, get+requestLineEnd+host+"Content-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n"+lastChunk)
+	x := o.followFraming(ctx, j, both, get+requestLineEnd+host+"Content-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n"+lastChunk)
 	both.followedClosure(bothFramingCloseRule, x)
 
 	// Request persistence, so an ordinary HTTP/1.0 closure cannot satisfy the rule.
 	old := audit{r, i, "http10-coding", "HTTP/1.0 request with Transfer-Encoding: chunked and Connection: keep-alive"}
-	x = o.follow(ctx, j, get+" HTTP/1.0\r\n"+host+"Connection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n"+lastChunk)
+	x = o.followFraming(ctx, j, old, get+" HTTP/1.0\r\n"+host+"Connection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n"+lastChunk)
 	old.followedClosure(codedLegacyCloseRule, x)
 	switch {
 	case !x.answered():
@@ -219,8 +239,9 @@ func (r *Report) checkUnfinishedCoding(ctx context.Context, o Options, i int, j 
 		{"chunked-not-final", "chunked, gzip"},
 	} {
 		a := audit{r, i, tc.name, "Request with Transfer-Encoding: " + tc.coding}
-		x := o.follow(ctx, j, head+"Transfer-Encoding: "+tc.coding+"\r\n\r\n")
-		if !x.answered() {
+		x := o.followFraming(ctx, j, a, head+"Transfer-Encoding: "+tc.coding+"\r\n\r\n")
+		// A final status is observable independently of the body boundary.
+		if x.err != nil || x.code < 200 {
 			a.incompleteResponse(unfinishedCodingRule, x.observation, noCompleteResponse)
 			a.incompleteResponse(unfinishedCloseRule, x.observation, noCompleteResponse)
 			continue
@@ -246,12 +267,15 @@ func (r *Report) checkUnfinishedCoding(ctx context.Context, o Options, i int, j 
 func (r *Report) checkLengths(ctx context.Context, o Options, i int, j contracts.Job, head string) {
 	const body = "test\r\n"
 	for _, tc := range []struct{ name, evidence, request string }{
+		{"plus-length", "Leading plus in Content-Length", "Content-Length: +5\r\n\r\nabc\r\n"},
+		{"negative-length", "Negative Content-Length", "Content-Length: -5\r\n\r\nabc\r\n"},
+		{"underscore-length", "Underscore in Content-Length", "Content-Length: 0_5\r\n\r\nabc\r\n"},
 		{"invalid-length", "Nonnumeric request Content-Length without Transfer-Encoding", "Content-Length: invalid\r\n\r\n"},
 		{"differing-lengths", "Content-Length fields 4 and 6", "Content-Length: 4\r\nContent-Length: 6\r\n\r\n" + body},
 		{"differing-length-list", "One Content-Length field with the list 4, 6", "Content-Length: 4, 6\r\n\r\n" + body},
 	} {
 		a := audit{r, i, tc.name, tc.evidence}
-		x := o.follow(ctx, j, head+tc.request)
+		x := o.followFraming(ctx, j, a, head+tc.request)
 		if x.err != nil {
 			a.block(lengthStatusRule, x.err.Error())
 			continue

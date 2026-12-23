@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -23,24 +25,59 @@ const (
 // RFC 6455 sections 4.2.1 and 4.2.2. Each request differs from the accepted
 // opening in one field and uses a fresh connection.
 func (r *Report) checkOpenings(ctx context.Context, o Options, i int, j contracts.Job) {
-	key := audit{r, i, "missing-key", "Opening without " + webSocketKey}
-	res, err := o.opening(ctx, j, func(h http.Header) { h.Del(webSocketKey) })
-	key.refusedOpening(openingRule, "Refuse an incomplete opening", res, err)
-
+	for _, tc := range []struct {
+		name, method, version string
+		host, key             bool
+	}{
+		{"missing-key", "GET", http11, true, false},
+		{"opening-no-host", "GET", http11, false, true},
+		{"opening-http10", "GET", "HTTP/1.0", true, true},
+		{"opening-post", "POST", http11, true, true},
+	} {
+		a := audit{r, i, tc.name, "Invalid WebSocket opening: " + tc.name}
+		res, err := o.opening(ctx, j, tc.method, tc.version, func(h http.Header) {
+			if !tc.host {
+				h.Del("Host")
+			}
+			if !tc.key {
+				h.Del(webSocketKey)
+			}
+		})
+		a.refusedOpening(openingRule, "Refuse an invalid opening", res, err)
+	}
+	r.checkEncodedKeys(ctx, o, i, j)
 	version := audit{r, i, "unsupported-version", "Opening with " + webSocketVersion + " 99"}
-	res, err = o.opening(ctx, j, func(h http.Header) { h.Set(webSocketVersion, "99") })
+	res, err := o.opening(ctx, j, "GET", http11, func(h http.Header) { h.Set(webSocketVersion, "99") })
 	if version.refusedOpening(openingVersionRule, "Refuse an unsupported version", res, err) {
 		versions := list(res.Header, webSocketVersion)
 		version.check(supportedVersionRule, "List version 13 in "+webSocketVersion, strconv.Quote(res.Header.Get(webSocketVersion)), slices.Contains(versions, "13"))
 	}
 }
 
+func (r *Report) checkEncodedKeys(ctx context.Context, o Options, i int, j contracts.Job) {
+	// Both keys have the usual encoded width. The second decodes to 17 bytes.
+	for _, tc := range []struct{ name, value string }{
+		{"invalid-base64-key", "!AAAAAAAAAAAAAAAAAAAAA=="},
+		{"wrong-key-length", base64.StdEncoding.EncodeToString(make([]byte, 17))},
+	} {
+		a := audit{r, i, tc.name, webSocketKey + " " + tc.value}
+		res, err := o.opening(ctx, j, "GET", http11, func(h http.Header) { h.Set(webSocketKey, tc.value) })
+		// Section 4.2.2 permits processing the encoded string without decoding.
+		if err == nil && res.StatusCode == http.StatusSwitchingProtocols {
+			r.gap(i, openingRule, "unobservable", tc.name+" - 101 does not establish key decoding")
+			continue
+		}
+		a.refusedOpening(openingRule, "Refuse a key that is not Base64 for 16 bytes", res, err)
+	}
+
+}
+
 // Send one opening and read its response header. The connection then closes,
 // so an accepted opening never carries a frame.
-func (o Options) opening(ctx context.Context, j contracts.Job, change func(http.Header)) (*http.Response, error) {
+func (o Options) opening(ctx context.Context, j contracts.Job, method, version string, change func(http.Header)) (*http.Response, error) {
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
-	req, err := request(ctx, j.Binding, "GET", j.Fixture.Path)
+	req, err := request(ctx, j.Binding, method, j.Fixture.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -50,13 +87,24 @@ func (o Options) opening(ctx context.Context, j contracts.Job, change func(http.
 	req.Header.Set("Upgrade", "websocket")
 	req.Header.Set(webSocketKey, base64.StdEncoding.EncodeToString(nonce[:]))
 	req.Header.Set(webSocketVersion, "13")
+	req.Header.Set("Host", j.Binding.Authority)
+	if method == "POST" {
+		req.Header.Set("Content-Length", "0")
+	}
 	change(req.Header)
 	c, release, err := o.open(ctx, j)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	if err = req.Write(c); err != nil {
+	// net/http.Request.Write would restore Host and force HTTP/1.1.
+	if _, err = fmt.Fprintf(c, "%s %s %s\r\n", method, req.URL.RequestURI(), version); err != nil {
+		return nil, err
+	}
+	if err = req.Header.Write(c); err != nil {
+		return nil, err
+	}
+	if _, err = io.WriteString(c, "\r\n"); err != nil {
 		return nil, err
 	}
 	in := bufio.NewReader(c)

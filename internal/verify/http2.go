@@ -33,12 +33,12 @@ func (o Options) exchange2(ctx context.Context, j contracts.Job, r streamRequest
 	if err = f.WriteSettings(http2.Setting{ID: http2.SettingEnablePush, Val: 0}); err != nil {
 		return exchange{}, err
 	}
-	headers, err := requestHeaders2(r.fields, r.use != nil)
+	headers, err := requestHeaders2(r.fields, r.use != nil || len(r.trailers) > 0)
 	if err != nil {
 		return exchange{}, err
 	}
 	if r.use == nil {
-		if err = f.WriteHeaders(headers); err != nil {
+		if err = writeRequest2(f, headers, r.trailers); err != nil {
 			return exchange{}, err
 		}
 	}
@@ -99,7 +99,19 @@ func (a audit) pingReply(p *pingReply) {
 	a.check(id, "PING ACK with identical payload", fmt.Sprintf("PING ACK %x", p.received), p.sent == p.received)
 }
 
-func requestHeaders2(fields []wireField, connect bool) (http2.HeadersFrameParam, error) {
+// RFC 9113 section 8.3. Keep trailers in a separate final HEADERS frame.
+func writeRequest2(f *http2.Framer, headers http2.HeadersFrameParam, trailers []wireField) error {
+	if err := f.WriteHeaders(headers); err != nil || len(trailers) == 0 {
+		return err
+	}
+	last, err := requestHeaders2(trailers, false)
+	if err != nil {
+		return err
+	}
+	return f.WriteHeaders(last)
+}
+
+func requestHeaders2(fields []wireField, more bool) (http2.HeadersFrameParam, error) {
 	var buf bytes.Buffer
 	enc := hpack.NewEncoder(&buf)
 	for _, field := range fields {
@@ -107,7 +119,7 @@ func requestHeaders2(fields []wireField, connect bool) (http2.HeadersFrameParam,
 			return http2.HeadersFrameParam{}, err
 		}
 	}
-	return http2.HeadersFrameParam{StreamID: 1, BlockFragment: buf.Bytes(), EndHeaders: true, EndStream: !connect}, nil
+	return http2.HeadersFrameParam{StreamID: 1, BlockFragment: buf.Bytes(), EndHeaders: true, EndStream: !more}, nil
 }
 
 // An HTTP/2 exchange has one request stream. CONTINUATION frames count

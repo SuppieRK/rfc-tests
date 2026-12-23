@@ -16,6 +16,7 @@ import (
 )
 
 const (
+	invalidHostRule         = "R9112-3.2-04.03"
 	requestLineCapacityRule = "R9112-3-05.01"
 	methodCaseRule          = "R9112-3.1-01.01"
 	tlsClosureRule          = "R9112-9.8-02.01"
@@ -91,6 +92,7 @@ func (r *Report) checkRequests(ctx context.Context, o Options, i int, j contract
 	r.checkLimits(ctx, o, i, j)
 	r.checkTargets(ctx, o, i, j, absolute)
 	r.checkHost(ctx, o, i, j, host, absolute)
+	r.emptyURIHost(ctx, o, i, j, scheme)
 	r.checkMalformedFields(ctx, o, i, j, host)
 	r.checkFraming(ctx, o, i, j, host)
 	r.checkClosedReuse(ctx, o, i, j, host)
@@ -101,7 +103,7 @@ func (r *Report) checkRequests(ctx context.Context, o Options, i int, j contract
 // no client-side interpretation of opaque entity tags.
 func (f *fileChecks) checkConditional(ctx context.Context) {
 	a := f.audit("not-modified", "Wildcard after matching identity GET")
-	x := f.get(ctx, a, wireField{"if-none-match", "*"})
+	x := f.get(ctx, a, wireField{ifNoneMatch, "*"})
 	if x.err != nil {
 		a.block(ifNoneMatchRule, x.err.Error())
 		return
@@ -117,7 +119,7 @@ func (f *fileChecks) checkConditional(ctx context.Context) {
 	f.checkPrecedence(ctx)
 	// RFC 9110 section 14.2. First establish the 304 without Range.
 	b := f.audit("conditional-range", "Repeat the established conditional GET with a byte range")
-	y := f.get(ctx, b, firstByte, wireField{"if-none-match", "*"})
+	y := f.get(ctx, b, firstByte, wireField{ifNoneMatch, "*"})
 	if y.err != nil || !comparableRepresentation(f.control, y) || !slices.Contains([]int{200, 206, 304, 416}, y.code) {
 		b.block("R9110-14.2-04.01", "Could not compare conditional responses")
 		return
@@ -305,15 +307,36 @@ func (r *Report) checkTargets(ctx context.Context, o Options, i int, j contracts
 	}
 }
 
+// RFC 9110 sections 4.2.1 and 4.2.2. A valid Host field cannot repair an empty URI host.
+func (r *Report) emptyURIHost(ctx context.Context, o Options, i int, j contracts.Job, scheme string) {
+	const id = "R9110-4.2.1-01.01"
+	target := scheme + "://" + j.Fixture.Path
+	a := audit{r, i, "absolute-empty-host", "GET " + target + " with a valid Host field"}
+	x := o.observe(ctx, j, requestLine(j, "GET", target, ""), false)
+	switch {
+	case x.err != nil:
+		a.block(id, x.err.Error())
+	case x.code == 400 || x.code >= 200 && x.code < 300:
+		a.check(id, "Reject the invalid URI", strconv.Itoa(x.code), x.code == 400)
+	default:
+		r.gap(i, id, "unobservable", "Status "+strconv.Itoa(x.code)+" does not establish URI rejection")
+	}
+}
+
 func (r *Report) checkHost(ctx context.Context, o Options, i int, j contracts.Job, host, absolute string) {
 	path := j.Fixture.Path
 	cases := []struct{ name, id, target, fields string }{
 		{"missing-host", "R9112-3.2-04.01", path, ""},
 		{"absolute-no-host", "R9112-3.2-04.01", absolute, ""},
 		{"absolute-duplicate-host", "R9112-3.2-04.02", absolute, host + host},
-		{"absolute-invalid-host", "R9112-3.2-04.03", absolute, "Host: bad host\r\n"},
+		{"absolute-invalid-host", invalidHostRule, absolute, "Host: bad host\r\n"},
 		{"duplicate-host", "R9112-3.2-04.02", path, host + host},
-		{"invalid-host", "R9112-3.2-04.03", path, "Host: bad host\r\n"},
+		// RFC 9112 section 3.2 and RFC 9110 section 7.2. Host is uri-host and optional port.
+		{"host-alpha-port", invalidHostRule, path, "Host: host:port\r\n"},
+		{"host-open-literal", invalidHostRule, path, "Host: [::1\r\n"},
+		{"host-userinfo", invalidHostRule, path, "Host: user@host\r\n"},
+		{"host-slash", invalidHostRule, path, "Host: host/x\r\n"},
+		{"invalid-host", invalidHostRule, path, "Host: bad host\r\n"},
 		{"space-before-colon", "R9112-5.1-02.01", path, host + "X-Example : value\r\n"},
 	}
 	for _, c := range cases {
@@ -353,6 +376,7 @@ func (f *fileChecks) checkTags(ctx context.Context) {
 	if len(tags) != 1 || !entityTag.MatchString(tags[0]) || len(tags[0]) > 4096 {
 		return
 	}
+	f.emptyTagElement(ctx, tags[0])
 	weak := "W/" + strings.TrimPrefix(tags[0], "W/")
 	for _, tc := range []struct {
 		name, id, field string

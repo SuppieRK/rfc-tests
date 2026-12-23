@@ -35,6 +35,16 @@ func main() {
 // after every chunked or HTTP/1.0 request instead.
 func closeCoded(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// net/http accepts some malformed authorities and empty absolute URI hosts.
+		authority, err := url.Parse("//" + r.Host)
+		if err != nil || authority.User != nil || authority.Path != "" || (r.URL.IsAbs() && r.URL.Host == "") {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if r.ProtoMajor >= 2 && !validFieldSpacing(r.Header) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		if r.ProtoMajor == 1 && (r.ProtoMinor == 0 || len(r.TransferEncoding) > 0) {
 			w.Header().Set("Connection", "close")
 		}
@@ -111,4 +121,16 @@ func closeFixture(c io.Closer) {
 	if err := c.Close(); err != nil {
 		log.Printf("closing fixture: %v", err)
 	}
+}
+
+// RFC 9113 section 8.2.1 and RFC 9114 section 10.3. Go preserves this whitespace.
+func validFieldSpacing(fields http.Header) bool {
+	for _, values := range fields {
+		for _, value := range values {
+			if strings.Trim(value, " \t") != value {
+				return false
+			}
+		}
+	}
+	return true
 }

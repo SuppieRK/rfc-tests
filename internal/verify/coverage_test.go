@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -54,6 +55,12 @@ func publicOrigin(t *testing.T, fn http.HandlerFunc) Report {
 // after every chunked or HTTP/1.0 request, so ordinary fixtures conform.
 func closeCoded(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, q *http.Request) {
+		// net/http accepts some malformed authorities and empty absolute URI hosts.
+		authority, err := url.Parse("//" + q.Host)
+		if err != nil || authority.User != nil || authority.Path != "" || (q.URL.IsAbs() && q.URL.Host == "") {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		if q.ProtoMajor == 1 && (q.ProtoMinor == 0 || len(q.TransferEncoding) > 0) {
 			w.Header().Set("Connection", "close")
 		}
@@ -104,6 +111,7 @@ func TestChunkedTrailers(t *testing.T) {
 		{"\r\n", "pass"},
 		{"X-Note: done\r\n\r\n", "pass"},
 		{"X-Note: done\r\n", "fail"},
+		{"X-Note: a\x00b\r\n\r\n", "fail"},
 		{"Bad Name: done\r\n\r\n", "fail"},
 	} {
 		r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
@@ -391,6 +399,7 @@ func TestFieldNormalization(t *testing.T) {
 	expectRule(t, r, "R9112-2.2-07.01", "leading-field", "pass")
 	expectRule(t, r, "R9112-5.2-02.01", "folded-field", "pass")
 	expectRule(t, r, "R9112-2.2-04.01", "bare-cr-field", "pass")
+	expectRule(t, r, "R9110-5.5-01.01", "nul-field", "pass")
 	expectRule(t, r, "R9112-5.1-01.02", "field-ows", "pass")
 }
 
@@ -1290,5 +1299,32 @@ func TestConnectionOptions(t *testing.T) {
 		})
 		expectRule(t, r, "R9110-7.6.1-01.01", "get", tc.nomination)
 		expectRule(t, r, "R9110-7.6.1-02.01", "get", tc.metadata)
+	}
+}
+
+// RFC 9112 section 7.1.2. The public route returns only a header value.
+func TestTrailerSeparation(t *testing.T) {
+	for _, merge := range []bool{false, true} {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+			if q.URL.Path != "/field" {
+				serveIdentity(w, q)
+				return
+			}
+			_, _ = io.Copy(io.Discard, q.Body)
+			value := q.Header.Get("X-Example")
+			if merge && value == "" {
+				value = q.Trailer.Get("X-Example")
+			}
+			writeFixture(t, w, value)
+		}))
+		target := fixture(t, s, "/file")
+		target.Suites["http1"][0].FieldPath = "/field"
+		r := evaluate(t, target, Options{})
+		s.Close()
+		want := "pass"
+		if merge {
+			want = "fail"
+		}
+		expectRule(t, r, "R9112-7.1.2-01.01", "trailer-as-header", want)
 	}
 }

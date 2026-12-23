@@ -87,3 +87,17 @@ func readClientFrame(r io.Reader) (ws.Frame, error) {
 	}
 	return frame, err
 }
+
+// Only an actual server frame can violate the reserved-code or reason rules.
+func TestCloseEcho(t *testing.T) {
+	r := frameOrigin(t, func(rw io.ReadWriter, f ws.Frame) bool {
+		if f.Header.OpCode == ws.OpClose {
+			_ = ws.WriteFrame(rw, ws.NewCloseFrame(f.Payload))
+			return false
+		}
+		return false
+	})
+	expectRule(t, r, "R6455-7.4.1-03.02", "close-1005", "fail")
+	expectRule(t, r, "R6455-5.5.1-01.03", "close-invalid-reason", "fail")
+	expectRule(t, r, "R6455-8.1-01.01", "close-invalid-reason", "fail")
+}

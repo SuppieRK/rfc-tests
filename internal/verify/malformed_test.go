@@ -20,7 +20,7 @@ func TestMalformedRequestsRefused(t *testing.T) {
 	for _, secure := range []bool{false, true} {
 		target, opt := http2Fixture(t, "http2", secure, staticRepresentation)
 		r := evaluate(t, target, opt)
-		for _, tc := range malformedRequests {
+		for _, tc := range malformedFor("http2") {
 			expectRule(t, r, tc.id2, tc.name, "pass")
 		}
 		expectRule(t, r, "R9113-8.1.1-02.01", "missing-path", "pass")
@@ -35,7 +35,22 @@ func TestMalformedRequestsServed(t *testing.T) {
 	s := wireRuleServer(t, "valid")
 	defer s.Close()
 	r := evaluate(t, protocolTarget(t, s, "http2", "HTTP/2"), Options{})
-	for _, tc := range malformedRequests {
+	expectRule(t, r, "R9113-8.3-03.01", "pseudo-trailer", "warning")
+	for _, name := range []string{"space-name", "colon-name", "nul-name", "empty-name"} {
+		expectRule(t, r, "R9113-8.2.1-05.01", name, "fail")
+	}
+	for _, name := range []string{"leading-space", "leading-tab", "trailing-space", "trailing-tab"} {
+		expectRule(t, r, fieldValueRule2, name, "fail")
+	}
+	for _, name := range []string{"keep-alive", "upgrade", "proxy-connection"} {
+		expectRule(t, r, connectionFieldRule2, name, "fail")
+	}
+	expectRule(t, r, "R9113-8.3-02.01", "unknown-pseudo", "fail")
+	expectRule(t, r, "R9113-8.3-02.01", "duplicate-authority", "fail")
+	for _, name := range []string{"duplicate-method", "duplicate-scheme", "duplicate-path", "missing-method", "missing-scheme", "empty-path"} {
+		expectRule(t, r, "R9113-8.3.1-02.01", name, "fail")
+	}
+	for _, tc := range malformedFor("http2") {
 		expectRule(t, r, tc.id2, tc.name, tc.served())
 	}
 }
@@ -99,7 +114,7 @@ func TestMalformedReplyEvidence(t *testing.T) {
 func TestMalformedRequestsRefusedHTTP3(t *testing.T) {
 	target, opt := http3Fixture(t, "http3", staticRepresentation)
 	r := evaluate(t, target, opt)
-	for _, tc := range malformedRequests {
+	for _, tc := range malformedFor("http3") {
 		if !tc.undetected {
 			expectRule(t, r, tc.id3, tc.name, "pass")
 		}
@@ -125,7 +140,22 @@ func TestMalformedRequestsServedHTTP3(t *testing.T) {
 	})
 	opt.Timeout = 500 * time.Millisecond
 	r := evaluate(t, target, opt)
-	for _, tc := range malformedRequests {
+	expectRule(t, r, "R9114-4.3-04.01", "pseudo-trailer", "warning")
+	for _, name := range []string{"space-name", "colon-name", "nul-name", "empty-name"} {
+		expectRule(t, r, "R9114-10.3-03.01", name, "fail")
+	}
+	for _, name := range []string{"leading-space", "leading-tab", "trailing-space", "trailing-tab"} {
+		expectRule(t, r, fieldValueRule3, name, "fail")
+	}
+	for _, name := range []string{"keep-alive", "upgrade", "proxy-connection"} {
+		expectRule(t, r, connectionFieldRule3, name, "fail")
+	}
+	expectRule(t, r, "R9114-4.3-03.01", "unknown-pseudo", "fail")
+	expectRule(t, r, "R9114-4.3.1-01.01", "missing-authority", "fail")
+	for _, name := range []string{"duplicate-method", "duplicate-scheme", "duplicate-path", "missing-method", "missing-scheme", "empty-path"} {
+		expectRule(t, r, "R9114-4.3.1-01.01", name, "fail")
+	}
+	for _, tc := range malformedFor("http3") {
 		expectRule(t, r, tc.id3, tc.name, tc.served())
 	}
 	expectRule(t, r, "R9114-4.1.2-01.01", "get", "fail")

@@ -51,6 +51,12 @@ func (o Options) exchange3(ctx context.Context, j contracts.Job, r streamRequest
 	if err := writeRequest3(stream, r.fields); err != nil {
 		return exchange{}, err
 	}
+	// RFC 9114 section 4.3. The second HEADERS frame carries trailers.
+	if len(r.trailers) > 0 {
+		if err := writeRequest3(stream, r.trailers); err != nil {
+			return exchange{}, err
+		}
+	}
 	reader := bufio.NewReader(stream)
 	if r.use != nil {
 		return openWebSocket3(reader, stream, r.use)

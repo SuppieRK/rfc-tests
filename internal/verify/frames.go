@@ -1,9 +1,11 @@
 package verify
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
+	"io"
 
 	"github.com/gobwas/ws"
 
@@ -67,4 +69,49 @@ func (a audit) invalidFrame(c socket, tc invalidFrame) error {
 		return nil
 	}
 	return a.failedConnection(c, tc.id, tc.want, op, err)
+}
+
+// RFC 6455 sections 5.5.1, 7.4.1 and 8.1. Check what the server actually
+// sends on a fresh opening. A receiver need not echo a Close payload.
+func (r *Report) checkCloseReplies(ctx context.Context, o Options, i int, j contracts.Job) {
+	for _, tc := range []struct {
+		name, id string
+		payload  []byte
+	}{
+		{"close-1005", "R6455-7.4.1-03.02", []byte{3, 237}},
+		{"close-invalid-reason", rejectInvalidUTF8, []byte{3, 232, 0xff}},
+	} {
+		a := audit{r, i, tc.name, j.Binding.Protocol + " " + tc.name}
+		err := o.withSocket(ctx, j, func(c socket) error {
+			if !a.opening(c) {
+				return errors.New("opening failed")
+			}
+			return a.closeReply(c, tc.id, tc.payload)
+		})
+		if err != nil {
+			a.block(tc.id, err.Error())
+		}
+	}
+}
+
+func (a audit) closeReply(c socket, id string, payload []byte) error {
+	if err := c.send(ws.OpClose, true, bytes.Clone(payload)); err != nil {
+		return err
+	}
+	op, reply, err := c.awaitReply(a, replyTarget{mode: waitClose}, maxSocketFrames)
+	if errors.Is(err, io.EOF) || a.reset(err) != "" {
+		a.r.gap(a.i, id, "unobservable", a.scenario+" - No Close payload observed")
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if id == rejectInvalidUTF8 && op == ws.OpClose {
+		if bytes.Equal(reply, payload) {
+			a.check(id, "Fail the connection on invalid UTF-8", "Echoed the invalid Close reason", false)
+		} else {
+			a.r.gap(a.i, id, "unobservable", a.scenario+" - A different Close does not establish how the reason was processed")
+		}
+	}
+	return nil
 }

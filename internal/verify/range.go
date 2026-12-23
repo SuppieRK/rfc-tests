@@ -120,9 +120,13 @@ func (f *fileChecks) checkIfRange(ctx context.Context) {
 	if len(tags) != 1 || !entityTag.MatchString(tags[0]) {
 		return
 	}
+	// Even the current opaque tag cannot match under strong comparison when weak.
+	weak := f.audit("weak-if-range", "First byte with the weak form of the current ETag")
+	reply := f.get(ctx, weak, firstByte, wireField{ifRange, "W/" + strings.TrimPrefix(tags[0], "W/")})
+	weak.ignoredGET("R9110-13.1.5-03.01", f.job, f.control, reply, 206)
 	stale := differentTag(tags[0])
 	a := f.audit("if-range", "A previous byte range succeeded. If-Range differs from the current entity tag")
-	x := f.get(ctx, a, firstByte, wireField{"if-range", stale})
+	x := f.get(ctx, a, firstByte, wireField{ifRange, stale})
 	const id = "R9110-13.1.5-03.01"
 	if x.err != nil || validatorsChanged(f.control, x) || (x.code != 206 && !x.echoesIdentity(f.job)) {
 		a.block(id, "No comparable range response")

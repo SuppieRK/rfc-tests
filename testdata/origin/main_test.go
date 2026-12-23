@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -73,7 +74,7 @@ func TestOriginWebSocket(t *testing.T) {
 	defer s.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	c, _, _, err := ws.Dial(ctx, "ws"+strings.TrimPrefix(s.URL, "http")+"/websocket")
+	c, buffered, _, err := ws.Dial(ctx, "ws"+strings.TrimPrefix(s.URL, "http")+"/websocket")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,19 +83,35 @@ func TestOriginWebSocket(t *testing.T) {
 	if err := c.SetDeadline(deadline); err != nil {
 		t.Fatal(err)
 	}
+	// The upgrade reader can contain all or part of the unsolicited Pong.
+	var in io.Reader = c
+	if buffered != nil {
+		defer ws.PutReader(buffered)
+		in = buffered
+	}
+	expectServerFrame(t, in, ws.OpPong, "ready")
 	if err := wsutil.WriteClientText(c, []byte("hello")); err != nil {
 		t.Fatal(err)
 	}
-	msg, op, err := wsutil.ReadServerData(c)
-	if err != nil || op != ws.OpText || string(msg) != "hello" {
-		t.Fatalf("echo %q, opcode %v, error %v", msg, op, err)
-	}
+	expectServerFrame(t, in, ws.OpText, "hello")
 	if err := wsutil.WriteClientMessage(c, ws.OpClose, nil); err != nil {
 		t.Fatal(err)
 	}
-	reply, err := ws.ReadHeader(c)
+	reply, err := ws.ReadHeader(in)
 	if err != nil || reply.OpCode != ws.OpClose {
 		t.Fatalf("close frame %v, error %v", reply, err)
+	}
+}
+
+func expectServerFrame(t *testing.T, in io.Reader, op ws.OpCode, want string) {
+	t.Helper()
+	header, err := ws.ReadHeader(in)
+	if err != nil || header.OpCode != op || header.Length != int64(len(want)) {
+		t.Fatalf("expected opcode %v and length %d, got %v, error %v", op, len(want), header, err)
+	}
+	payload := make([]byte, len(want))
+	if _, err := io.ReadFull(in, payload); err != nil || string(payload) != want {
+		t.Fatalf("expected %q, got %q, error %v", want, payload, err)
 	}
 }
 

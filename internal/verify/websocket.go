@@ -188,6 +188,9 @@ func (c socket) text(tc textCase) (sent int, err error) {
 // connection causes EPIPE or a reset. The read side still has to establish a
 // Close, stream reset or FIN.
 func peerStoppedReading(err error) bool {
+	if errors.Is(err, errCaseInput) {
+		return false
+	}
 	e, ok := errors.AsType[*quic.StreamError](err)
 	return ok && e.Remote || connectionReset(err) || errors.Is(err, syscall.EPIPE) || errors.Is(err, io.ErrClosedPipe)
 }
@@ -273,7 +276,7 @@ func (target replyTarget) matches(op ws.OpCode, data []byte) bool {
 	case waitPong:
 		return op == ws.OpPong && string(data) == target.nonce
 	case waitEcho:
-		return op == ws.OpText && (string(data) == validText || !utf8.Valid(data))
+		return op == ws.OpText && string(data) == validText
 	case waitRejection:
 		return op == ws.OpText && string(data) == invalidText
 	default:
@@ -312,6 +315,13 @@ func (c *socket) receive(a audit, target replyTarget, pending *bytes.Buffer) (ws
 		}
 		data = append(data, payload...)
 		if h.Fin {
+			// RFC 6455 section 5.6. Validate each whole message before matching replies.
+			if first == ws.OpText {
+				message := a
+				message.evidence += fmt.Sprintf(", text ending at frame %d", c.frameNumber)
+				valid := utf8.Valid(data)
+				message.check("R6455-5.6-01.01", "Valid reconstructed text", fmt.Sprintf("UTF-8 valid: %t", valid), valid)
+			}
 			return first, data, nil
 		}
 	}
@@ -339,15 +349,20 @@ func (c socket) readReplyFrame(a audit, fragmented bool, used int, pending *byte
 }
 
 func (c socket) readFrame(frame audit, number int, fragmented bool, used int) (ws.Frame, error) {
-	h, err := ws.ReadHeader(c.Reader)
+	var header bytes.Buffer
+	h, err := ws.ReadHeader(io.TeeReader(c.Reader, &header))
 	if err != nil {
 		return ws.Frame{}, err
 	}
 	frame.evidence += fmt.Sprintf(", frame %d opcode %d", number, h.OpCode)
 	// RFC 6455 sections 5.1, 5.2 and 5.5. Inspect the header before
 	// the WebSocket reader can turn a violation into an opaque error.
+	marker := header.Bytes()[1] & 0x7f
+	minimal := marker < 126 || marker == 126 && h.Length >= 126 || marker == 127 && h.Length >= 65536
+	frame.check("R6455-5.2-04.01", "Minimal payload length encoding", fmt.Sprintf("Length %d, marker %d", h.Length, marker), minimal)
 	frame.check("R6455-5.1-02.01", "Unmasked server frames", fmt.Sprintf("Masked: %t", h.Masked), !h.Masked)
 	frame.check("R6455-5.2-02.01", "No reserved bits without extensions", fmt.Sprintf("RSV %d", h.Rsv), h.Rsv == 0)
+	frame.check("R6455-5.2-03.02", "Defined opcode", strconv.Itoa(int(h.OpCode)), !h.OpCode.IsReserved())
 	if h.OpCode.IsControl() {
 		frame.check("R6455-5.5-01.01", "At most 125 control payload octets", strconv.FormatInt(h.Length, 10), h.Length <= 125)
 		frame.check("R6455-5.5-01.02", "Control frame is final", strconv.FormatBool(h.Fin), h.Fin)
@@ -385,6 +400,8 @@ func (a audit) closePayload(data []byte) {
 		return
 	}
 	code := binary.BigEndian.Uint16(data)
+	// RFC 6455 section 7.4.2. Include registered and private-use ranges.
+	a.check("R6455-7.4.2-01.01", "Close code in 1000–4999", strconv.Itoa(int(code)), code >= 1000 && code <= 4999)
 	for n, reserved := range []uint16{1005, 1006, 1015} {
 		id := []string{"R6455-7.4.1-03.02", "R6455-7.4.1-03.03", "R6455-7.4.1-03.04"}[n]
 		a.check(id, fmt.Sprintf("Do not transmit %d", reserved), strconv.FormatUint(uint64(code), 10), code != reserved)
@@ -520,6 +537,7 @@ func (r *Report) webSocket(ctx context.Context, o Options, i int, j contracts.Jo
 	control := audit{r, i, "unfragmented", j.Binding.Protocol + " " + j.Fixture.Path + " single-frame text control"}
 	matched := control.unfragmentedEcho(ctx, o, j)
 	r.checkInvalidFrames(ctx, o, i, j)
+	r.checkCloseReplies(ctx, o, i, j)
 	if j.Binding.Protocol == http11 {
 		r.checkOpenings(ctx, o, i, j)
 	}
@@ -561,11 +579,7 @@ func (a audit) runTextCase(ctx context.Context, o Options, j contracts.Job, tc t
 		r.Findings[n].Case = tc.id
 	}
 	if err != nil {
-		id := fragmentReception
-		if tc.reject {
-			id = rejectInvalidUTF8
-		}
-		a.block(id, err.Error())
+		a.block(tc.rule(), err.Error())
 	}
 }
 
@@ -578,6 +592,10 @@ func (a audit) textCase(c socket, tc textCase, matched bool) error {
 	// The peer can send Close after the first valid fragment and stop
 	// reading. A later write failure must not discard that reply.
 	sent, sendErr := c.text(tc)
+	if errors.Is(sendErr, errCaseInput) {
+		a.block("Autobahn", sendErr.Error())
+		return nil
+	}
 	if sendErr != nil && (sent == 0 || tc.reject) {
 		return sendErr
 	}
@@ -597,10 +615,6 @@ func (a audit) textCase(c socket, tc textCase, matched bool) error {
 	}
 	if op != ws.OpText {
 		return errors.New("no complete text echo")
-	}
-	a.check("R6455-5.6-01.01", "Valid reconstructed text", fmt.Sprintf("UTF-8 valid: %t", utf8.Valid(data)), utf8.Valid(data))
-	if !bytes.Equal(data, []byte(tc.payload)) {
-		return errors.New("echo content changed")
 	}
 	a.check(fragmentReception, "Receive fragmented text", "Complete matching text echo", true)
 	return a.closeHandshake(c)
@@ -627,7 +641,7 @@ func (a audit) invalidTextResponse(c socket) error {
 	_, _ = c.sendPing()
 	op, _, err := c.awaitReply(a, replyTarget{mode: waitRejection}, maxSocketFrames)
 	if errors.Is(err, net.ErrClosed) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, errSocketFrameLimit) {
-		a.r.gap(a.i, rejectInvalidUTF8, "unobservable", a.scenario+" - No matching echo or connection end within the observation limit")
+		a.r.addGap(a.i, rejectInvalidUTF8, Gap{caseID: a.scenario, State: "unobservable", Reason: a.scenario + " - No matching echo or connection end within the observation limit"})
 		return nil
 	}
 	return a.failedConnection(c, rejectInvalidUTF8, "Fail the connection on invalid UTF-8", op, err)

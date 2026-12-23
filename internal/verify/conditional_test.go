@@ -37,6 +37,7 @@ func TestConditionalFiles(t *testing.T) {
 			}
 			expectRule(t, r, "R9110-13.1.1-01.03", "weak-if-match", "pass")
 			expectRule(t, r, "R9110-13.1.2-01.03", "weak-if-none-match", "pass")
+			expectRule(t, r, "R9110-5.6.1-01.01", "empty-list-element", "pass")
 			expectRule(t, r, "R9110-13.1.2-02.02", "not-modified", "pass")
 			expectRule(t, r, "R9110-14.2-04.01", "conditional-range", "pass")
 			expectRule(t, r, "R9110-14.2-07.01", "unsatisfied-range", "pass")
@@ -49,7 +50,13 @@ func TestConditionalFiles(t *testing.T) {
 			expectRule(t, r, "R9110-14.2-02.03", "unknown-range-unit", "pass")
 			expectRule(t, r, "R9110-13.1.3-02.04", "if-modified-since", "pass")
 			expectRule(t, r, "R9110-13.2.2-06.02", "if-unmodified-since", "pass")
+			for _, scenario := range []string{"date-imf", "date-rfc850", "date-asctime", "date-rfc850-equal", "date-asctime-equal"} {
+				expectRule(t, r, "R9110-5.6.7-02.01", scenario, "pass")
+			}
+			expectRule(t, r, "R9110-13.1.4-01.01", "if-match-precedence", "pass")
+			expectRule(t, r, "R9110-13.1.4-01.02", "invalid-if-unmodified-since", "pass")
 			expectRule(t, r, "R9110-13.1.5-03.01", "if-range", "pass")
+			expectRule(t, r, "R9110-13.1.5-03.01", "weak-if-range", "pass")
 			for _, id := range []string{"R9110-15.3.7.2-01.01", "R9110-15.3.7.2-01.02", "R9110-15.3.7.2-01.03", "R9110-15.3.7.2-01.04"} {
 				expectRule(t, r, id, "multi-range", "pass")
 			}
@@ -73,6 +80,7 @@ func TestIgnoredIfRange(t *testing.T) {
 		staticRepresentation(w, q)
 	})
 	expectRule(t, r, "R9110-13.1.5-03.01", "if-range", "fail")
+	expectRule(t, r, "R9110-13.1.5-03.01", "weak-if-range", "fail")
 }
 
 func TestMultipartRanges(t *testing.T) {
@@ -493,5 +501,41 @@ func TestHeadRangeLengthOnly(t *testing.T) {
 		if f.Rule == "R9110-14.2-02.02" && f.Scenario == "head-range" {
 			t.Errorf("unexpected HEAD range verdict %s", f.Outcome)
 		}
+	}
+}
+
+// RFC 9110 section 13.1.4. The control file is newer than the stale date.
+func TestUnmodifiedSinceIgnored(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.Header.Get("If-Unmodified-Since") != "" {
+			w.WriteHeader(412)
+			return
+		}
+		staticRepresentation(w, q)
+	})
+	expectRule(t, r, "R9110-13.1.4-01.01", "if-match-precedence", "fail")
+	expectRule(t, r, "R9110-13.1.4-01.02", "invalid-if-unmodified-since", "fail")
+}
+
+func TestEmptyTagListElement(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if strings.Contains(q.Header.Get("If-None-Match"), ", ,") {
+			q.Header.Del("If-None-Match")
+		}
+		staticRepresentation(w, q)
+	})
+	expectRule(t, r, "R9110-5.6.1-01.01", "empty-list-element", "fail")
+}
+
+func TestObsoleteDatesIgnored(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		date := q.Header.Get("If-Unmodified-Since")
+		if strings.Contains(date, "Dec-25") || strings.HasPrefix(date, "Wed Dec") {
+			q.Header.Del("If-Unmodified-Since")
+		}
+		staticRepresentation(w, q)
+	})
+	for _, scenario := range []string{"date-rfc850", "date-asctime"} {
+		expectRule(t, r, "R9110-5.6.7-02.01", scenario, "fail")
 	}
 }

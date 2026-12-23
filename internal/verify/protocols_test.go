@@ -188,7 +188,7 @@ func trustServer(t *testing.T, s *httptest.Server, b *contracts.Binding, alpn st
 
 func http2Fixture(t *testing.T, category string, secure bool, handler http.HandlerFunc) (contracts.Target, Options) {
 	t.Helper()
-	s := httptest.NewUnstartedServer(handler)
+	s := httptest.NewUnstartedServer(strictStreamFields(handler))
 	if secure {
 		s.EnableHTTP2 = true
 		s.StartTLS()
@@ -231,7 +231,7 @@ func TestHTTP2(t *testing.T) {
 		})
 		r := evaluate(t, target, opt)
 		if r.ExitCode() != 1 || calls.Load() != 3 {
-			t.Fatal(secure, r.Scopes, r.Gaps)
+			t.Fatal(secure, r.ExitCode(), calls.Load(), r.Scopes)
 		}
 		expectRule(t, r, headLength, "head", "fail")
 		expectRule(t, r, noBody, "head", "pass")
@@ -243,7 +243,7 @@ func TestHTTP2(t *testing.T) {
 func serveHTTP2File(t *testing.T, w http.ResponseWriter, q *http.Request, calls *atomic.Int32) {
 	t.Helper()
 	if q.Header.Get("If-None-Match") == "" && q.Header.Get("Range") == "" &&
-		q.Header.Get("If-Range") == "" && q.Header.Get("If-Modified-Since") == "" {
+		q.Header.Get("If-Range") == "" && q.Header.Get("If-Modified-Since") == "" && q.Header.Get("If-Unmodified-Since") == "" && q.ContentLength == 0 {
 		calls.Add(1)
 	}
 	if q.UserAgent() != "rfc-tests" {
@@ -356,7 +356,7 @@ func http3Fixture(t *testing.T, category string, handler http.HandlerFunc) (cont
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { closeFixture(t, socket) })
-	server := http3.Server{TLSConfig: cert.TLS.Clone(), Handler: handler}
+	server := http3.Server{TLSConfig: cert.TLS.Clone(), Handler: strictStreamFields(handler)}
 	server.TLSConfig.NextProtos = []string{"h3"}
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(socket) }()
@@ -695,6 +695,10 @@ func TestHTTP2WireRules(t *testing.T) {
 	for _, tc := range []struct{ name, id string }{
 		{"connection", "R9113-8.2.2-01.01"},
 		{"uppercase", "R9113-8.2-01.01"},
+		{"101", "R9113-8.6-01.01"},
+		{"invalid-name", "R9113-8.2.1-04.01"},
+		{"nul-value", "R9113-8.2.1-04.01"},
+		{"leading-tab", "R9113-8.2.1-04.01"},
 		{"unknown", "R9113-8.3-01.01"},
 		{"request", "R9113-8.3-01.02"},
 		{"trailer", "R9113-8.3-01.03"},
@@ -741,8 +745,11 @@ func wireRuleServer(t *testing.T, name string) *httptest.Server {
 		if err := writeWireResponse(f, name); err != nil {
 			return err
 		}
-		// Wait for the client's SETTINGS ACK or disconnect.
-		_, _ = f.ReadFrame()
+		// A second HEADERS frame ends a request with trailers before SETTINGS ACK.
+		next, _ := f.ReadFrame()
+		if _, ok := next.(*http2.HeadersFrame); ok {
+			_, _ = f.ReadFrame()
+		}
 		if name == "wrong-ping" || name == "peer-ping" {
 			return replyToPing(f, name)
 		}
@@ -822,6 +829,10 @@ func writeWireResponse(f *http2.Framer, name string) error {
 	case "size":
 		return f.WriteData(1, true, make([]byte, 16385))
 	}
+	return writeWireBody(f, name)
+}
+
+func writeWireBody(f *http2.Framer, name string) error {
 	var buf bytes.Buffer
 	enc := hpack.NewEncoder(&buf)
 	for _, field := range wireResponseFields(name) {
@@ -831,6 +842,11 @@ func writeWireResponse(f *http2.Framer, name string) error {
 	}
 	if err := f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndHeaders: true, BlockFragment: buf.Bytes()}); err != nil {
 		return err
+	}
+	if name == "101" {
+		if err := f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndHeaders: true, BlockFragment: []byte{0x88}}); err != nil {
+			return err
+		}
 	}
 	if name == "trailer" {
 		return f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndHeaders: true, EndStream: true, BlockFragment: []byte{0x88}})
@@ -845,7 +861,7 @@ func wireResponseFields(name string) []hpack.HeaderField {
 	switch name {
 	case "103", "204":
 		return []hpack.HeaderField{{Name: ":status", Value: name}, {Name: "content-length", Value: "0"}}
-	case "205", "600":
+	case "101", "205", "600":
 		return []hpack.HeaderField{{Name: ":status", Value: name}}
 	}
 	var fields []hpack.HeaderField
@@ -862,6 +878,12 @@ func wireResponseFields(name string) []hpack.HeaderField {
 		fields = append(fields, hpack.HeaderField{Name: ":status", Value: "200"})
 	case "connection", "wrong-file":
 		fields = append(fields, hpack.HeaderField{Name: "connection", Value: "close"})
+	case "invalid-name":
+		fields = append(fields, hpack.HeaderField{Name: "bad name", Value: "ok"})
+	case "nul-value":
+		fields = append(fields, hpack.HeaderField{Name: "x-example", Value: "a\x00b"})
+	case "leading-tab":
+		fields = append(fields, hpack.HeaderField{Name: "x-example", Value: "\tdata"})
 	case "uppercase":
 		fields = append(fields, hpack.HeaderField{Name: "X-Test", Value: "ok"})
 	}
@@ -1098,11 +1120,13 @@ func TestWebSocketFrameRules(t *testing.T) {
 		id    string
 		frame ws.Frame
 	}{
+		{"R6455-5.2-03.02", ws.NewFrame(3, true, nil)},
 		{"R6455-5.2-02.01", ws.Frame{Header: ws.Header{Fin: true, OpCode: ws.OpPong, Rsv: 1}}},
 		{"R6455-5.5-01.01", ws.NewFrame(ws.OpPong, true, make([]byte, 126))},
 		{"R6455-5.5-01.02", ws.NewFrame(ws.OpPong, false, nil)},
 		{"R6455-5.5.1-01.02", ws.NewCloseFrame([]byte{3})},
 		{"R6455-5.5.1-01.03", ws.NewCloseFrame([]byte{3, 232, 0xff})},
+		{"R6455-7.4.2-01.01", ws.NewCloseFrame([]byte{3, 231})}, // 999
 		{"R6455-7.4.1-03.02", ws.NewCloseFrame([]byte{3, 237})}, // 1005
 		{"R6455-7.4.1-03.03", ws.NewCloseFrame([]byte{3, 238})}, // 1006
 		{"R6455-7.4.1-03.04", ws.NewCloseFrame([]byte{3, 247})}, // 1015
@@ -1328,6 +1352,10 @@ func readFixtureMessage(c io.Reader) ([]byte, bool) {
 func TestHTTP3WireRules(t *testing.T) {
 	for _, tc := range []struct{ name, id string }{
 		{"uppercase", "R9114-4.2-01.01"},
+		{"101", "R9114-4.5-01.01"},
+		{"invalid-name", "R9114-10.3-02.01"},
+		{"nul-value", "R9114-10.3-02.01"},
+		{"leading-tab", "R9114-10.3-02.01"},
 		{"unknown", "R9114-4.3-01.01"},
 		{"request", "R9114-4.3-01.02"},
 		{"trailer", "R9114-4.3-01.03"},
@@ -1357,6 +1385,11 @@ func serveWireFields3(t *testing.T, c *quic.Conn, name string) {
 	if err = writeFields3(s, fields); err != nil {
 		t.Error(err)
 		return
+	}
+	if name == "101" {
+		if err = writeFields3(s, wireResponseFields("valid")); err != nil {
+			t.Error(err)
+		}
 	}
 	if name == "204" || name == "205" {
 		writeFixture(t, s, "\x00\x01x")
@@ -1654,5 +1687,44 @@ func TestCloseQueuedBehindPing(t *testing.T) {
 	for _, scenario := range []string{"6.3.1", "6.3.2"} {
 		expectRule(t, r, "R6455-8.1-01.01", scenario, "pass")
 		expectRule(t, r, "R6455-5.5.1-01.02", scenario, "pass")
+	}
+}
+
+// RFC 6455 section 5.6 applies even to messages unrelated to the requested echo.
+func TestInvalidGreeting(t *testing.T) {
+	r := websocketReply(t, func(c net.Conn) {
+		_ = wsutil.WriteServerText(c, []byte{0xff})
+		echoMessages(c)
+	})
+	for _, scenario := range []string{"ping", "6.2.3", "6.3.1", "6.3.2"} {
+		expectRule(t, r, "R6455-5.6-01.01", scenario, "fail")
+	}
+	expectRule(t, r, "R6455-5.4-01.02", "6.2.3", "pass")
+	expectRule(t, r, "R6455-8.1-01.01", "6.3.1", "pass")
+}
+
+// RFC 6455 section 5.2. The decoded length alone loses the encoding width.
+func TestWebSocketNonMinimalLength(t *testing.T) {
+	for _, wire := range [][]byte{{0x81, 126, 0, 1, 'g'}, {0x81, 127, 0, 0, 0, 0, 0, 0, 0, 1, 'g'}} {
+		r := websocketReply(t, func(c net.Conn) {
+			_, _ = c.Write(wire)
+			echoMessages(c)
+		})
+		expectRule(t, r, "R6455-5.2-04.01", "ping", "fail")
+	}
+}
+
+// Both Go transports delegate boundary whitespace validation to the handler.
+func strictStreamFields(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, q *http.Request) {
+		for _, values := range q.Header {
+			for _, v := range values {
+				if strings.Trim(v, " \t") != v {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+			}
+		}
+		handler(w, q)
 	}
 }

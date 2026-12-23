@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/net/http/httpguts"
+
 	"github.com/SuppieRK/rfc-tests/contracts"
 )
 
@@ -314,10 +316,8 @@ func (m *message) addField(b []byte, first bool) {
 		m.goodFields = false
 		return
 	}
-	for i := 0; i < len(value); i++ {
-		if value[i] < 32 && value[i] != '\t' || value[i] == 127 {
-			m.goodFields = false
-		}
+	if !httpguts.ValidHeaderFieldValue(value) {
+		m.goodFields = false
 	}
 	m.fields.Add(name, strings.Trim(value, " \t"))
 }
