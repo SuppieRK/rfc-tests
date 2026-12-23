@@ -13,6 +13,13 @@ import (
 	"github.com/SuppieRK/rfc-tests/contracts"
 )
 
+const (
+	pseudoMethod    = ":method"
+	pseudoScheme    = ":scheme"
+	pseudoAuthority = ":authority"
+	pseudoPath      = ":path"
+)
+
 // The suffix names the protocol version.
 const (
 	emptyNameRule2       = "R9113-8.2.1-06.01"
@@ -59,33 +66,33 @@ var malformedRequests = []malformedRequest{
 	{name: "cr-in-value", id2: fieldValueRule2, id3: fieldValueRule3, evidence: "CR inside a field value", change: withField(exampleField, "a\rb")},
 	{name: "lf-in-value", id2: fieldValueRule2, id3: fieldValueRule3, evidence: "LF inside a field value", change: withField(exampleField, "a\nb")},
 	{name: "nul-in-value", id2: fieldValueRule2, id3: fieldValueRule3, evidence: "NUL inside a field value", change: withField(exampleField, "a\x00b")},
-	duplicatePseudoField(":method"),
-	duplicatePseudoField(":scheme"),
-	duplicatePseudoField(":path"),
-	{name: "missing-method", id2: requiredPseudoRule2, id3: requiredPseudoRule3, evidence: "no :method", change: withoutField(":method")},
-	{name: "missing-scheme", id2: requiredPseudoRule2, id3: requiredPseudoRule3, evidence: "no :scheme", change: withoutField(":scheme")},
-	badPseudo("empty-path", ":path", ""),
-	badPseudo("empty-method", ":method", ""),
-	badPseudo("invalid-method", ":method", "G ET"),
-	badPseudo("empty-scheme", ":scheme", ""),
-	badPseudo("invalid-scheme", ":scheme", "1http"),
-	badPseudo("authority-space", ":authority", "bad host"),
+	duplicatePseudoField(pseudoMethod),
+	duplicatePseudoField(pseudoScheme),
+	duplicatePseudoField(pseudoPath),
+	{name: "missing-method", id2: requiredPseudoRule2, id3: requiredPseudoRule3, evidence: "no :method", change: withoutField(pseudoMethod)},
+	{name: "missing-scheme", id2: requiredPseudoRule2, id3: requiredPseudoRule3, evidence: "no :scheme", change: withoutField(pseudoScheme)},
+	badPseudo("empty-path", pseudoPath, ""),
+	badPseudo("empty-method", pseudoMethod, ""),
+	badPseudo("invalid-method", pseudoMethod, "G ET"),
+	badPseudo("empty-scheme", pseudoScheme, ""),
+	badPseudo("invalid-scheme", pseudoScheme, "1http"),
+	badPseudo("authority-space", pseudoAuthority, "bad host"),
 	{name: "authority-userinfo", id2: requiredPseudoRule2, id3: requiredPseudoRule3, evidence: "userinfo in :authority",
-		change: changePseudo(":authority", func(host string) string { return "example@" + host })},
+		change: changePseudo(pseudoAuthority, func(host string) string { return "example@" + host })},
 	{name: "path-fragment", id2: requiredPseudoRule2, id3: requiredPseudoRule3, evidence: "fragment in :path",
-		change: changePseudo(":path", func(path string) string { return path + "#x" })},
-	badPseudo("path-relative", ":path", "relative"),
-	badPseudo("path-space", ":path", "/a b"),
-	badPseudo("path-control", ":path", "/a\x01b"),
+		change: changePseudo(pseudoPath, func(path string) string { return path + "#x" })},
+	badPseudo("path-relative", pseudoPath, "relative"),
+	badPseudo("path-space", pseudoPath, "/a b"),
+	badPseudo("path-control", pseudoPath, "/a\x01b"),
 	// RFC 9113 section 8.5 and RFC 9114 section 4.4. Plain CONNECT omits both fields.
 	{name: "connect-scheme-path", id2: "R9113-8.5-01.01", id3: "R9114-4.4-01.01", evidence: "CONNECT with :scheme and :path",
-		change: changePseudo(":method", func(string) string { return "CONNECT" })},
+		change: changePseudo(pseudoMethod, func(string) string { return "CONNECT" })},
 	{name: "unknown-pseudo", id2: pseudoFieldRule2, id3: pseudoFieldRule3, evidence: "undefined :unknown", change: func(fields []wireField) []wireField {
 		return append([]wireField{{":unknown", "value"}}, fields...)
 	}},
-	{name: "missing-path", id2: requiredPseudoRule2, id3: requiredPseudoRule3, evidence: "no :path", change: withoutField(":path")},
-	{name: "late-pseudo-field", id2: pseudoFieldRule2, id3: pseudoFieldRule3, evidence: ":path after a regular field", change: lateField(":path")},
-	{name: "pseudo-trailer", id2: "R9113-8.3-03.01", id3: "R9114-4.3-04.01", evidence: ":path in trailers", trailers: []wireField{{":path", "/"}}, undetected: true},
+	{name: "missing-path", id2: requiredPseudoRule2, id3: requiredPseudoRule3, evidence: "no :path", change: withoutField(pseudoPath)},
+	{name: "late-pseudo-field", id2: pseudoFieldRule2, id3: pseudoFieldRule3, evidence: ":path after a regular field", change: lateField(pseudoPath)},
+	{name: "pseudo-trailer", id2: "R9113-8.3-03.01", id3: "R9114-4.3-04.01", evidence: ":path in trailers", trailers: []wireField{{pseudoPath, "/"}}, undetected: true},
 	{name: "content-length-mismatch", id2: "R9113-8.1.1-01.01", id3: "R9114-4.1.2-02.01", evidence: "content-length: 5 and no content", change: withField("content-length", "5"), undetected: true},
 }
 
@@ -167,11 +174,11 @@ func lateField(name string) func([]wireField) []wireField {
 func malformedFor(category string) []malformedRequest {
 	if category == "http3" {
 		return append([]malformedRequest{
-			{name: "missing-authority", id3: requiredPseudoRule3, evidence: "neither :authority nor Host", change: withoutField(":authority")},
-			badPseudo("empty-authority", ":authority", ""),
+			{name: "missing-authority", id3: requiredPseudoRule3, evidence: "neither :authority nor Host", change: withoutField(pseudoAuthority)},
+			badPseudo("empty-authority", pseudoAuthority, ""),
 		}, malformedRequests...)
 	}
-	duplicate := duplicatePseudoField(":authority")
+	duplicate := duplicatePseudoField(pseudoAuthority)
 	duplicate.id2 = pseudoFieldRule2
 	return append([]malformedRequest{duplicate}, malformedRequests...)
 }
@@ -196,9 +203,9 @@ func (r *Report) checkMalformed(ctx context.Context, o Options, i int, j contrac
 		x, err := o.streamExchange(ctx, j, streamRequest{malformed: true, fields: fields, trailers: tc.trailers, limit: limit})
 		// RFC 9110 section 15.5.6. A matching path alone cannot establish
 		// GET support for another origin or for a plain CONNECT target.
-		if !slices.Contains(fields, wireField{":scheme", req.URL.Scheme}) ||
-			!slices.Contains(fields, wireField{":authority", req.Host}) ||
-			slices.Contains(fields, wireField{":method", "CONNECT"}) {
+		if !slices.Contains(fields, wireField{pseudoScheme, req.URL.Scheme}) ||
+			!slices.Contains(fields, wireField{pseudoAuthority, req.Host}) ||
+			slices.Contains(fields, wireField{pseudoMethod, "CONNECT"}) {
 			x.target = ""
 		}
 		a.responseFrames(x, err, j.Fixture.HasClock)
