@@ -8,8 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/qpack"
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
+	"github.com/quic-go/quic-go/quicvarint"
 )
 
 // Respond normally to a request with an initial HEADERS frame. On an
@@ -46,8 +48,8 @@ func frameOriginStream3(t *testing.T, code http3.ErrCode, control, tail []byte, 
 		if err != nil || len(data) == 0 {
 			return
 		}
-		if bytes.HasSuffix(data, []byte{1, 2, 0, 0, 0, 0}) || bytes.HasSuffix(data, []byte{1, 2, 0, 0, 1, 2, 0, 0}) || data[0] != 1 || bytes.Equal(data, []byte{1, 4, 0, 0, 0xd1}) || bytes.Equal(data, []byte{1, 4, 0, 0, 0xff, 36}) {
-			reject()
+		if failure := fixtureRequestError3(data, code); failure != 0 {
+			_ = c.CloseWithError(quic.ApplicationErrorCode(failure), "fixture")
 			return
 		}
 		// A concurrent control-stream rejection can interrupt this GET.
@@ -57,6 +59,44 @@ func frameOriginStream3(t *testing.T, code http3.ErrCode, control, tail []byte, 
 		_ = s.Close()
 	})
 	return evaluate(t, target, opt)
+}
+
+func fixtureRequestError3(data []byte, code http3.ErrCode) http3.ErrCode {
+	if trailer, ok := trailerBeforeExtraFrame(data); ok {
+		// A decoder that refuses empty trailers stops before the frame under test.
+		decode := qpack.NewDecoder().Decode(trailer)
+		field, err := decode()
+		if err != nil || field.Name != "x-t" || field.Value != "1" {
+			return http3.ErrCodeQPACKDecompressionFailed
+		}
+		return code
+	}
+	if data[0] != 1 || bytes.Equal(data, []byte{1, 4, 0, 0, 0xd1}) || bytes.Equal(data, []byte{1, 4, 0, 0, 0xff, 36}) {
+		return code
+	}
+	return 0
+}
+
+// RFC 9114 section 4.1. Identify two HEADERS frames and a following
+// DATA or HEADERS frame independently of the QPACK encoding.
+func trailerBeforeExtraFrame(data []byte) ([]byte, bool) {
+	r := bytes.NewReader(data)
+	var trailer []byte
+	for range 2 {
+		kind, err := quicvarint.Read(r)
+		if err != nil || kind != 1 {
+			return nil, false
+		}
+		size, err := quicvarint.Read(r)
+		if err != nil || size > uint64(r.Len()) {
+			return nil, false
+		}
+		start := len(data) - r.Len()
+		trailer = data[start : start+int(size)]
+		_, _ = r.Seek(int64(size), io.SeekCurrent)
+	}
+	kind, err := quicvarint.Read(r)
+	return trailer, err == nil && (kind == 0 || kind == 1)
 }
 
 func readControls3(c *quic.Conn, reject func()) {
@@ -316,8 +356,8 @@ func TestControlRejections3(t *testing.T) {
 // RFC 9114 section 4.1. A response can precede receipt of trailing frames.
 func TestRequestAfterTrailers3(t *testing.T) {
 	r := frameOrigin3(t, http3.ErrCodeFrameUnexpected)
-	expectRule(t, r, "R9114-4.1-01.02", "data-after-trailers", "pass")
-	expectRule(t, r, "R9114-4.1-01.03", "headers-after-trailers", "pass")
+	t.Run("DATA", func(t *testing.T) { expectRule(t, r, "R9114-4.1-01.02", "data-after-trailers", "pass") })
+	t.Run("HEADERS", func(t *testing.T) { expectRule(t, r, "R9114-4.1-01.03", "headers-after-trailers", "pass") })
 	r = permissiveHTTP3(t)
 	expectRule(t, r, "R9114-4.1-01.02", "data-after-trailers", "warning")
 	expectRule(t, r, "R9114-4.1-01.03", "headers-after-trailers", "warning")

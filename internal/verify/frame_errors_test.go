@@ -82,8 +82,9 @@ func readProbe2(t *testing.T, f *http2.Framer, r io.Reader, limit uint32, reply 
 	}
 }
 
-// RFC 9113 section 6.3. Continuing after PRIORITY on stream zero is invalid.
-func TestIgnoredPriorityZero(t *testing.T) {
+// RFC 9113 sections 4.3 and 6.3. A peer that rejects missing request
+// pseudo-fields still has to reject every malformed HPACK block.
+func TestIgnoredFrameErrors2(t *testing.T) {
 	r := frameErrorOrigin(t, replyToPings)
 	expectRule(t, r, "R9113-6.3-01.01", "priority-zero", "fail")
 	expectRule(t, r, "R9113-4.3-01.01", "hpack-index-zero", "fail")
