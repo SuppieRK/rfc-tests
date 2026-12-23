@@ -59,7 +59,7 @@ func (f *fileChecks) conditionalCoding(ctx context.Context, tag string, ok bool)
 	fields := append(requestFields(req), wireField{ifNoneMatch, tag})
 	type codingCase struct{ name, id string }
 	cases := []codingCase{
-		{"hpack-dynamic", "R7541-6.1-01.01"},
+		{dynamicHPACK, "R7541-6.1-01.01"},
 		{"hpack-incremental", "R7541-6.2.1-01.01"},
 		{"hpack-literal", "R7541-6.2.2-01.01"},
 		{"hpack-never", "R7541-6.2.3-01.01"},
@@ -88,7 +88,10 @@ func (f *fileChecks) conditionalCoding(ctx context.Context, tag string, ok bool)
 	}
 }
 
-const repeatLiteral = "hpack-repeat-literal"
+const (
+	dynamicHPACK  = "hpack-dynamic"
+	repeatLiteral = "hpack-repeat-literal"
+)
 
 func (f *fileChecks) codedRequest(ctx context.Context, a audit, req streamRequest) (exchange, error) {
 	x, err := f.options.streamExchange(ctx, f.job, req)
@@ -128,7 +131,7 @@ func (f *fileChecks) codingVerdict(ctx context.Context, a audit, id string, req 
 // with another literal after inserting the first one.
 func (f *fileChecks) repeatCondition(ctx context.Context, req streamRequest) bool {
 	a := f.audit(req.coding+"-control", "Repeat the matching If-None-Match without the coding variant")
-	if req.coding == "hpack-dynamic" {
+	if req.coding == dynamicHPACK {
 		req.coding = repeatLiteral
 	} else {
 		req.coding = ""

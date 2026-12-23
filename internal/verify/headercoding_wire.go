@@ -76,7 +76,7 @@ func hpackBlock(r streamRequest, indexed bool) []byte {
 				continue
 			}
 			switch r.coding {
-			case "hpack-incremental", "hpack-dynamic", repeatLiteral:
+			case "hpack-incremental", dynamicHPACK, repeatLiteral:
 				flag = 0x40
 			case "hpack-never":
 				flag = 0x10
@@ -91,7 +91,7 @@ func hpackBlock(r streamRequest, indexed bool) []byte {
 }
 
 func writeCoded2(f *http2.Framer, r streamRequest, id uint32) error {
-	block := hpackBlock(r, id == 3 && r.coding == "hpack-dynamic")
+	block := hpackBlock(r, id == 3 && r.coding == dynamicHPACK)
 	if len(block) > 16384-9 {
 		return errors.New("field block exceeds the initial maximum frame size")
 	}
@@ -122,7 +122,7 @@ func codedExchange2(f *http2.Framer, input *bufio.Reader, d *hpack.Decoder, r st
 		return exchange{}, err
 	}
 	err := x.read()
-	if r.coding != "hpack-dynamic" && r.coding != repeatLiteral {
+	if r.coding != dynamicHPACK && r.coding != repeatLiteral {
 		return x.exchange, err
 	}
 	if err != nil || x.status != 304 || x.tableSize < 4096 || len(r.fields[len(r.fields)-1].value)+len(ifNoneMatch)+32 > 4096 {

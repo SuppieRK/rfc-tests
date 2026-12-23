@@ -37,20 +37,20 @@ func (f *fileChecks) extensionCases(ctx context.Context) {
 	}
 }
 func (f *fileChecks) authorityCase(ctx context.Context) {
+	const id = "R9110-4.2.3-04.01"
 	j := f.job
 	host := strings.ToUpper(j.Binding.Authority)
 	if host != j.Binding.Authority {
 		j.Binding.Authority = host
 		a := f.audit("host-uppercase", "GET with upper-case host and unchanged port")
 		x := a.fileRequest(ctx, f.options, j, "GET")
-		if a.missingResponse("R9110-4.2.3-04.01", x) || a.limitedRequest("R9110-4.2.3-04.01", x.code) {
+		if a.missingResponse(id, x) || a.limitedRequest(id, x.code) {
 			return
 		}
 		if x.err == nil && (x.echoesIdentity(j) || rejectedVariant(x.code) || x.code == 404 || x.code == 421) {
-			a.check("R9110-4.2.3-04.01", "Return the known file", strconv.Itoa(x.code), x.echoesIdentity(j))
+			a.check(id, "Return the known file", strconv.Itoa(x.code), x.echoesIdentity(j))
 		}
 	}
-
 }
 
 func (f *fileChecks) connectionFields(ctx context.Context) {
