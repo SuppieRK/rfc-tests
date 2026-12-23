@@ -8,9 +8,9 @@ FROM build AS coverage
 ARG JACOCO_VERSION=0.8.16
 RUN --mount=type=cache,target=/root/.m2 \
     mvn --batch-mode --no-transfer-progress dependency:copy \
-        -Dartifact=org.jacoco:org.jacoco.agent:${JACOCO_VERSION}:jar:runtime -DoutputDirectory=/app && \
+        "-Dartifact=org.jacoco:org.jacoco.agent:${JACOCO_VERSION}:jar:runtime" -DoutputDirectory=/app && \
     mvn --batch-mode --no-transfer-progress dependency:copy \
-        -Dartifact=org.jacoco:org.jacoco.cli:${JACOCO_VERSION}:jar:nodeps -DoutputDirectory=/app && \
+        "-Dartifact=org.jacoco:org.jacoco.cli:${JACOCO_VERSION}:jar:nodeps" -DoutputDirectory=/app && \
     mv org.jacoco.agent-*-runtime.jar agent.jar && mv org.jacoco.cli-*-nodeps.jar cli.jar
 USER 65532:65532
 ENTRYPOINT ["java", "-javaagent:agent.jar=destfile=/tmp/coverage.dat,includes=example.*", "-jar", "target/origin.jar"]
