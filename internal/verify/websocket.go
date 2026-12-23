@@ -67,7 +67,7 @@ func (o Options) withSocket(ctx context.Context, j contracts.Job, use func(socke
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
 	observe := func(c socket) error {
-		c.Reader = socketReader{ctx, c.Reader}
+		c.Reader = socketReader{ctx.Done(), c.Reader}
 		return use(c)
 	}
 	// RFC 8441 section 5 and RFC 9220 section 3 use extended CONNECT.
@@ -81,16 +81,21 @@ func (o Options) withSocket(ctx context.Context, j contracts.Job, use func(socke
 // The transport can report EOF or a reset when the local deadline expires.
 // Neither establishes that the peer ended the WebSocket connection.
 type socketReader struct {
-	ctx context.Context
+	done <-chan struct{}
 	io.Reader
 }
 
 func (s socketReader) Read(p []byte) (int, error) {
 	n, err := s.Reader.Read(p)
-	if err != nil && s.ctx.Err() != nil {
-		return n, context.DeadlineExceeded
+	if err == nil {
+		return n, nil
 	}
-	return n, err
+	select {
+	case <-s.done:
+		return n, context.DeadlineExceeded
+	default:
+		return n, err
+	}
 }
 
 func (o Options) upgrade(ctx context.Context, j contracts.Job, use func(socket) error) error {

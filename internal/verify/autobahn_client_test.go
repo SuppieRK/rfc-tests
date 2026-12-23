@@ -45,6 +45,22 @@ func disconnectedClient() error {
 			_ = c.Close()
 		}
 	}
+	return writeFailedCases()
+}
+
+func writeFailedCases() error {
+	// The tool failed both cases. Only 6.3.1 produced a local verdict.
+	// Leave 6.3.2 without a report to exercise missing evidence separately.
+	if err := os.Mkdir("reports", 0700); err != nil {
+		return err
+	}
+	for _, id := range []string{"6.2.3", "6.3.1"} {
+		summary := `{"id":"` + id + `","agent":"origin","behavior":"FAILED","behaviorClose":"FAILED","isServer":false}`
+		name := "origin_case_" + strings.ReplaceAll(id, ".", "_") + ".json"
+		if err := os.WriteFile(filepath.Join("reports", name), []byte(summary), 0600); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -112,6 +128,23 @@ func TestAutobahnDisconnectPreservesInvalidEcho(t *testing.T) {
 	r := evaluate(t, protocolTarget(t, srv, "websocket", "HTTP/1.1"), Options{})
 	expectRule(t, r, "R6455-8.1-01.01", "6.3.1", "fail")
 	expectScenarioGap(t, r, "Autobahn", "6.3.1", "blocked")
+	checkFailedCases(t, r)
+}
+
+func checkFailedCases(t *testing.T, r Report) {
+	t.Helper()
+	expectCoverageGap(t, r, "Autobahn 6.2.3", "blocked")
+	expectCoverageGap(t, r, "Autobahn 6.3.2", "blocked")
+	for _, gap := range r.Gaps {
+		if gap.Rule == "Autobahn 6.3.1" {
+			t.Errorf("upstream result added a second gap despite the observed echo: %s", gap.Reason)
+		}
+	}
+	for _, f := range r.Findings {
+		if f.Rule == "R6455-8.1-01.01" && f.Scenario == "6.3.1" && !strings.Contains(strings.Join(f.Evidence, " "), `"Behavior":"FAILED"`) {
+			t.Error("missing upstream failure alongside the invalid echo")
+		}
+	}
 }
 
 // RFC 6455 sections 7.1.7 and 8.1. The bundled client can time out
