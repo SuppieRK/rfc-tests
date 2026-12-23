@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -70,6 +71,7 @@ func (r *Report) checkEncodedKeys(ctx context.Context, o Options, i int, j contr
 		// Section 4.2.2 permits processing the encoded string without decoding.
 		if err == nil && res.StatusCode == http.StatusSwitchingProtocols {
 			a.upgradeFields(res)
+			a.negotiation(res.Header)
 			a.classicOpening(res.StatusCode, res.Header, tc.value)
 			r.gap(i, openingRule, "unobservable", tc.name+" - 101 does not establish key decoding")
 			continue
@@ -153,6 +155,7 @@ func (a audit) refusedOpening(id, want string, res *http.Response, err error) bo
 	a.upgradeFields(res)
 	switch {
 	case res.StatusCode == http.StatusSwitchingProtocols:
+		a.negotiation(res.Header)
 		a.check(id, want, seen, false)
 	case res.StatusCode >= 400 && res.StatusCode < 500:
 		a.check(id, want, seen, true)
@@ -193,7 +196,7 @@ func (a audit) upgradeFields(res *http.Response) {
 
 func (a audit) openingFields(header []byte) (message, error) {
 	m, _, err := lines(header)
-	if err != nil {
+	if err != nil && !errors.Is(err, errInvalidStatus) {
 		return message{}, err
 	}
 	if !a.recognizeStatus(m) {

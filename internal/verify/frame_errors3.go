@@ -30,10 +30,15 @@ const (
 	reservedFrameRule3                 = "R9114-7.2.8-01.01"
 )
 
+// RFC 9204 sections 4.5.1 and 4.5.6. HEADERS with zero dynamic
+// references and one literal field. Empty trailers can stop some
+// decoders before they reach the following frame.
+const trailerFrame3 = "\x01\x08\x00\x00\x23x-t\x01" + "1"
+
 var frameCases3 = []frameCase3{
-	// RFC 9114 section 4.1. An empty QPACK field section carries two zero prefixes.
-	{name: "data-after-trailers", rule: "R9114-4.1-01.02", tail: []byte{1, 2, 0, 0, 0, 0}, want: http3.ErrCodeFrameUnexpected},
-	{name: "headers-after-trailers", rule: "R9114-4.1-01.03", tail: []byte{1, 2, 0, 0, 1, 2, 0, 0}, want: http3.ErrCodeFrameUnexpected},
+	// RFC 9114 section 4.1. Only the frame after trailers is out of place.
+	{name: "data-after-trailers", rule: "R9114-4.1-01.02", tail: []byte(trailerFrame3 + "\x00\x00"), want: http3.ErrCodeFrameUnexpected},
+	{name: "headers-after-trailers", rule: "R9114-4.1-01.03", tail: []byte(trailerFrame3 + trailerFrame3), want: http3.ErrCodeFrameUnexpected},
 	// RFC 9114 section 5.2 and RFC 9204 sections 3.1, 4.2, 4.3.2 and 4.4.3.
 	{name: "increasing-goaway", rule: "R9114-5.2-06.03", control: []byte{0, 4, 0, 7, 1, 0, 7, 1, 1}, want: http3.ErrCodeIDError},
 	{name: "second-encoder", rule: "R9204-4.2-01.01", extra: []byte{2}, duplicate: true, want: http3.ErrCodeStreamCreationError},
@@ -155,6 +160,12 @@ func (a audit) observeFrame3(ctx context.Context, c *quic.Conn, tc frameCase3, d
 func (a audit) frameStatus3(tc frameCase3, status int) {
 	if status < 200 || status >= 300 {
 		a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - No connection error or successful response observed")
+		return
+	}
+	// RFC 9114 sections 6.2.3 and 9. A successful GET cannot establish
+	// how the peer processed an extension on another QUIC stream.
+	if tc.want == 0 && tc.request == nil {
+		a.r.gap(a.i, tc.rule, "unobservable", fmt.Sprintf("%s - GET returned %d on an independent stream", a.scenario, status))
 		return
 	}
 	if tc.want == 0 {

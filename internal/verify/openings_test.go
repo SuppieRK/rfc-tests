@@ -265,3 +265,37 @@ func TestBareSwitchOnMalformedKey(t *testing.T) {
 		expectRule(t, r, id, "invalid-base64-key", "fail")
 	}
 }
+
+// RFC 9112 section 4. Record a complete bad line even if its status cannot be used.
+func TestOpeningBadStatusDigits(t *testing.T) {
+	r := openingOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.Header.Get(webSocketVersion) == "99" {
+			raw(t, w, "HTTP/1.1 40X Bad\r\n\r\n")
+			return
+		}
+		if c, _, _, err := ws.UpgradeHTTP(q, w); err == nil {
+			_ = c.Close()
+		}
+	})
+	expectRule(t, r, statusLine, "unsupported-version", "fail")
+	expectScenarioGap(t, r, openingVersionRule, "unsupported-version", "blocked")
+}
+
+// RFC 6455 section 4.2.2. Key decoding and negotiation are independent.
+func TestUnsolicitedNegotiationOnBadKey(t *testing.T) {
+	r := openingOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		key := q.Header.Get(webSocketKey)
+		if strings.HasPrefix(key, "!") || key == "" {
+			raw(t, w, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: "+acceptValue(key)+"\r\nSec-WebSocket-Protocol: chat\r\nSec-WebSocket-Extensions: xyz\r\n\r\n")
+			return
+		}
+		if c, _, _, err := ws.UpgradeHTTP(q, w); err == nil {
+			_ = c.Close()
+		}
+	})
+	for _, scenario := range []string{"invalid-base64-key", "missing-key"} {
+		expectRule(t, r, "R6455-4.2.2-06.02", scenario, "fail")
+		expectRule(t, r, "R6455-4.2.2-07.02", scenario, "fail")
+	}
+	expectScenarioGap(t, r, openingRule, "invalid-base64-key", "unobservable")
+}

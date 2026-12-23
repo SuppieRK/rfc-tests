@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -14,11 +15,17 @@ import (
 )
 
 type control3 struct {
+	typed            bool
 	goAway           []uint64
+	badGoAway        bool
+	tailErr          error
+	data, headers    bool
+	serverTypes      serverFrames3
 	reserved         []uint64
 	first            uint64
 	hasFirst         bool
 	duplicate        bool
+	invalidPair      bool
 	repeatedSettings bool
 	setting          uint64
 	count            int
@@ -57,11 +64,14 @@ func observeControl3(ctx context.Context, conn *quic.Conn) *control3 {
 // rule immediately. A SETTINGS pass requires a complete frame.
 func readControl3(r *bufio.Reader) *control3 {
 	first, err := quicvarint.Read(r)
-	c := &control3{first: first, err: err}
+	c := &control3{typed: true, first: first, err: err}
 	if err == nil && first == 4 {
 		c.err = c.settings(r)
 	} else {
 		c.hasFirst = err == nil
+		if err == nil {
+			c.serverTypes.record(first)
+		}
 	}
 	return c
 }
@@ -77,19 +87,22 @@ func (c *control3) settings(r *bufio.Reader) error {
 		return errFrameLimit
 	}
 	data := make([]byte, size)
-	if _, err = io.ReadFull(r, data); err != nil {
-		return err
-	}
-	c.hasFirst = true
+	n, err := io.ReadFull(r, data)
+	c.hasFirst = err == nil
+	c.invalidPair = !c.settingPairs(data[:n])
+	return err
+}
+
+func (c *control3) settingPairs(data []byte) bool {
 	values := bytes.NewReader(data)
 	seen := map[uint64]bool{}
 	for values.Len() > 0 {
 		id, err := quicvarint.Read(values)
 		if err != nil {
-			return err
+			return false
 		}
 		if _, err = quicvarint.Read(values); err != nil {
-			return err
+			return false
 		}
 		// RFC 9114 section 7.2.4.1. Other unknown identifiers are allowed.
 		if id >= 2 && id <= 5 {
@@ -103,7 +116,7 @@ func (c *control3) settings(r *bufio.Reader) error {
 		seen[id] = true
 		c.count++
 	}
-	return nil
+	return true
 }
 
 func (a audit) controlStream(c *control3) {
@@ -111,22 +124,26 @@ func (a audit) controlStream(c *control3) {
 	const unique = "R9114-7.2.4-03.01"
 	a.scenario = "control-stream"
 	a.evidence = "HTTP/3 server control stream on the HEAD connection"
-	a.checkGoAway3(c.goAway)
+	a.controlLifetime3(c)
+	a.controlTypes3(c)
 	if !c.hasFirst {
 		a.block(first, c.err.Error())
-		a.block(unique, "No initial SETTINGS available")
+	} else {
+		a.check(first, "SETTINGS as the first frame", fmt.Sprintf("First frame type 0x%x", c.first), c.first == 4)
+		if c.first != 4 {
+			return
+		}
+		a.check("R9114-7.2.4-05.03", "Complete SETTINGS identifier/value pairs", fmt.Sprintf("Incomplete pair: %t", c.invalidPair), !c.invalidPair)
+		a.controlFrame3("R9114-7.2.4-05.01", "Repeated SETTINGS", c.repeatedSettings, c.tailErr)
+	}
+	complete := c.hasFirst && !c.invalidPair
+	if complete || len(c.reserved) > 0 {
+		a.check("R9114-7.2.4.1-02.01", "Omit reserved HTTP/2 settings", fmt.Sprintf("Reserved IDs %v", c.reserved), len(c.reserved) == 0)
+	}
+	if !complete && !c.duplicate {
+		a.block(unique, "No complete initial SETTINGS available")
 		return
 	}
-	a.check(first, "SETTINGS as the first frame", fmt.Sprintf("First frame type 0x%x", c.first), c.first == 4)
-	if c.first != 4 {
-		return
-	}
-	if c.err != nil {
-		a.block(unique, "Incomplete SETTINGS: "+c.err.Error())
-		return
-	}
-	a.check("R9114-7.2.4.1-02.01", "Omit reserved HTTP/2 settings", fmt.Sprintf("Reserved IDs %v", c.reserved), len(c.reserved) == 0)
-	a.check("R9114-7.2.4-05.01", "Only the initial SETTINGS", fmt.Sprintf("Repeated SETTINGS observed: %t", c.repeatedSettings), !c.repeatedSettings)
 	observed := fmt.Sprintf("%d distinct setting IDs", c.count)
 	if c.duplicate {
 		observed = fmt.Sprintf("Repeated setting ID 0x%x", c.setting)
@@ -134,40 +151,65 @@ func (a audit) controlStream(c *control3) {
 	a.check(unique, "Each setting ID appears at most once", observed, !c.duplicate)
 }
 
-// RFC 9114 sections 5.2 and 7.2.6. Ignore unrelated frames and
-// compare only complete single-varint identifiers.
-func (c *control3) readControlTail(r *bufio.Reader) {
+// RFC 9114 sections 5.2 and 7. Read each frame within its declared boundary.
+func (c *control3) readControlTail(r *bufio.Reader) error {
 	for range 16 {
+		// Distinguish an idle observation boundary from a partial frame.
+		if _, err := r.Peek(1); errors.Is(err, os.ErrDeadlineExceeded) {
+			return nil
+		}
 		kind, size, err := frameHeader3(r)
 		if err != nil {
-			return
+			return err
 		}
-		// RFC 9114 section 7.2.4. SETTINGS cannot recur.
-		if kind == 4 {
-			c.repeatedSettings = true
+		if err = c.consumeControlFrame(r, kind, size); err != nil {
+			return err
 		}
-		if kind != 7 {
-			if skipFrame3(r, size) != nil {
-				return
-			}
-			continue
-		}
-		id, ok := goAwayID(r, size)
-		if !ok {
-			return
-		}
-		c.goAway = append(c.goAway, id)
 	}
+	return errFrameLimit
+}
+
+func (c *control3) consumeControlFrame(r *bufio.Reader, kind, size uint64) error {
+	c.serverTypes.record(kind)
+	switch kind {
+	case 0:
+		c.data = true
+	case 1:
+		c.headers = true
+	case 4:
+		c.repeatedSettings = true
+	case 7:
+		return c.readGoAway(r, size)
+	}
+	return skipFrame3(r, size)
+}
+
+func (a audit) controlFrame3(rule, name string, present bool, err error) {
+	if !present && err != nil {
+		a.r.gap(a.i, rule, "unobservable", a.scenario+" - Control stream observation stopped: "+err.Error())
+		return
+	}
+	a.check(rule, "No "+name+" on the control stream", fmt.Sprintf("%s observed: %t", name, present), !present)
 }
 
 func observeSettings3(r *bufio.Reader, stream *quic.ReceiveStream, deadline time.Time) *control3 {
 	control := readControl3(r)
-	if control.err == nil && control.first == 4 {
+	if control.err == nil {
 		// GOAWAY is optional. Only compare IDs observed during this exchange.
 		if end := time.Now().Add(50 * time.Millisecond); end.Before(deadline) {
 			_ = stream.SetReadDeadline(end)
 		}
-		control.readControlTail(r)
+		if control.first != 4 {
+			size, err := quicvarint.Read(r)
+			if err == nil {
+				err = control.consumeControlFrame(r, control.first, size)
+			}
+			if err != nil {
+				control.tailErr = err
+				return control
+			}
+		}
+		control.tailErr = control.readControlTail(r)
 	}
 	return control
 }
@@ -192,17 +234,57 @@ func (a audit) checkGoAway3(ids []uint64) {
 	}
 }
 
-func goAwayID(r *bufio.Reader, size uint64) (uint64, bool) {
-	if size > 8 {
-		return 0, false
+// RFC 9114 sections 7.1 and 7.2.6. Discard only the declared payload.
+func (c *control3) readGoAway(r io.Reader, size uint64) error {
+	if size == 0 || size > 8 {
+		c.badGoAway = true
+		return skipFrame3(r, size)
 	}
 	var buf [8]byte
 	if _, err := io.ReadFull(r, buf[:size]); err != nil {
-		return 0, false
+		return err
 	}
 	id, n, err := quicvarint.Parse(buf[:size])
 	if err != nil || uint64(n) != size {
-		return 0, false
+		c.badGoAway = true
+	} else {
+		c.goAway = append(c.goAway, id)
 	}
-	return id, true
+	return nil
+}
+
+// RFC 9114 section 6.2.1. Only a typed stream FIN or peer reset
+// demonstrates stream closure. A connection end is separate.
+func (a audit) controlLifetime3(c *control3) {
+	const id = "R9114-6.2.1-05.01"
+	err := c.tailErr
+	if c.err != nil {
+		err = c.err
+	}
+	reset, ok := errors.AsType[*quic.StreamError](err)
+	switch {
+	case c.typed && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || (ok && reset.Remote)):
+		a.check(id, "Keep the control stream open", err.Error(), false)
+	case err == nil && c.hasFirst && c.first == 4:
+		a.check(id, "Keep the control stream open", "Open during observation", true)
+	default:
+		a.r.gap(a.i, id, "unobservable", a.scenario+" - Could not establish control stream lifetime")
+	}
+}
+
+// RFC 9114 sections 7.2.1, 7.2.2 and 7.2.6.
+func (a audit) controlTypes3(c *control3) {
+	if c.hasFirst {
+		c.serverTypes.check(a, c.first == 4 && c.tailErr == nil)
+	}
+	if c.hasFirst && (c.first == 4 || c.first == 0 || c.data) {
+		a.controlFrame3("R9114-7.2.1-02.01", "DATA", c.data || c.first == 0, c.tailErr)
+	}
+	if c.hasFirst && (c.first == 4 || c.first == 1 || c.headers) {
+		a.controlFrame3("R9114-7.2.2-02.01", "HEADERS", c.headers || c.first == 1, c.tailErr)
+	}
+	a.checkGoAway3(c.goAway)
+	if c.badGoAway || len(c.goAway) > 0 {
+		a.check("R9114-7.2.6-01.02", "One identifier per GOAWAY", fmt.Sprintf("Malformed GOAWAY payload: %t", c.badGoAway), !c.badGoAway)
+	}
 }
