@@ -234,19 +234,12 @@ func (r *Report) checkContinue(ctx context.Context, o Options, i int, j contract
 	a := audit{r, i, "continue", "POST headers with Expect: 100-Continue, content held until 100"}
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
-	c, err := o.connect(ctx, j.Binding)
+	c, release, err := o.open(ctx, j)
 	if err != nil {
 		a.block(continueStatusRule, err.Error())
 		return
 	}
-	defer func() { _ = c.Close() }()
-	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
-	defer stop()
-	deadline, _ := ctx.Deadline()
-	if err = c.SetDeadline(deadline); err != nil {
-		a.block(continueStatusRule, err.Error())
-		return
-	}
+	defer release()
 	req := requestLine(j, "POST", j.Fixture.Path, "Expect: 100-Continue\r\nContent-Length: 4\r\n")
 	if _, err = io.WriteString(c, req); err != nil {
 		a.block(continueStatusRule, err.Error())

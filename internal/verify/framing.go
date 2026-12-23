@@ -130,7 +130,16 @@ func (f followed) closed() (closed, known bool) {
 }
 
 func (f followed) answered() bool {
-	return f.err == nil && f.code >= 200 && (f.end == "" || f.delimited(http.MethodGet))
+	if f.err != nil || f.code < 200 {
+		return false
+	}
+	// RFC 9112 sections 6.1, 6.3 and 9.8. A 400 and a transport end
+	// establish rejection and closure, even when body completeness is
+	// unknown. Do not extend this to a truncated length or chunk stream.
+	if f.code == http.StatusBadRequest && f.end == bareTLS && f.fields.Values(contentLength) == nil && f.fields.Values(transferEncoding) == nil {
+		return true
+	}
+	return f.end == "" || f.delimited(http.MethodGet)
 }
 
 func (a audit) followedClosure(id string, f followed) {

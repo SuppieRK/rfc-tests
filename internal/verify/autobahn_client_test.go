@@ -3,12 +3,14 @@ package verify
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -110,4 +112,80 @@ func TestAutobahnDisconnectPreservesInvalidEcho(t *testing.T) {
 	r := evaluate(t, protocolTarget(t, srv, "websocket", "HTTP/1.1"), Options{})
 	expectRule(t, r, "R6455-8.1-01.01", "6.3.1", "fail")
 	expectScenarioGap(t, r, "Autobahn", "6.3.1", "blocked")
+}
+
+// RFC 6455 sections 7.1.7 and 8.1. The bundled client can time out
+// before the verifier observes a later Close or silence.
+func TestPackagedAutobahnTimeout(t *testing.T) {
+	if os.Getenv("RFC_TESTS_AUTOBAHN") != "1" {
+		t.Skip("run inside the validator image with the pinned wstest binary")
+	}
+	for _, mode := range []string{"silent", "late-close"} {
+		t.Run(mode, func(t *testing.T) {
+			s := httptest.NewServer(delayedRejection(t, mode))
+			defer s.Close()
+			target := protocolTarget(t, s, "websocket", "HTTP/1.1")
+			r := evaluate(t, target, Options{Timeout: 2500 * time.Millisecond})
+			if !r.Complete || r.ExitCode() != 0 {
+				t.Errorf("local observation should complete, exit %d", r.ExitCode())
+			}
+			for _, id := range []string{"6.3.1", "6.3.2"} {
+				checkTimedCase(t, r, id, mode)
+			}
+		})
+	}
+}
+
+func checkTimedCase(t *testing.T, r Report, id, mode string) {
+	t.Helper()
+	const rule = "R6455-8.1-01.01"
+	var evidence string
+	if mode == "silent" {
+		evidence = expectScenarioGap(t, r, rule, id, "unobservable")
+	} else {
+		expectRule(t, r, rule, id, "pass")
+		for _, f := range r.Findings {
+			if f.Rule == rule && f.Scenario == id {
+				evidence = strings.Join(f.Evidence, " ")
+			}
+		}
+	}
+	// The upstream timer and local observation can finish in either order.
+	_, summary, ok := strings.Cut(evidence, "Autobahn client ")
+	var result struct{ ID, Behavior string }
+	if !ok || json.Unmarshal([]byte(summary), &result) != nil || result.ID != id || result.Behavior == "" {
+		t.Errorf("missing upstream result for %s: %s", id, evidence)
+	}
+}
+
+func delayedRejection(t *testing.T, mode string) http.HandlerFunc {
+	t.Helper()
+	return func(w http.ResponseWriter, q *http.Request) {
+		c, _, _, err := ws.UpgradeHTTP(q, w)
+		if err != nil {
+			return
+		}
+		defer closeFixture(t, c)
+		data, op, err := wsutil.ReadClientData(c)
+		if err == nil {
+			_ = wsutil.WriteServerMessage(c, op, data)
+			echoMessages(c)
+			return
+		}
+		if !errors.Is(err, wsutil.ErrInvalidUTF8) {
+			return
+		}
+		if mode == "silent" {
+			waitForClientClose(t, c)
+			return
+		}
+		time.Sleep(1400 * time.Millisecond)
+		_ = ws.WriteFrame(c, ws.NewCloseFrame(ws.NewCloseFrameBody(1007, "")))
+		for {
+			f, ok := readFixtureFrame(c)
+			if !ok || f.Header.OpCode == ws.OpClose {
+				return
+			}
+		}
+	}
 }

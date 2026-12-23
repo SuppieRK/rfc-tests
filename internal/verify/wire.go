@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/SuppieRK/rfc-tests/contracts"
 )
@@ -108,24 +109,30 @@ func parseWire(data []byte) (x observation) {
 	}
 }
 
-// Open one bounded connection. The release function also stops the
-// context callback, so a late deadline cannot close a finished exchange twice.
+// Interrupt I/O without starting a TLS shutdown. Only release the
+// connection after the caller has recorded the peer's response.
 func (o Options) open(ctx context.Context, j contracts.Job) (net.Conn, func(), error) {
 	c, err := o.connect(ctx, j.Binding)
 	if err != nil {
 		return nil, nil, err
 	}
-	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
-	release := func() {
-		stop()
+	stop, err := boundConnection(ctx, c)
+	if err != nil {
 		_ = c.Close()
-	}
-	end, _ := ctx.Deadline()
-	if err = c.SetDeadline(end); err != nil {
-		release()
 		return nil, nil, err
 	}
-	return c, release, nil
+	return c, func() {
+		stop()
+		_ = c.Close()
+	}, nil
+}
+
+func boundConnection(ctx context.Context, c net.Conn) (func() bool, error) {
+	deadline, _ := ctx.Deadline()
+	if err := c.SetDeadline(deadline); err != nil {
+		return nil, err
+	}
+	return context.AfterFunc(ctx, func() { _ = c.SetDeadline(time.Now()) }), nil
 }
 
 func (o Options) observe(ctx context.Context, j contracts.Job, request string, halfClose bool) observation {
@@ -172,13 +179,15 @@ func captureLimit(j contracts.Job) int64 {
 // A local deadline can interrupt a read via either SetDeadline or the context callback.
 func readEnd(ctx context.Context, err error) (transportEnd, error) {
 	switch {
+	case ctx.Err() != nil:
+		return readTimeout, ctx.Err()
 	case err == nil || errors.Is(err, io.EOF):
 		return orderlyEOF, nil
 	case errors.Is(err, errTCPOnly):
 		return bareTLS, err
 	case connectionReset(err):
 		return tcpReset, err
-	case errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded):
+	case errors.Is(err, os.ErrDeadlineExceeded):
 		return readTimeout, context.DeadlineExceeded
 	default:
 		return "read interrupted", err

@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"slices"
 	"strconv"
@@ -63,18 +64,46 @@ func (x exchange) useWebSocket(stream io.ReadWriter, use func(socket) error) err
 }
 
 func (o Options) withSocket(ctx context.Context, j contracts.Job, use func(socket) error) error {
-	// RFC 8441 section 5 and RFC 9220 section 3 use extended CONNECT.
-	if j.Binding.Protocol == protocolHTTP2 || j.Binding.Protocol == protocolHTTP3 {
-		_, err := o.frames(ctx, j, "CONNECT", use)
-		return err
-	}
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
+	observe := func(c socket) error {
+		c.Reader = socketReader{ctx, c.Reader}
+		return use(c)
+	}
+	// RFC 8441 section 5 and RFC 9220 section 3 use extended CONNECT.
+	if j.Binding.Protocol == protocolHTTP2 || j.Binding.Protocol == protocolHTTP3 {
+		_, err := o.frames(ctx, j, "CONNECT", observe)
+		return err
+	}
+	return o.upgrade(ctx, j, observe)
+}
+
+// The transport can report EOF or a reset when the local deadline expires.
+// Neither establishes that the peer ended the WebSocket connection.
+type socketReader struct {
+	ctx context.Context
+	io.Reader
+}
+
+func (s socketReader) Read(p []byte) (int, error) {
+	n, err := s.Reader.Read(p)
+	if err != nil && s.ctx.Err() != nil {
+		return n, context.DeadlineExceeded
+	}
+	return n, err
+}
+
+func (o Options) upgrade(ctx context.Context, j contracts.Job, use func(socket) error) error {
 	tr, release, err := o.transport(j.Binding)
 	if err != nil {
 		return err
 	}
 	defer release()
+	// After a 101, the response body exposes I/O but no socket deadline.
+	var conn net.Conn
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) { conn = info.Conn },
+	})
 	req, err := request(ctx, j.Binding, "GET", j.Fixture.Path)
 	if err != nil {
 		return err
@@ -100,7 +129,15 @@ func (o Options) withSocket(ctx context.Context, j contracts.Job, use func(socke
 		return fmt.Errorf("upgrade returned %d", res.StatusCode)
 	}
 	c.Writer, _ = res.Body.(io.Writer)
-	stop := context.AfterFunc(ctx, func() { _ = res.Body.Close() })
+	if c.Writer == nil {
+		// A malformed 101 can leave no live socket. Its opening fields
+		// still establish the RFC 6455 section 4.2.2 verdicts.
+		return use(c)
+	}
+	stop, err := boundConnection(ctx, conn)
+	if err != nil {
+		return err
+	}
 	defer stop()
 	return use(c)
 }
@@ -256,9 +293,9 @@ func (c *socket) receive(a audit, target replyTarget, pending *bytes.Buffer) (ws
 		case ws.OpClose:
 			return ws.OpClose, payload, nil
 		case ws.OpPing:
-			if err = c.send(ws.OpPong, true, payload); err != nil {
-				return 0, nil, err
-			}
+			// RFC 6455 section 5.5.2. Attempt the Pong even if the peer
+			// already sent Close. Keep reading any queued reply.
+			_ = c.send(ws.OpPong, true, payload)
 			continue
 		case ws.OpPong:
 			if target.matches(ws.OpPong, payload) {
@@ -322,7 +359,10 @@ func (c socket) readFrame(frame audit, number int, fragmented bool, used int) (w
 	}
 	payload := make([]byte, int(h.Length))
 	if _, err := io.ReadFull(c.Reader, payload); err != nil {
-		return ws.Frame{}, io.ErrUnexpectedEOF
+		if errors.Is(err, io.EOF) {
+			err = io.ErrUnexpectedEOF
+		}
+		return ws.Frame{}, err
 	}
 	if h.OpCode == ws.OpClose {
 		frame.closePayload(payload)
