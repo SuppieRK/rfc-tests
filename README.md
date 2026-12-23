@@ -4,9 +4,9 @@
 
 Run black-box conformance checks against one origin server in Docker. Select HTTP/1.1, HTTP/2, HTTP/3, WebSocket or Server-Sent Events (SSE) independently. The validator relies on network exchanges and runs no benchmarks.
 
-**The default HTTP/1.1 check needs one GET route.** Add other routes only for the checks you want.
+**The default HTTP/1.1 check needs one GET route.** The three basic routes are `/static/file`, `/websocket` and `/events`. They can share one port. See the [complete Spring Boot and FastAPI examples](#try-a-sample-server).
 
-[Server setup](#server-image-checklist) · [Run](#run-your-image) · [Read the report](#read-the-report) · [Choose protocols](#choose-endpoints) · [Optional routes](#public-routes-for-the-extended-checks) · [CI](#github-actions-example)
+[Server setup](#server-image-checklist) · [Run](#run-your-image) · [Sample servers](#try-a-sample-server) · [Read the report](#read-the-report) · [Choose protocols](#choose-endpoints) · [Optional routes](#public-routes-for-the-extended-checks) · [CI](#github-actions-example)
 
 ## Server image checklist
 
@@ -39,7 +39,7 @@ Connection: close
 
 ## Run your image
 
-Run these commands in a POSIX shell from the repository root. Replace `my-server:1.0` with your image. [nginx](#build-the-static-file-base-image) serves a file. [Spring Boot](#spring-boot) returns the same bytes from a controller.
+Run these commands in a POSIX shell from the repository root. Replace `my-server:1.0` with your image. If you do not have an image yet, [build a sample server](#try-a-sample-server).
 
 ```sh
 export SERVER_IMAGE=my-server:1.0
@@ -53,68 +53,167 @@ Compose starts your image on a private network, allows 15 seconds for startup an
 
 The commands above use this checkout. To skip the build, replace the `VALIDATOR_IMAGE` and `docker build` lines with `export VALIDATOR_IMAGE=ghcr.io/suppierk/rfc-tests:0.1.3`. That release has [earlier checks](https://github.com/SuppieRK/rfc-tests/blob/0.1.3/RULES.md) and [report revision 3](https://github.com/SuppieRK/rfc-tests/blob/0.1.3/contracts/report.schema.json). Compose defaults to `:latest` if you omit `VALIDATOR_IMAGE`. ARM hosts need [amd64 emulation](https://docs.docker.com/build/building/multi-platform/).
 
+## Try a sample server
+
+All three examples use **one listener** at `origin:8080`. An endpoint ID such as `clear` identifies that listener. A route is a path on it. WebSocket and SSE share the port with HTTP/1.1.
+
+| Example | Distinct paths | What the target checks |
+|---|---:|---|
+| [nginx](#nginx) | 1 | HTTP/1.1 on `/static/file` |
+| [Spring Boot](#spring-boot) | 13 | HTTP/1.1, WebSocket and SSE |
+| [Python with FastAPI](#python-with-fastapi) | 13 | The same routes with Uvicorn |
+
+Run these commands from the repository root. Build the validator once, then **choose one** of the three servers. Docker builds the applications. You need no local Java or Python installation.
+
+```sh
+export VALIDATOR_IMAGE=rfc-tests:local
+docker build --platform linux/amd64 -t "$VALIDATOR_IMAGE" .
+```
+
+### nginx
+
+The [nginx image](testdata/servers/Dockerfile) serves the ten-byte [file](testdata/static/file). It has no WebSocket or SSE handler.
+
+```sh
+export SERVER_IMAGE=rfc-tests-nginx:local
+export TARGET_FILE=./testdata/http1-only.json
+docker build --platform linux/amd64 --target nginx -f testdata/servers/Dockerfile -t "$SERVER_IMAGE" testdata
+```
+
 <details>
-<summary>Try nginx or add the file to an existing image</summary>
+<summary>Copy the file into your own image</summary>
 
 ### Build the static file base image
 
-The `static-files` image contains a read-only file and no server. This example copies it into the nginx document root and sets the port for the default target.
+The published `static-files` image contains only the read-only file. Replace the server image and document root below with yours.
 
 ```dockerfile
 FROM ghcr.io/suppierk/rfc-tests:static-files-0.1.3 AS files
-FROM nginx:stable-alpine
-COPY --from=files /static/file /usr/share/nginx/html/static/file
-RUN echo 'server { listen 8080; root /usr/share/nginx/html; }' > /etc/nginx/conf.d/default.conf
+FROM your-server:tag
+COPY --from=files /static/file /srv/www/static/file
 ```
-
-Save this as `Dockerfile.origin`. Run `docker build --platform linux/amd64 -f Dockerfile.origin -t my-server:1.0 .` and use the [run commands](#run-your-image). To adapt it, replace the nginx stage with your server image and copy the file to the path your server maps to `/static/file`.
 
 To build the file image locally, run `docker build --platform linux/amd64 --target static-files -t rfc-tests-static:local .` and use that tag in the first `FROM`.
 
 </details>
 
-<details>
-<summary>Try Spring Boot with one controller</summary>
-
 ### Spring Boot
 
-Start with a [Spring Initializr](https://start.spring.io/) project using Java, Gradle and Spring Web. Keep the default port (8080) and root context path. Add `FileController.java` beside your `@SpringBootApplication` class. Copy its `package` declaration above these imports.
+The complete [Java server](testdata/servers/spring-boot/src/main/java/example/Origin.java) uses Spring MVC and [Spring WebSocket](https://docs.spring.io/spring-framework/reference/web/websocket/server.html). Its [Dockerfile](testdata/servers/spring-boot/Dockerfile) builds the [Maven project](testdata/servers/spring-boot/pom.xml) and starts the JAR.
+
+```sh
+export SERVER_IMAGE=rfc-tests-spring:local
+export TARGET_FILE=./testdata/application.json
+docker build --platform linux/amd64 -t "$SERVER_IMAGE" testdata/servers/spring-boot
+```
+
+<details>
+<summary>Spring Boot handlers for the file, WebSocket and SSE</summary>
+
+The controller implements `WebSocketConfigurer` and uses `@EnableWebSocket`. Spring MVC [handles HEAD automatically](https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-requestmapping.html#webmvc-ann-requestmapping-head-options).
 
 ```java
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.RestController;
+@GetMapping("/static/file")
+String file() {
+    return "0123456789";
+}
 
-@RestController
-class FileController {
-    @GetMapping("/static/file")
-    String file() {
-        return "0123456789";
-    }
+@Override
+public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
+    registry.addHandler(new TextWebSocketHandler() {
+        @Override
+        protected void handleTextMessage(WebSocketSession session, TextMessage message)
+                throws IOException {
+            session.sendMessage(message);
+        }
+    }, "/websocket");
+}
+
+@GetMapping(value = "/events", produces = "text/event-stream;charset=UTF-8")
+String events() {
+    return "data: ready\n\n";
 }
 ```
 
-Spring MVC sends the string as the response body and [handles HEAD automatically](https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-requestmapping.html#webmvc-ann-requestmapping-head-options). You do not need a file on disk.
+</details>
 
-Save this as `Dockerfile.origin` in the Spring project root.
+### Python with FastAPI
 
-```dockerfile
-FROM eclipse-temurin:27-jre
-COPY build/libs/*.jar /app.jar
-ENTRYPOINT ["java", "-jar", "/app.jar"]
-```
+The complete [Python server](testdata/servers/fastapi/server.py) uses FastAPI and Uvicorn. Its [Dockerfile](testdata/servers/fastapi/Dockerfile) installs the [dependencies](testdata/servers/fastapi/requirements.txt) and starts the application.
 
 ```sh
-./gradlew clean bootJar
-docker build --platform linux/amd64 -f Dockerfile.origin -t my-server:1.0 .
+export SERVER_IMAGE=rfc-tests-fastapi:local
+export TARGET_FILE=./testdata/application.json
+docker build --platform linux/amd64 -t "$SERVER_IMAGE" testdata/servers/fastapi
 ```
 
-Return to the `rfc-tests` repository and [run your image](#run-your-image). This route is enough for readiness. Check the report for violations in the requests that follow.
+<details>
+<summary>FastAPI handlers for the file, WebSocket and SSE</summary>
+
+```python
+from fastapi import FastAPI, File, Request, Response, WebSocket
+
+app = FastAPI(openapi_url=None)
+
+
+@app.api_route("/static/file", methods=["GET", "HEAD"])
+async def static_file():
+    return Response(b"0123456789", media_type="application/octet-stream")
+
+
+@app.websocket("/websocket")
+async def echo_text(socket: WebSocket):
+    await socket.accept()
+    async for text in socket.iter_text():
+        await socket.send_text(text)
+
+
+@app.get("/events")
+async def events():
+    return Response("data: ready\n\n", media_type="text/event-stream")
+```
 
 </details>
 
+### Run the selected sample
+
+Use the same shell so Compose sees `SERVER_IMAGE`, `VALIDATOR_IMAGE` and `TARGET_FILE`.
+
+```sh
+docker compose -f check.yaml run --rm -T validator
+docker compose -f check.yaml down
+```
+
+To run only WebSocket and SSE on Spring Boot or FastAPI, keep the same variables and use this command.
+
+```sh
+docker compose -f check.yaml run --rm -T validator verify \
+  --target /input/target.json --only websocket,sse --wait 15s --format text
+docker compose -f check.yaml down
+```
+
+A working echo handler can still have a handshake violation. For example, our Spring Boot run passed the text echo checks, but its [426 response](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.5.22) to an unsupported version lacked the required `Upgrade` header.
+
+### What the applications serve
+
+[application.json](testdata/application.json) selects **13 paths**. To test only one route, use a [single-suite target](#choose-endpoints).
+
+| Paths | Method and behavior |
+|---|---|
+| `/static/file` | GET returns `0123456789`. HEAD returns the headers without a body. |
+| `/websocket` | Accept a WebSocket Upgrade. Echo each text message unchanged. Sending `hello` returns one `hello` text message. |
+| `/events` | GET returns `200 text/event-stream`. Write `data: ready\n\n` as UTF-8 with two actual line feeds, then end the response. |
+| `/echo`, `/upload`, `/message` | POST returns the request body, the uploaded file contents or the embedded `X-Example` value, respectively. |
+| `/field`, `/self`, `/busy` | GET returns the first `X-Example` value, the absolute request URI or a simulated 503, respectively. |
+| `/login`, `/moved`, `/down`, `/headers` | GET returns 401 with a challenge, 302 with a location, 503 with `Retry-After` or 200 with example headers. |
+
+See the [exact request and response contracts](#public-routes-for-the-extended-checks) for the optional routes. For HTTP/2 and HTTP/3, use the [TLS targets](#tls-setup) with a server that offers those protocols.
+
+**Why 14 readiness results?** `/self` has two scopes. One checks the URI and the other compares `app.example.test:8080` with `other.example.test:8080`. Both applications passed readiness in our runs. They still reported violations, and the [absolute-form authority check](https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2.2) could not compare the responses. This leaves `Plan complete` false.
+
 ## Read the report
 
-This report comes from the [nginx example](#build-the-static-file-base-image). Counts depend on the server and validator versions.
+This report comes from the [nginx example](#nginx). Counts depend on the server and validator versions.
 
 In the [default target](testdata/http1-only.json), `clear` is the **endpoint ID** for the HTTP/1.1 listener at `origin:8080`. The **route** is `/static/file`. Both nginx and Spring Boot use that same route. You do not need a `/clear` route.
 
@@ -122,7 +221,7 @@ In the [default target](testdata/http1-only.json), `clear` is the **endpoint ID*
 HTTP conformance · origin · server-1
 
 Protocol                 Passed  Pass only  Violations  Warnings  Not checked
-HTTP/1.1                    107         16          10         6          175
+HTTP/1.1                    109         16          10         4          175
 
 Plan complete true · Inventory complete false · Fail on none · Exit 0
 ```
@@ -224,9 +323,10 @@ Set `TARGET_FILE` to the JSON file for the checks you want. Each target describe
 | [websocket-only.json](testdata/websocket-only.json) | HTTP/1.1 on TCP 8080 | `GET /websocket` with Upgrade |
 | [sse-only.json](testdata/sse-only.json) | HTTP/1.1 on TCP 8080 | `GET /events` |
 
-WebSocket and SSE work without a file or a separate HTTP suite. To run just SSE, keep both image variables from [Run your image](#run-your-image).
+Each starter above needs **one listener and one path**. WebSocket and SSE work without a file or a separate HTTP suite. Keep both image variables from [Run your image](#run-your-image). Run the line for each suite you want, then clean up with `down`.
 
 ```sh
+TARGET_FILE=./testdata/websocket-only.json docker compose -f check.yaml run --rm -T validator
 TARGET_FILE=./testdata/sse-only.json docker compose -f check.yaml run --rm -T validator
 docker compose -f check.yaml down
 ```
@@ -259,7 +359,17 @@ For [HTTP/2](https://www.rfc-editor.org/rfc/rfc8441.html#section-3) or [HTTP/3](
 
 ## Custom targets
 
-The [combined target](testdata/target.json) shows several suites on one container. Follow the [target schema](contracts/target.schema.json).
+The [target schema](contracts/target.schema.json) lets you combine suites on one server. Choose a starting point by counting the listeners and distinct paths your image serves.
+
+| Target | Listeners | Paths | Use it for |
+|---|---:|---:|---|
+| Any [single-suite starter](#choose-endpoints) | 1 | 1 | One file, WebSocket or SSE route |
+| [http1.json](testdata/http1.json) | 1 | 6 | The file, field, echo, message, self and busy routes |
+| [application.json](testdata/application.json) | 1 | 13 | The complete [Spring Boot](#spring-boot) and [FastAPI](#python-with-fastapi) examples |
+| [target.json](testdata/target.json) | 3 | 8 | All five suites, with WebSocket and SSE on each HTTP version |
+| [headers.json](testdata/headers.json) | 3 | 8 | Field, file, upload and sample responses on all three versions, plus cookies on HTTP/2 and HTTP/3 |
+
+A path served on several listeners counts once. The validator checks each configured listener separately.
 
 | Setting | What to enter |
 |---|---|

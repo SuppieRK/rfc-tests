@@ -23,7 +23,14 @@ updates:
         update-types: ["minor", "patch"]
 
   - package-ecosystem: "pip"
-    directory: "/testdata/servers"
+    directories:
+      - "/testdata/servers"
+      - "/testdata/servers/fastapi"
+    schedule:
+      interval: "weekly"
+
+  - package-ecosystem: "maven"
+    directory: "/testdata/servers/spring-boot"
     schedule:
       interval: "weekly"
 
@@ -31,6 +38,8 @@ updates:
     directories:
       - "/"
       - "/testdata/servers"
+      - "/testdata/servers/spring-boot"
+      - "/testdata/servers/fastapi"
     schedule:
       interval: "weekly"
     groups:
