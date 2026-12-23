@@ -71,6 +71,9 @@ func fixtureRequestError3(data []byte, code http3.ErrCode) http3.ErrCode {
 		}
 		return code
 	}
+	if bytes.Equal(data, []byte{1, 3, 0, 0, 0x10}) {
+		return code
+	}
 	if data[0] != 1 || bytes.Equal(data, []byte{1, 4, 0, 0, 0xd1}) || bytes.Equal(data, []byte{1, 4, 0, 0, 0xff, 36}) {
 		return code
 	}
@@ -126,7 +129,7 @@ func readExtra3(c *quic.Conn, reject func()) {
 	}
 	if data[0] == 2 || data[0] == 3 {
 		go func() {
-			if _, e := s.Read(data); e == nil {
+			if _, e := s.Read(data); e == nil || errors.Is(e, io.EOF) {
 				reject()
 			}
 		}()
@@ -239,6 +242,7 @@ func TestUnsentStream3(t *testing.T) {
 func TestFrameChecksDespiteBadSettings3(t *testing.T) {
 	r := frameOriginControl3(t, http3.ErrCodeGeneralProtocolError, []byte{0, 0x21, 0})
 	expectRule(t, r, "R9114-6.2.1-01.02", "control-stream", "fail")
+	expectScenarioGap(t, r, "R9204-4.3.1-01.01", "capacity-above-limit", "unobservable")
 	expectRule(t, r, "R9114-4.1-01.01", "data-before-headers", "pass")
 }
 
@@ -544,5 +548,70 @@ func TestServerPriorityUpdate3(t *testing.T) {
 		control := quicvarint.Append([]byte{0, 4, 0}, kind)
 		r := frameOriginControl3(t, http3.ErrCodeGeneralProtocolError, append(control, 4, 0, 'u', '=', '2'))
 		expectRule(t, r, "R9218-7.2-01.01", "control-stream", "fail")
+	}
+}
+
+// RFC 9204 sections 2.2.3, 3.2.2 and 4.2 through 4.4.
+func TestQPACKConnectionErrors(t *testing.T) {
+	for _, tc := range []struct {
+		code http3.ErrCode
+		want string
+	}{{http3.ErrCodeGeneralProtocolError, "pass"}, {http3.ErrCodeInternalError, "fail"}} {
+		r := frameOrigin3(t, tc.code)
+		expectRule(t, r, "R9204-2.2.3-01.01", "dynamic-index-at-count", tc.want)
+		expectRule(t, r, "R9204-4.3.1-01.01", "capacity-above-limit", tc.want)
+		expectRule(t, r, "R9204-3.2.2-01.01", "entry-above-capacity", tc.want)
+		expectRule(t, r, "R9204-4.4.1-01.01", "unexpected-section-ack", tc.want)
+		expectRule(t, r, "R9204-4.4.3-01.02", "excess-increment", tc.want)
+		expectRule(t, r, "R9204-4.2-02.01", "closed-encoder", tc.want)
+		expectRule(t, r, "R9204-4.2-02.02", "closed-decoder", tc.want)
+	}
+}
+
+// RFC 9114 section 8 and RFC 9204 sections 3.1 and 4.3.1.
+// A generic rejection applies to the request. Cancellation proves nothing.
+func TestQPACKResetScope(t *testing.T) {
+	target, opt := rawHTTP3Fixture(t, "http3", func(t *testing.T, c *quic.Conn) {
+		// SETTINGS_QPACK_MAX_TABLE_CAPACITY = 4096.
+		writeUni3(t, c, []byte{0, 4, 3, 1, 0x50, 0})
+		go rejectCapacityOverflow(c)
+		s, err := c.AcceptStream(c.Context())
+		if err != nil {
+			return
+		}
+		data, err := io.ReadAll(s)
+		if err != nil {
+			return
+		}
+		switch {
+		case bytes.Equal(data, []byte{1, 4, 0, 0, 0xff, 36}):
+			s.CancelWrite(quic.StreamErrorCode(http3.ErrCodeGeneralProtocolError))
+		case bytes.Equal(data, []byte{1, 3, 0, 0, 0x10}):
+			s.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
+		default:
+			if writeHeaders3(s, "content-length", "10") == nil {
+				_, _ = s.Write([]byte("\x00\x0a" + identity))
+			}
+			_ = s.Close()
+		}
+	})
+	r := evaluate(t, target, opt)
+	expectRule(t, r, "R9204-3.1-01.01", "invalid-static-index", "fail")
+	expectScenarioGap(t, r, "R9204-2.2.3-01.01", "dynamic-index-at-count", "unobservable")
+	expectRule(t, r, "R9204-4.3.1-01.01", "capacity-above-limit", "pass")
+}
+
+func rejectCapacityOverflow(c *quic.Conn) {
+	if _, err := c.AcceptUniStream(c.Context()); err != nil {
+		return
+	}
+	stream, err := c.AcceptUniStream(c.Context())
+	if err != nil {
+		return
+	}
+	// Encoder stream, Set Dynamic Table Capacity = 4097.
+	var data [4]byte
+	if _, err = io.ReadFull(stream, data[:]); err == nil && data == [4]byte{2, 0x3f, 0xe2, 0x1f} {
+		_ = c.CloseWithError(0x201, "capacity")
 	}
 }

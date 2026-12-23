@@ -434,7 +434,10 @@ func expectSampleHTTP3Failures(t *testing.T, r Report) {
 
 	expectRule(t, r, requiredPseudoRule3, "path-fragment", "fail")
 	expectRule(t, r, requiredPseudoRule3, "path-space", "fail")
-	if !r.Complete || r.Violations["RFC"] != 4 {
+	// RFC 9204 section 3.1 requires a connection error, even if the request stream was reset.
+	expectRule(t, r, "R9204-3.1-01.01", "invalid-static-index", "fail")
+	expectRule(t, r, "R9204-2.2.3-01.01", "dynamic-index-at-count", "fail")
+	if !r.Complete || r.Violations["RFC"] != 6 {
 		t.Fatalf("complete %v, violations %v, gaps %v", r.Complete, r.Violations, r.Gaps)
 	}
 }

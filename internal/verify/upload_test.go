@@ -72,7 +72,10 @@ func TestUploadOverFramedStreams(t *testing.T) {
 	h3, opt3 := http3Fixture(t, "http3", handler)
 	h2.Suites["http2"][0].UploadPath = "/upload"
 	h3.Suites["http3"][0].UploadPath = "/upload"
-	for _, r := range []Report{evaluate(t, h2, opt2), evaluate(t, h3, opt3)} {
+	for id, r := range map[string]Report{"R9113-8.1.1-01.01": evaluate(t, h2, opt2), "R9114-4.1.2-02.01": evaluate(t, h3, opt3)} {
+		for _, name := range []string{"upload-short-length", "upload-length-in-file", "upload-invalid-length", "upload-conflicting-lengths"} {
+			expectRule(t, r, id, name, "pass")
+		}
 		expectRule(t, r, "R9110-8.3.1-03.01", "upload-media-case", "fail")
 	}
 }
@@ -357,4 +360,19 @@ func uploadWireFixture(t *testing.T, w http.ResponseWriter) (net.Conn, *bufio.Re
 		return nil, nil
 	}
 	return c, buffer
+}
+
+// RFC 9113 section 8.1.1. Only a file spanning the declared length
+// establishes that the receiver consumed bytes past the boundary.
+func TestUploadLengthEvidence(t *testing.T) {
+	s := wireRuleServer(t, "valid")
+	defer s.Close()
+	target := protocolTarget(t, s, "http2", "HTTP/2")
+	target.Suites["http2"][0].UploadPath = "/upload"
+	r := evaluate(t, target, Options{})
+	const id = "R9113-8.1.1-01.01"
+	expectRule(t, r, id, "upload-short-length", "warning")
+	expectRule(t, r, id, "upload-length-in-file", "fail")
+	expectRule(t, r, id, "upload-invalid-length", "fail")
+	expectRule(t, r, id, "upload-conflicting-lengths", "fail")
 }

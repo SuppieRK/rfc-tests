@@ -557,3 +557,33 @@ func connectZeroLength(f *http2.Framer) error {
 	}
 	return f.WriteHeaders(h)
 }
+
+// RFC 9113 section 8.3.1. Only the known file is available at this origin.
+func TestMalformedFilePaths(t *testing.T) {
+	s := wireServer(t, func(f *http2.Framer, _ net.Conn) error {
+		fields, err := readFixtureFields2(f)
+		if err != nil {
+			return err
+		}
+		for _, kv := range fields {
+			if kv.Name == ":path" {
+				switch kv.Value {
+				case "/file", "file", "/file?q=a b", "/file?q=\x01",
+					"/", ".", "/?q=a b", "/?q=\x01",
+					"/f?id=7", "f?id=7", "/f?id=7&q=a b", "/f?id=7&q=\x01":
+					return writeWireResponse(f, "valid")
+				}
+			}
+		}
+		return f.WriteRSTStream(1, http2.ErrCodeProtocol)
+	})
+	defer s.Close()
+	for _, path := range []string{"/file", "/", "/f?id=7"} {
+		target := protocolTarget(t, s, "http2", "HTTP/2")
+		target.Suites["http2"][0].Path = path
+		r := evaluate(t, target, Options{})
+		for _, name := range []string{"path-space", "path-control", "path-relative"} {
+			expectRule(t, r, requiredPseudoRule2, name, "fail")
+		}
+	}
+}

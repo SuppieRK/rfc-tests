@@ -83,13 +83,17 @@ jobs:
             jq -e --arg protocol "HTTP/$version" --argjson code "$code" '
               .exitCode == $code and
               (if $protocol == "HTTP/2" then
-                $code == 1 and ([.findings[] | select(.outcome == "fail") | [.rule, .scenario, .observed]] ==
-                  [["R9113-6.2-02.01", "headers-padding", "RST_STREAM PROTOCOL_ERROR"]])
+                $code == 1 and ([.findings[] | select(.outcome == "fail") | [.rule, .scenario, .observed]] | sort) ==
+                  [["R9113-6.2-02.01", "headers-padding", "RST_STREAM PROTOCOL_ERROR"],
+                   ["R9113-8.3.1-02.01", "path-space", "200"]])
               else
                 $code == 1 and ([.findings[] | select(.outcome == "fail") | [.rule, .scenario, .observed]] | sort) ==
-                  [["R9114-7.2.3-01.01", "request-cancel-push", "HTTP 200 on the affected request stream"],
+                  [["R9114-4.3.1-01.01", "path-space", "200"],
+                   ["R9114-7.2.3-01.01", "request-cancel-push", "HTTP 200 on the affected request stream"],
                    ["R9114-7.2.5-01.01", "client-push-promise", "HTTP 200 on the affected request stream"],
-                   ["R9114-7.2.7-01.01", "request-max-push-id", "HTTP 200 on the affected request stream"]]
+                   ["R9114-7.2.7-01.01", "request-max-push-id", "HTTP 200 on the affected request stream"],
+                   ["R9204-2.2.3-01.01", "dynamic-index-at-count", "Only a stream reset with QPACK_DECOMPRESSION_FAILED"],
+                   ["R9204-3.1-01.01", "invalid-static-index", "Only a stream reset with QPACK_DECOMPRESSION_FAILED"]]
               end) and
               .complete and (.scopes | length) == 1 and
               .scopes[0].gate == "ready" and .scopes[0].observedProtocol == $protocol and

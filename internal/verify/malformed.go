@@ -87,9 +87,16 @@ var malformedRequests = []malformedRequest{
 		change: changePseudo(pseudoAuthority, func(host string) string { return "example@" + host })},
 	{name: "path-fragment", id2: requiredPseudoRule2, id3: requiredPseudoRule3, evidence: "fragment in :path",
 		change: changePseudo(pseudoPath, func(path string) string { return path + "#x" })},
-	badPseudo("path-relative", pseudoPath, "relative"),
-	badPseudo("path-space", pseudoPath, "/a b"),
-	badPseudo("path-control", pseudoPath, "/a\x01b"),
+	{name: "path-relative", id2: requiredPseudoRule2, id3: requiredPseudoRule3, evidence: "no leading slash in :path",
+		change: changePseudo(pseudoPath, func(path string) string {
+			relative := strings.TrimLeft(path, "/")
+			if relative == "" || strings.HasPrefix(relative, "?") {
+				return "." + relative
+			}
+			return relative
+		})},
+	badQuery("path-space", "a b"),
+	badQuery("path-control", "\x01"),
 	// RFC 9113 section 8.5 and RFC 9114 section 4.4. Plain CONNECT omits both fields.
 	{name: "connect-scheme-path", id2: "R9113-8.5-01.01", id3: "R9114-4.4-01.01", evidence: "CONNECT with :scheme and :path",
 		change: changePseudo(pseudoMethod, func(string) string { return "CONNECT" })},
@@ -137,6 +144,17 @@ func changePseudo(field string, change func(string) string) func([]wireField) []
 		fields[i].value = change(fields[i].value)
 		return fields
 	}
+}
+
+// Keep the known file and its query so a missing route cannot mask acceptance.
+func badQuery(name, value string) malformedRequest {
+	return malformedRequest{name: name, id2: requiredPseudoRule2, id3: requiredPseudoRule3, evidence: "raw query value " + strconv.Quote(value) + " in :path",
+		change: changePseudo(pseudoPath, func(path string) string {
+			if strings.Contains(path, "?") {
+				return path + "&q=" + value
+			}
+			return path + "?q=" + value
+		})}
 }
 
 func badPseudo(name, field, value string) malformedRequest {

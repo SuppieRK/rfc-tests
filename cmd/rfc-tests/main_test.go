@@ -401,17 +401,24 @@ func TestPackagedValidator(t *testing.T) {
 	checkAutobahnCases(t, r)
 }
 
-// RFC 9113 section 6.2 and RFC 9114 sections 7.2.3, 7.2.5 and 7.2.7.
+// RFC 9113 sections 6.2 and 8.3.1, RFC 9114 sections 4.3.1 and 7.2,
+// and RFC 9204 sections 2.2.3 and 3.1.
 // Check each observed response against the pinned samples.
 func checkPackagedViolations(t *testing.T, r verify.Report) {
 	t.Helper()
 	const accepted = "HTTP 200 on the affected request stream"
-	want := map[string][2]string{
-		"chunk-extension-bws": {"R9110-5.6.3-01.01", "400"},
-		"headers-padding":     {"R9113-6.2-02.01", "RST_STREAM PROTOCOL_ERROR"},
-		"client-push-promise": {"R9114-7.2.5-01.01", accepted},
-		"request-max-push-id": {"R9114-7.2.7-01.01", accepted},
-		"request-cancel-push": {"R9114-7.2.3-01.01", accepted},
+	const reset = "Only a stream reset with QPACK_DECOMPRESSION_FAILED"
+	type check struct{ rule, scenario string }
+	want := map[check]string{
+		{"R9110-5.6.3-01.01", "chunk-extension-bws"}:    "400",
+		{"R9113-6.2-02.01", "headers-padding"}:          "RST_STREAM PROTOCOL_ERROR",
+		{"R9113-8.3.1-02.01", "path-space"}:             "200",
+		{"R9114-4.3.1-01.01", "path-space"}:             "200",
+		{"R9114-7.2.5-01.01", "client-push-promise"}:    accepted,
+		{"R9114-7.2.7-01.01", "request-max-push-id"}:    accepted,
+		{"R9114-7.2.3-01.01", "request-cancel-push"}:    accepted,
+		{"R9204-2.2.3-01.01", "dynamic-index-at-count"}: reset,
+		{"R9204-3.1-01.01", "invalid-static-index"}:     reset,
 	}
 	// RFC 9110 section 6.6.1. The clock-enabled Go origin omits
 	// Date on these 400 responses before dispatch to a handler.
@@ -422,16 +429,17 @@ func checkPackagedViolations(t *testing.T, r verify.Report) {
 		"plus-length", "negative-length", "underscore-length", "invalid-length",
 		"differing-lengths", "differing-length-list",
 	} {
-		want[scenario] = [2]string{"R9110-6.6.1-01.01", "Status 400, Date present false"}
+		want[check{"R9110-6.6.1-01.01", scenario}] = "Status 400, Date present false"
 	}
 	for _, f := range r.Findings {
 		if f.Outcome != "fail" {
 			continue
 		}
-		if want[f.Scenario] != [2]string{f.Rule, f.Observed} {
+		key := check{f.Rule, f.Scenario}
+		if expected, ok := want[key]; !ok || expected != f.Observed {
 			t.Errorf("unexpected sample failure: %+v", f)
 		}
-		delete(want, f.Scenario)
+		delete(want, key)
 	}
 	if len(want) != 0 {
 		t.Errorf("missing sample failures: %v", want)

@@ -35,9 +35,17 @@
     "R9110-5.3-02.01 if-none-match-lines",
     "R9110-5.3-02.01 if-none-match-lines-reversed",
     "R9110-5.6.1-01.01 range-leading-empty",
+    "R9114-4.1-01.01 data-before-headers",
     "R9114-4.1.2-03.01 empty-name",
     "R9114-4.3.1-01.01 path-fragment",
-    "R9114-6.2.3-01.01 unknown-stream"
+    "R9114-6.2.3-01.01 unknown-stream",
+    "R9114-7.1-02.01 missing-payload",
+    "R9114-7.2.3-01.01 request-cancel-push",
+    "R9114-7.2.4-04.02 request-settings",
+    "R9114-7.2.5-01.01 client-push-promise",
+    "R9114-7.2.7-01.01 request-max-push-id",
+    "R9204-2.2.3-01.01 dynamic-index-at-count",
+    "R9204-3.1-01.01 invalid-static-index"
   ],
   "nginx": [
     "R9110-10.2.1-01.01 options",
