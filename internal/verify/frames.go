@@ -61,7 +61,7 @@ func (a audit) invalidFrame(c socket, tc invalidFrame) error {
 	}
 	// The peer may already have closed. Its reply decides the outcome.
 	ping, _ := c.sendPing()
-	op, _, err := c.awaitReply(a, ping, "", 8)
+	op, _, err := c.awaitReply(a, ping, 8)
 	if err == nil && op == ws.OpPong {
 		a.check(tc.id, tc.want, "Matching Pong after the invalid frame", false)
 		return nil

@@ -1416,7 +1416,7 @@ func TestRepeatedWebSocketGreetings(t *testing.T) {
 
 // RFC 6455 sections 5.5.3 and 8.1. A peer can process control
 // frames before it finishes decoding a text message.
-func TestWebSocketGreetingThenPong(t *testing.T) {
+func TestWebSocketPongBetweenGreetingFragments(t *testing.T) {
 	r := websocketReply(t, func(c net.Conn) {
 		if wsutil.WriteServerText(c, []byte("welcome")) != nil {
 			return
@@ -1426,7 +1426,9 @@ func TestWebSocketGreetingThenPong(t *testing.T) {
 		}
 		if frame, ok := readFixtureFrame(c); ok && frame.Header.OpCode == ws.OpPing {
 			var reply bytes.Buffer
+			_ = ws.WriteFrame(&reply, ws.NewFrame(ws.OpText, false, []byte("wel")))
 			_ = ws.WriteFrame(&reply, ws.NewPongFrame(frame.Payload))
+			_ = ws.WriteFrame(&reply, ws.NewFrame(ws.OpContinuation, true, []byte("come")))
 			_ = ws.WriteFrame(&reply, ws.NewCloseFrame(ws.NewCloseFrameBody(1007, "")))
 			_, _ = c.Write(reply.Bytes())
 			_, _ = readFixtureFrame(c)
@@ -1448,7 +1450,9 @@ func TestWebSocketPongWithoutTextVerdict(t *testing.T) {
 			waitForClientClose(t, c)
 		}
 	})
-	expectCoverageGap(t, r, "R6455-8.1-01.01", "unobservable")
+	for _, scenario := range []string{"6.3.1", "6.3.2"} {
+		expectScenarioGap(t, r, "R6455-8.1-01.01", scenario, "unobservable")
+	}
 	for _, f := range r.Findings {
 		if f.Rule == "R6455-8.1-01.01" {
 			t.Errorf("unexpected verdict after Pong alone: %s", f.Outcome)
@@ -1488,10 +1492,108 @@ func TestChangedEchoDiagnostic(t *testing.T) {
 		waitForClientClose(t, c)
 	})
 	for _, g := range r.Gaps {
-		if g.Rule == "R6455-5.4-01.02" && g.State == "blocked" && strings.Contains(g.Reason, "echo content changed") &&
+		if g.Rule == "R6455-5.4-01.02" && g.State == "blocked" && strings.Contains(g.Reason, "last unmatched text") &&
 			strings.Contains(g.Reason, "you said\\n") && !strings.Contains(g.Reason, "welcome") && len(g.Reason) < 300 {
 			return
 		}
 	}
 	t.Fatal("expected a bounded preview of the last unmatched text")
+}
+
+func expectScenarioGap(t *testing.T, r Report, rule, scenario, state string) string {
+	t.Helper()
+	for _, g := range r.Gaps {
+		if g.Rule == rule && g.State == state && strings.HasPrefix(g.Reason, scenario+" - ") {
+			return g.Reason
+		}
+	}
+	t.Fatalf("no %s gap for %s on %s", state, rule, scenario)
+	return ""
+}
+
+// RFC 6455 section 8.1. Silence cannot establish rejection or acceptance.
+func TestSilentExtendedConnect(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	handler := func(w http.ResponseWriter, q *http.Request) {
+		w.WriteHeader(200)
+		w.(http.Flusher).Flush()
+		rw := echoStream{q.Body, w}
+		data, op, err := wsutil.ReadClientData(rw)
+		if errors.Is(err, wsutil.ErrInvalidUTF8) {
+			_, _ = io.Copy(io.Discard, q.Body)
+		} else if err == nil {
+			_ = wsutil.WriteServerMessage(rw, op, data)
+		}
+	}
+	for _, protocol := range []string{"HTTP/2", "HTTP/3"} {
+		t.Run(protocol, func(t *testing.T) {
+			var target contracts.Target
+			var opt Options
+			if protocol == "HTTP/2" {
+				target, opt = http2Fixture(t, "websocket", true, handler)
+			} else {
+				target, opt = http3Fixture(t, "websocket", handler)
+			}
+			target.Suites["websocket"][0].Mode = "extended-connect"
+			opt.Timeout = 400 * time.Millisecond
+			r := evaluate(t, target, opt)
+			for _, scenario := range []string{"6.3.1", "6.3.2"} {
+				expectScenarioGap(t, r, "R6455-8.1-01.01", scenario, "unobservable")
+			}
+		})
+	}
+}
+
+// RFC 6455 sections 7.1.7 and 8.1. EOF is evidence even on the last allowed read.
+func TestWebSocketEOFAtFrameLimit(t *testing.T) {
+	r := websocketReply(t, func(c net.Conn) {
+		if data, _ := readFixtureMessage(c); string(data) != invalidText {
+			return
+		}
+		_, _ = readFixtureFrame(c)
+		for range 127 {
+			if wsutil.WriteServerText(c, []byte("hi")) != nil {
+				return
+			}
+		}
+	})
+	for _, scenario := range []string{"6.3.1", "6.3.2"} {
+		expectRule(t, r, "R6455-8.1-01.01", scenario, "pass")
+	}
+}
+
+func TestUnmatchedTextReason(t *testing.T) {
+	for _, tc := range []struct {
+		end      string
+		messages int
+		want     string
+	}{
+		{"EOF", 1, "EOF"},
+		{"Close", 1, "inconclusive Close 1000"},
+		{"limit", 128, "frame limit"},
+	} {
+		t.Run(tc.end, func(t *testing.T) {
+			r := websocketReply(t, unmatchedText(tc.messages, tc.end == "Close"))
+			reason := expectScenarioGap(t, r, "R6455-5.4-01.02", "6.2.3", "blocked")
+			if !strings.Contains(reason, tc.want) || !strings.Contains(reason, `last unmatched text "welcome"`) || strings.Contains(reason, "echo content changed") {
+				t.Errorf("unexpected diagnostic %q", reason)
+			}
+		})
+	}
+}
+
+func unmatchedText(messages int, closeNormally bool) func(net.Conn) {
+	return func(c net.Conn) {
+		data, fragmented := readFixtureMessage(c)
+		if !fragmented || string(data) != validText {
+			return
+		}
+		for range messages {
+			_ = wsutil.WriteServerText(c, []byte("welcome"))
+		}
+		if closeNormally {
+			_ = ws.WriteFrame(c, ws.NewCloseFrame(ws.NewCloseFrameBody(1000, "")))
+			_, _ = readFixtureFrame(c)
+		}
+	}
 }

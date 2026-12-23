@@ -445,7 +445,7 @@ func (r *Report) checkOptions(ctx context.Context, o Options, i int, j contracts
 func (r *Report) nonPersistentResponse(i int, j contracts.Job, reply observation) {
 	b := audit{r, i, "nonpersistent", "GET without a close option on a nonpersistent fixture"}
 	if !reply.transportEOF() || !reply.delimited("GET") || !reply.echoesIdentity(j) {
-		b.block("R9112-9.3-03.01", "Could not confirm nonpersistent control exchange")
+		b.incompleteResponse("R9112-9.3-03.01", reply, "Could not confirm nonpersistent control exchange")
 		return
 	}
 	signals := slices.Contains(list(reply.fields, "Connection"), "close")

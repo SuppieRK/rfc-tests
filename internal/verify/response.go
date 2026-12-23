@@ -388,17 +388,15 @@ func (a audit) dateFormat(name string, fields http.Header) {
 		a.check("R9110-5.6.7-01.01", "IMF-fixdate", seen, valid)
 		// Obsolete RFC 850 dates have a different spacing pattern.
 		if strings.HasSuffix(d, "GMT") && !strings.Contains(d, "-") {
-			a.check("R9110-5.6.7-01.02", "No additional whitespace in date", seen, validDateSpacing(d))
+			a.check("R9110-5.6.7-01.02", "No additional whitespace in date", seen, strings.Count(d, " ") <= 5 && !extraDateSpace.MatchString(d))
 		}
 	}
 }
 
-// RFC 9110 section 5.6.7. IMF-fixdate has five single SP separators.
-// A wrong token width is a format error, not evidence of extra whitespace.
-func validDateSpacing(value string) bool {
-	return !strings.ContainsAny(value, "\t\r\n") && !strings.Contains(value, "  ") &&
-		strings.Count(value, " ") <= 5 && !strings.Contains(value, " :") && !strings.Contains(value, ": ")
-}
+// RFC 9110 section 5.6.7. Look for misplaced whitespace separately
+// from missing fields or incorrect token widths. Only the hour can
+// follow a numeric field across SP, and it must end at a colon.
+var extraDateSpace = regexp.MustCompile(`[\t\r\n]|  | [,:]|: |[A-Za-z] [A-Za-z]|[0-9] [0-9]+ `)
 
 // RFC 9110 section 5.6.7. HTTP dates have whole-second precision.
 // Go cannot represent :60, so reserve the instant immediately before

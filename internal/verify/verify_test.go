@@ -307,6 +307,8 @@ func tlsReply(q *http.Request) string {
 		return ok + "Content-Length: 10\r\n\r\n"
 	case q.Header.Get("If-None-Match") == "*":
 		return "HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n"
+	case q.URL.Path == "/undelimited":
+		return ok + "\r\n" + identity
 	case q.URL.Path == "/uncertain" && q.Method == "OPTIONS":
 		return ok + "\r\npartial"
 	case q.URL.Path == "/chunked":
@@ -346,5 +348,30 @@ func TestMissingStatusSpace(t *testing.T) {
 	expectRule(t, r, statusLine, "head", "fail")
 	if r.ExitCode() != 1 {
 		t.Fatal(r)
+	}
+}
+
+// RFC 9112 section 9.8. Bare TLS EOF alone cannot delimit a response.
+func TestTLSClosureWithoutBodyBoundary(t *testing.T) {
+	s := httptest.NewTLSServer(closeCoded(withoutTLSAlert(t)))
+	defer s.Close()
+	target := fixture(t, s, "/undelimited")
+	target.Suites["http1"][0].NonPersistent = true
+	opt := trustServer(t, s, &target.Endpoints[0], "http/1.1")
+	r := evaluate(t, target, opt)
+	for _, tc := range []struct{ rule, scenario string }{
+		{"R9112-6.3-11.01", "get"},
+		{"R9110-6.1-01.02", "get"},
+		{"R9112-9.3-03.01", "nonpersistent"},
+		{"R9112-9.6-02.01", "request-after-close"},
+		{"R9112-9.6-02.02", "request-after-close"},
+		{"R9112-9.3-02.04", "request-after-http10"},
+	} {
+		expectScenarioGap(t, r, tc.rule, tc.scenario, "unobservable")
+	}
+	for _, g := range r.Gaps {
+		if g.State == "blocked" {
+			t.Errorf("%s blocked: %s", g.Rule, g.Reason)
+		}
 	}
 }

@@ -74,6 +74,10 @@ func websocket(w http.ResponseWriter, q *http.Request) {
 		if err := c.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
 			return
 		}
+		// RFC 6455 section 5.5.3 permits an unsolicited heartbeat.
+		if ws.WriteFrame(c, ws.NewPongFrame([]byte("ready"))) != nil {
+			return
+		}
 		echoSocket(c)
 		if tcp, ok := c.(*net.TCPConn); ok {
 			if err := tcp.CloseWrite(); err == nil {

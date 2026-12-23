@@ -177,7 +177,7 @@ func (a audit) headRange(ctx context.Context, o Options, j contracts.Job, head h
 	case span != "" && span != head.Get(contentRange):
 		a.check(id, want, seen, false)
 	case before != "" && after != "" && before != after:
-		a.r.gap(a.i, id, "unobservable", "HEAD length changed without an attributable range response")
+		a.r.gap(a.i, id, "unobservable", a.scenario+" - HEAD length changed without an attributable range response")
 	default:
 		a.check(id, want, seen, true)
 	}

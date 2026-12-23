@@ -138,7 +138,7 @@ func (a audit) followedClosure(id string, f followed) {
 	closed, known := f.closed()
 	switch {
 	case !known:
-		a.block(id, "Closure after the response not established")
+		a.incompleteResponse(id, f.observation, "Closure after the response not established")
 	case closed:
 		a.check(id, want, strconv.Itoa(f.code)+" and transport end", true)
 	default:
@@ -164,7 +164,7 @@ func (r *Report) checkClosedReuse(ctx context.Context, o Options, i int, j contr
 func (a audit) followedReuse(id string, f followed) {
 	closed, known := f.closed()
 	if !known {
-		a.block(id, "Neither closure nor a later response was observed")
+		a.incompleteResponse(id, f.observation, "Neither closure nor a later response was observed")
 		return
 	}
 	seen := "Transport end without a later response"
@@ -190,7 +190,7 @@ func (r *Report) checkFraming(ctx context.Context, o Options, i int, j contracts
 	old.followedClosure(codedLegacyCloseRule, x)
 	switch {
 	case !x.answered():
-		old.block(codedLegacyRule, noCompleteResponse)
+		old.incompleteResponse(codedLegacyRule, x.observation, noCompleteResponse)
 	case x.code == http.StatusBadRequest:
 		old.check(codedLegacyRule, "Treat the framing as faulty", "400", true)
 	default:
@@ -212,8 +212,8 @@ func (r *Report) checkUnfinishedCoding(ctx context.Context, o Options, i int, j 
 		a := audit{r, i, tc.name, "Request with Transfer-Encoding: " + tc.coding}
 		x := o.follow(ctx, j, head+"Transfer-Encoding: "+tc.coding+"\r\n\r\n")
 		if !x.answered() {
-			a.block(unfinishedCodingRule, noCompleteResponse)
-			a.block(unfinishedCloseRule, noCompleteResponse)
+			a.incompleteResponse(unfinishedCodingRule, x.observation, noCompleteResponse)
+			a.incompleteResponse(unfinishedCloseRule, x.observation, noCompleteResponse)
 			continue
 		}
 		// Section 6.1 recommends 501 for an unknown coding and section 6.3
@@ -257,7 +257,7 @@ func (r *Report) checkLengths(ctx context.Context, o Options, i int, j contracts
 		case known && x.code >= 400 && x.code < 500:
 			a.check(invalidLengthRule, want, strconv.Itoa(x.code)+", connection closed "+strconv.FormatBool(closed), closed)
 		default:
-			a.block(invalidLengthRule, "Cannot establish rejection and closure")
+			a.incompleteResponse(invalidLengthRule, x.observation, "Cannot establish rejection and closure")
 		}
 	}
 }

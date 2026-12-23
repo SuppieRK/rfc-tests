@@ -47,7 +47,13 @@ func (f *fileChecks) audit(scenario, evidence string) audit {
 func (f *fileChecks) get(ctx context.Context, a audit, extra ...wireField) observation {
 	x := a.fileRequest(ctx, f.options, f.job, "GET", extra...)
 	if x.err == nil && x.code == 304 {
-		a.notModified(f.job, f.control, x)
+		a.fileResponse(x)
+		if slices.ContainsFunc(extra, func(field wireField) bool { return strings.HasPrefix(field.name, "if-") }) {
+			a.conditionalLength(f.job, f.control, x)
+		}
+		if comparableRepresentation(f.control, x) {
+			a.requiredMetadata(f.control, x)
+		}
 	}
 	return x
 }
@@ -135,10 +141,8 @@ func validatorsChanged(get, x observation) bool {
 	return false
 }
 
-// RFC 9110 sections 8.6 and 15.4.5 apply to every 304, regardless of
-// which precondition selected it.
-func (a audit) notModified(j contracts.Job, get, x observation) {
-	a.fileResponse(x)
+// RFC 9110 section 8.6. Range alone does not make a GET conditional.
+func (a audit) conditionalLength(j contracts.Job, get, x observation) {
 	if !comparableRepresentation(get, x) {
 		a.block("R9110-8.6-04.02", "GET and 304 representation metadata differ")
 		return
@@ -148,7 +152,6 @@ func (a audit) notModified(j contracts.Job, get, x observation) {
 		n, err := strconv.ParseUint(cl, 10, 64)
 		a.check("R9110-8.6-04.02", fmt.Sprintf("Corresponding GET length %d", expected), cl, err == nil && n == uint64(expected))
 	}
-	a.requiredMetadata(get, x)
 }
 
 func differentTag(current string) string {

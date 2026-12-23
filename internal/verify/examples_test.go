@@ -29,6 +29,13 @@ func recordNegativeExamples(t *testing.T, r Report) {
 // Partial runs with -run need only the cases under development.
 // scripts/validate.sh requires evidence for the entire published catalog.
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "-m" && os.Getenv("RFC_TESTS_TOOL_FIXTURE") != "" {
+		if err := disconnectedClient(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	code := m.Run()
 	if code == 0 && os.Getenv("RFC_TESTS_REQUIRE_NEGATIVES") == "1" {
 		code = checkNegativeExamples()

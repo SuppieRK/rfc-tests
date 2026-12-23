@@ -96,9 +96,13 @@ jobs:
           - server: websockets
             target: websocket
           - server: nginx-http2
+            origin: nginx
+            tls: true
             target: http2
             protocol: HTTP/2
           - server: nginx-http3
+            origin: nginx
+            tls: true
             target: http3
             protocol: HTTP/3
     env:
@@ -114,7 +118,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Prepare a temporary certificate for nginx
-        if: startsWith(matrix.server, 'nginx-')
+        if: matrix.tls
         run: |
           mkdir -p "$RUNNER_TEMP/trust"
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=app.example.test \
@@ -125,7 +129,7 @@ jobs:
           echo "COMPOSE_FILE=check.yaml:testdata/servers/nginx-tls.yaml" >> "$GITHUB_ENV"
       - name: Build isolated images
         env:
-          ORIGIN: ${{ startsWith(matrix.server, 'nginx-') && 'nginx' || matrix.server }}
+          ORIGIN: ${{ matrix.origin || matrix.server }}
           STAGE: ${{ matrix.target == 'websocket' && 'validator' || 'http-only' }}
         run: |
           docker build --platform linux/amd64 --target "$STAGE" -t "$VALIDATOR_IMAGE" .

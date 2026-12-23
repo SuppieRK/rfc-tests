@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -49,6 +50,7 @@ type socket struct {
 	key         string
 	upstream    io.ReadWriter
 	frameNumber int
+	lastText    string
 }
 
 // RFC 8441 section 5 and RFC 9220 section 3. Only a final 2xx
@@ -148,50 +150,69 @@ func peerStoppedReading(err error) bool {
 	return ok && e.Remote || connectionReset(err) || errors.Is(err, syscall.EPIPE) || errors.Is(err, io.ErrClosedPipe)
 }
 
+type replyMode uint8
+
+const (
+	waitClose replyMode = iota
+	waitPong
+	waitEcho
+	waitRejection
+)
+
+type replyTarget struct {
+	mode  replyMode
+	nonce string
+}
+
 // RFC 6455 section 5.5.3. Keep the payload before send masks it in place.
-func (c socket) sendPing() (string, error) {
+func (c socket) sendPing() (replyTarget, error) {
 	var nonce [8]byte
 	rand.Read(nonce[:])
-	ping := string(nonce[:])
+	ping := replyTarget{mode: waitPong, nonce: string(nonce[:])}
 	return ping, c.send(ws.OpPing, true, nonce[:])
 }
 
 // RFC 6455 sections 5.5 and 5.6. A greeting is independent of the
 // requested echo or Pong. Keep the connection's read deadline and frame cap.
-func (c *socket) awaitReply(a audit, ping, echo string, limit int) (ws.OpCode, []byte, error) {
+func (c *socket) awaitReply(a audit, target replyTarget, limit int) (ws.OpCode, []byte, error) {
 	// Keep the original frames for one bounded message. Forward the
 	// matching reply to Autobahn verbatim, including during closure.
 	var pending bytes.Buffer
 	if c.upstream == nil {
-		return c.matchReply(a, ping, echo, limit, &pending)
+		return c.matchReply(a, target, limit, nil)
 	}
-	reader := c.Reader
-	c.Reader = io.TeeReader(reader, &pending)
-	op, data, err := c.matchReply(a, ping, echo, limit, &pending)
-	c.Reader = reader
-	if _, writeErr := pending.WriteTo(c.upstream); writeErr != nil {
-		return 0, nil, writeErr
-	}
-	return op, data, err
-}
-
-func (c *socket) matchReply(a audit, ping, echo string, limit int, pending *bytes.Buffer) (ws.OpCode, []byte, error) {
-	var lastText string
-	for range limit {
-		op, data, err := c.receive(a, ping)
-		if err == nil && !matchesReply(op, data, echo) {
-			if op == ws.OpText && echo == validText {
-				lastText = textPreview(data)
-			}
-			pending.Reset()
-			continue
-		}
-		if err != nil && lastText != "" {
-			return 0, nil, fmt.Errorf("echo content changed, last text received %s", lastText)
-		}
+	op, data, err := c.matchReply(a, target, limit, &pending)
+	if err != nil {
 		return op, data, err
 	}
-	return 0, nil, fmt.Errorf("no attributable reply within %d messages", limit)
+	if _, writeErr := pending.WriteTo(c.upstream); writeErr != nil {
+		a.block("Autobahn", "Forwarding origin reply failed: "+writeErr.Error())
+		c.upstream = nil
+	}
+	return op, data, nil
+}
+
+func (c *socket) matchReply(a audit, target replyTarget, limit int, pending *bytes.Buffer) (ws.OpCode, []byte, error) {
+	for range limit {
+		op, data, err := c.receive(a, target, pending)
+		if err != nil || target.matches(op, data) {
+			return op, data, err
+		}
+		if op == ws.OpText && target.mode == waitEcho {
+			c.lastText = textPreview(data)
+		}
+		if pending != nil {
+			pending.Reset()
+		}
+	}
+	return 0, nil, fmt.Errorf("%w after %d messages", errSocketFrameLimit, limit)
+}
+
+func (c socket) echoDiagnostic(err error) error {
+	if err == nil || c.lastText == "" {
+		return err
+	}
+	return fmt.Errorf("%w, last unmatched text %s", err, c.lastText)
 }
 
 func textPreview(data []byte) string {
@@ -202,23 +223,34 @@ func textPreview(data []byte) string {
 	return strconv.QuoteToASCII(string(data))
 }
 
-func matchesReply(op ws.OpCode, data []byte, echo string) bool {
-	if op == ws.OpClose || (op == ws.OpPong && echo == "") {
+func (target replyTarget) matches(op ws.OpCode, data []byte) bool {
+	if op == ws.OpClose {
 		return true
 	}
-	return op == ws.OpText && echo != "" && (string(data) == echo || (echo == validText && !utf8.Valid(data)))
+	switch target.mode {
+	case waitPong:
+		return op == ws.OpPong && string(data) == target.nonce
+	case waitEcho:
+		return op == ws.OpText && (string(data) == validText || !utf8.Valid(data))
+	case waitRejection:
+		return op == ws.OpText && string(data) == invalidText
+	default:
+		return false
+	}
 }
 
+var errSocketFrameLimit = errors.New("WebSocket frame limit reached")
+
 // Reassemble a bounded message, allowing control frames between fragments.
-func (c *socket) receive(a audit, ping string) (ws.OpCode, []byte, error) {
+func (c *socket) receive(a audit, target replyTarget, pending *bytes.Buffer) (ws.OpCode, []byte, error) {
 	var data []byte
 	var first ws.OpCode
 	for c.frameNumber < maxSocketFrames {
-		c.frameNumber++
-		frame, err := c.readFrame(a, c.frameNumber, first != 0, len(data))
+		frame, err := c.readReplyFrame(a, first != 0, len(data), pending)
 		if err != nil {
 			return 0, nil, err
 		}
+		c.frameNumber++
 		h, payload := frame.Header, frame.Payload
 		switch h.OpCode {
 		case ws.OpClose:
@@ -229,7 +261,7 @@ func (c *socket) receive(a audit, ping string) (ws.OpCode, []byte, error) {
 			}
 			continue
 		case ws.OpPong:
-			if ping != "" && string(payload) == ping {
+			if target.matches(ws.OpPong, payload) {
 				return ws.OpPong, payload, nil
 			}
 			continue
@@ -241,7 +273,27 @@ func (c *socket) receive(a audit, ping string) (ws.OpCode, []byte, error) {
 			return first, data, nil
 		}
 	}
-	return 0, nil, errors.New("WebSocket frame limit reached")
+	return 0, nil, errSocketFrameLimit
+}
+
+// RFC 6455 sections 5.4 and 5.5. Keep original message frames for Autobahn.
+// Control traffic belongs to this connection. Close supersedes a partial message.
+func (c socket) readReplyFrame(a audit, fragmented bool, used int, pending *bytes.Buffer) (ws.Frame, error) {
+	var raw bytes.Buffer
+	if pending != nil {
+		c.Reader = io.TeeReader(c.Reader, &raw)
+	}
+	frame, err := c.readFrame(a, c.frameNumber+1, fragmented, used)
+	if err == nil && pending != nil {
+		switch frame.Header.OpCode {
+		case ws.OpPing, ws.OpPong:
+			return frame, nil
+		case ws.OpClose:
+			pending.Reset()
+		}
+		pending.Write(raw.Bytes())
+	}
+	return frame, err
 }
 
 func (c socket) readFrame(frame audit, number int, fragmented bool, used int) (ws.Frame, error) {
@@ -313,7 +365,7 @@ func (r *Report) ping(ctx context.Context, o Options, i int, j contracts.Job) {
 		if err != nil {
 			return err
 		}
-		op, _, err := c.awaitReply(a, ping, "", maxSocketFrames)
+		op, _, err := c.awaitReply(a, ping, maxSocketFrames)
 		if err != nil {
 			return err
 		}
@@ -403,7 +455,7 @@ func (a audit) unfragmentedEcho(ctx context.Context, o Options, j contracts.Job)
 		if err := c.send(ws.OpText, true, []byte(validText)); err != nil {
 			return err
 		}
-		op, data, err := c.awaitReply(a, "", validText, maxSocketFrames)
+		op, data, err := c.awaitReply(a, replyTarget{mode: waitEcho}, maxSocketFrames)
 		if err != nil {
 			return err
 		}
@@ -487,13 +539,13 @@ func (a audit) textCase(c socket, tc textCase, matched bool) error {
 	if tc.reject {
 		return a.invalidTextResponse(c)
 	}
-	op, data, err := c.awaitReply(a, "", validText, maxSocketFrames)
+	op, data, err := c.awaitReply(a, replyTarget{mode: waitEcho}, maxSocketFrames)
 	if err != nil {
-		return err
+		return c.echoDiagnostic(err)
 	}
 	if op == ws.OpClose {
 		_ = c.send(ws.OpClose, true, nil)
-		return a.fragmentClose(data, matched)
+		return c.echoDiagnostic(a.fragmentClose(data, matched))
 	}
 	if sendErr != nil {
 		return sendErr
@@ -527,9 +579,9 @@ func (a audit) fragmentClose(data []byte, matched bool) error {
 func (a audit) invalidTextResponse(c socket) error {
 	// RFC 6455 sections 5.5.3 and 8.1. A Pong can precede text
 	// validation. Only the matching echo contradicts rejection.
-	ping, _ := c.sendPing()
-	op, _, err := c.awaitReply(a, ping, invalidText, maxSocketFrames)
-	if errors.Is(err, net.ErrClosed) || errors.Is(err, context.DeadlineExceeded) || c.frameNumber >= maxSocketFrames && err != nil {
+	_, _ = c.sendPing()
+	op, _, err := c.awaitReply(a, replyTarget{mode: waitRejection}, maxSocketFrames)
+	if errors.Is(err, net.ErrClosed) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, errSocketFrameLimit) {
 		a.r.gap(a.i, rejectInvalidUTF8, "unobservable", a.scenario+" - No matching echo or connection end within the observation limit")
 		return nil
 	}
@@ -552,7 +604,7 @@ func (a audit) failedConnection(c socket, id, want string, op ws.OpCode, err err
 		// The peer may already have closed. Read its stream end either way.
 		_ = c.send(ws.OpClose, true, nil)
 		a.evidence += ", after Close"
-		_, _, err = c.receive(a, "")
+		_, _, err = c.receive(a, replyTarget{mode: waitClose}, nil)
 	}
 	end := a.reset(err)
 	if errors.Is(err, io.EOF) {
@@ -572,7 +624,7 @@ func (a audit) closeHandshake(c socket) error {
 	}
 	a.evidence += ", after Close"
 	// RFC 6455 section 5.5.1. The peer may finish a message first.
-	op, _, err := c.awaitReply(a, "", "", maxSocketFrames)
+	op, _, err := c.awaitReply(a, replyTarget{mode: waitClose}, maxSocketFrames)
 	if err != nil && !errors.Is(err, io.EOF) {
 		a.block("R6455-5.5.1-03.01", err.Error())
 		return nil

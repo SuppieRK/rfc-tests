@@ -268,17 +268,23 @@ func (x observation) ended(method string) bool {
 	return (x.transportEOF() || x.end == tcpReset) && x.delimited(method)
 }
 
-func (a audit) closure(id string, x observation, method string) {
-	if x.end == bareTLS && !x.delimited(method) {
+// RFC 9112 section 9.8. A TLS close without an alert leaves the
+// boundary uncertain. Keep connection errors and timeouts blocked.
+func (a audit) incompleteResponse(id string, x observation, reason string) {
+	if x.end == bareTLS && x.err == nil && x.code >= 200 && !x.delimited("GET") {
 		a.r.gap(a.i, id, "unobservable", a.scenario+" - TCP EOF without a TLS alert cannot delimit this response")
 		return
 	}
+	a.block(id, reason)
+}
+
+func (a audit) closure(id string, x observation, method string) {
 	if !x.ended(method) {
 		reason := string(x.end)
 		if reason == "" && x.err != nil {
 			reason = x.err.Error()
 		}
-		a.block(id, "Closure after the response not established: "+reason)
+		a.incompleteResponse(id, x, "Closure after the response not established: "+reason)
 		return
 	}
 	a.check(id, "Connection closes after the response", string(x.end), true)
