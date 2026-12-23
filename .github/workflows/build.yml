@@ -206,9 +206,29 @@ jobs:
       - if: always()
         run: docker compose down -v
 
+  samples:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check Spring Boot and FastAPI with the README target
+        run: |
+          docker build --platform linux/amd64 -t rfc-tests-validator .
+          bash scripts/check-samples.sh sample-coverage
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sample-coverage
+          path: |
+            sample-coverage/*.xml
+            sample-coverage/classes/
+          if-no-files-found: error
+          retention-days: 1
+
   sonarqube:
     name: SonarQube
-    needs: test
+    needs: [test, samples]
     # Fork pull requests can run all tests without an OIDC token.
     if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
@@ -223,6 +243,10 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: go-coverage
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sample-coverage
+          path: ${{ runner.temp }}/sample-coverage
       - name: Cache SonarQube packages
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -240,6 +264,10 @@ jobs:
             -Dsonar.projectKey=${{ steps.auth.outputs.project-key }}
             -Dsonar.qualitygate.wait=true
             -Dsonar.go.coverage.reportPaths=coverage.out
+            -Dsonar.python.version=3.15
+            -Dsonar.python.coverage.reportPaths=${{ runner.temp }}/sample-coverage/fastapi.xml
+            -Dsonar.java.binaries=${{ runner.temp }}/sample-coverage/classes
+            -Dsonar.coverage.jacoco.xmlReportPaths=${{ runner.temp }}/sample-coverage/spring-boot.xml
             -Dsonar.sources=.
             -Dsonar.tests=.
             -Dsonar.test.inclusions=**/*_test.go
@@ -247,7 +275,7 @@ jobs:
 
   publish:
     if: inputs.publish && github.ref == 'refs/heads/main' && github.repository == 'SuppieRK/rfc-tests'
-    needs: [test, compatibility]
+    needs: [test, compatibility, samples]
     runs-on: ubuntu-latest
     permissions:
       contents: write
