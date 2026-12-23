@@ -86,7 +86,7 @@ func (opt Options) readiness(ctx context.Context, j contracts.Job, sample *excha
 }
 
 func (s Scope) multiplexedReadiness(j contracts.Job, x *exchange, err error) (Scope, bool) {
-	if err != nil && (len(x.sections) > 0 || x.oversized || x.firstFrame != "" && x.firstFrame != "SETTINGS") {
+	if err != nil && (len(x.sections) > 0 || x.observedServerFrames2() || x.oversized || x.firstFrame != "" && x.firstFrame != "SETTINGS") {
 		s.Gate = "ready"
 		s.Reason = "Received protocol evidence, identity unavailable"
 		s.Observed = &x.protocol

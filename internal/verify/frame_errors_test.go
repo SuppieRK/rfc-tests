@@ -653,3 +653,33 @@ func bothWindowsUpdated(f *http2.Framer) bool {
 
 	return connection && stream
 }
+
+// RFC 9113 sections 6.7 and 6.9. A peer can leave the connection open
+// after completing the response with newly granted flow credit.
+func TestResumedResponseOnOpenConnection(t *testing.T) {
+	r := frameErrorOrigin(t, func(f *http2.Framer, p [8]byte) error {
+		if err := replyToPings(f, p); err != nil {
+			return err
+		}
+		if !bothWindowsUpdated(f) {
+			return nil
+		}
+		if err := f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndHeaders: true, BlockFragment: []byte{0x88}}); err != nil {
+			return err
+		}
+		if err := f.WriteData(1, true, []byte("body")); err != nil {
+			return err
+		}
+		fr, _ := f.ReadFrame()
+		if ping, ok := fr.(*http2.PingFrame); ok && !ping.IsAck() {
+			if err := f.WritePing(true, ping.Data); err != nil {
+				return err
+			}
+			_, _ = f.ReadFrame()
+		}
+		return nil
+	})
+	expectRule(t, r, "R9113-5.1-03.01", "data-after-end", "fail")
+	expectRule(t, r, "R9113-8.1-03.01", "trailers-without-end", "fail")
+	expectScenarioGap(t, r, "R9113-6.9.1-01.01", "window-overflow-stream", "unobservable")
+}

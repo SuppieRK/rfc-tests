@@ -375,12 +375,14 @@ func (o Options) dialHTTP3(ctx context.Context, j contracts.Job) (*quic.Conn, er
 
 // RFC 9114 sections 7.2.7 and 7.2.8. These restrictions apply on control and response streams.
 type serverFrames3 struct {
-	maxPush      bool
-	reservedType uint64
+	maxPush, pushPromise bool
+	reservedType         uint64
 }
 
 func (s *serverFrames3) record(kind uint64) {
 	switch kind {
+	case 5: // RFC 9114 sections 7.2.5 and 7.2.7. No MAX_PUSH_ID was sent.
+		s.pushPromise = true
 	case 13:
 		s.maxPush = true
 	case 2, 6, 8, 9:
@@ -395,6 +397,9 @@ func (s serverFrames3) check(a audit, complete bool) {
 			seen = fmt.Sprintf("Frame type 0x%x", s.reservedType)
 		}
 		a.check("R9114-7.2.8-02.01", "No HTTP/2-only frame types", seen, s.reservedType == 0)
+	}
+	if complete || s.pushPromise {
+		a.check("R9114-7.2.5-03.01", "No PUSH_PROMISE before MAX_PUSH_ID", fmt.Sprintf("PUSH_PROMISE observed: %t", s.pushPromise), !s.pushPromise)
 	}
 	if complete || s.maxPush {
 		a.check("R9114-7.2.7-02.01", "No server MAX_PUSH_ID", fmt.Sprintf("MAX_PUSH_ID observed: %t", s.maxPush), !s.maxPush)

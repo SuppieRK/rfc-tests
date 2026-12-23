@@ -486,3 +486,11 @@ func TestServerPushFramePlacement3(t *testing.T) {
 	expectRule(t, r, "R9114-7.2.3-02.01", "get", "fail")
 	expectRule(t, r, "R9114-7.2.5-02.01", "control-stream", "fail")
 }
+
+// RFC 9114 sections 7.2.5 and 7.2.7. This client never grants a push ID.
+// Even push ID zero is unavailable.
+func TestServerPushDisabled3(t *testing.T) {
+	r := frameOriginTail3(t, http3.ErrCodeGeneralProtocolError, []byte{0, 4, 0}, []byte{5, 6, 0, 0, 0, 0xd1, 0xd7, 0xc1})
+	expectRule(t, r, "R9114-7.2.5-03.01", "get", "fail")
+	expectRule(t, r, "R9114-7.2.3-02.01", "get", "pass")
+}

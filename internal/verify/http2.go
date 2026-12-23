@@ -167,29 +167,66 @@ type response2 struct {
 
 // Retain preface evidence even if it arrives after the response body.
 func (x *response2) nextFrame() (http2.Frame, error) {
-	frame, err := readFrame(x.frames)
+	header, err := x.frames.ReadFrameHeader()
 	if err != nil {
-		// The framer wraps ErrFrameTooLarge for an HTTP/1.1 reply.
-		// Only the bare error is evidence of an oversized HTTP/2 frame.
+		// RFC 9113 section 4.3. The framer enforces field block order
+		// when reading the next header, before decoding its payload.
+		if _, ok := errors.AsType[http2.ConnectionError](err); ok {
+			x.faultRule = "R9113-4.3-02.01"
+			x.faultDetail = fmt.Sprintf("Unexpected %s on stream %d", header.Type, header.StreamID)
+		}
+		// An HTTP/1.x response can look like an oversized frame.
 		x.oversized = errors.Unwrap(err) == nil && errors.Is(err, http2.ErrFrameTooLarge)
+		return nil, err
+	}
+	if wrongStream2(header) {
+		x.faultRule = "R9113-5.1-04.01"
+		x.faultDetail = fmt.Sprintf("%s on stream %d", header.Type, header.StreamID)
+		return nil, errors.New(x.faultDetail)
+	}
+	frame, err := x.frames.ReadFrameForHeader(header)
+	if err != nil {
+		x.rejected(header, err)
+		return nil, err
+	}
+	if _, ok := frame.(*http2.PushPromiseFrame); ok {
+		x.serverPush = true
 	} else if s, ok := frame.(*http2.SettingsFrame); ok {
 		if s.IsAck() {
 			x.ack = true
 		}
 		for i := 0; i < s.NumSettings(); i++ {
-			setting := s.Setting(i)
-			switch setting.ID {
-			case http2.SettingMaxConcurrentStreams:
-				x.maxStreams = setting.Val
-			case http2.SettingHeaderTableSize:
-				x.tableSize = setting.Val
-			case http2.SettingMaxFrameSize:
-				x.maxFrameSize = setting.Val
-			}
+			x.recordSetting(s.Setting(i))
 		}
 	}
-	return frame, err
+	return frame, acknowledge2(x.frames, frame)
 }
+
+// RFC 9113 sections 6.5.2 and 8.4. Keep evidence of an invalid
+// value even when a later setting changes the negotiated limits.
+func (x *response2) recordSetting(s http2.Setting) {
+	switch s.ID {
+	case http2.SettingMaxConcurrentStreams:
+		x.maxStreams = s.Val
+	case http2.SettingHeaderTableSize:
+		x.tableSize = s.Val
+	case http2.SettingMaxFrameSize:
+		x.maxFrameSize = s.Val
+		if x.sizeSetting == nil || !validFrameSize2(s.Val) {
+			x.sizeSetting = &s.Val
+		}
+	case http2.SettingInitialWindowSize:
+		if x.windowSetting == nil || s.Val > 1<<31-1 {
+			x.windowSetting = &s.Val
+		}
+	case http2.SettingEnablePush:
+		if x.pushSetting == nil || s.Val != 0 {
+			x.pushSetting = &s.Val
+		}
+	}
+}
+
+func validFrameSize2(size uint32) bool { return size >= 16384 && size <= 16777215 }
 
 func (x *response2) read() error {
 	for x.count < 128 {
@@ -286,9 +323,8 @@ func (x *response2) headers(v *http2.HeadersFrame) (bool, error) {
 func (x *response2) headerBlock(v *http2.HeadersFrame) ([]byte, error) {
 	block := bytes.Clone(v.HeaderBlockFragment())
 	for more := !v.HeadersEnded(); more; {
-		next, err := x.frames.ReadFrame()
+		next, err := x.nextFrame()
 		if err != nil {
-			x.oversized = errors.Is(err, http2.ErrFrameTooLarge)
 			return nil, err
 		}
 		part, ok := next.(*http2.ContinuationFrame)
@@ -350,6 +386,11 @@ func readFrame(f *http2.Framer) (http2.Frame, error) {
 	if err != nil {
 		return nil, err
 	}
+	return frame, acknowledge2(f, frame)
+}
+
+func acknowledge2(f *http2.Framer, frame http2.Frame) error {
+	var err error
 	switch v := frame.(type) {
 	case *http2.SettingsFrame:
 		if !v.IsAck() {
@@ -360,7 +401,7 @@ func readFrame(f *http2.Framer) (http2.Frame, error) {
 			err = f.WritePing(true, v.Data)
 		}
 	}
-	return frame, err
+	return err
 }
 
 // RFC 8441 section 5. WebSocket bytes can span multiple HTTP/2 DATA frames.
