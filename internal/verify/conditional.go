@@ -295,6 +295,28 @@ type dateControl struct {
 	before, equal int
 }
 
+// RFC 9110 sections 5.6.7 and 13.1.3. A later date distinguishes
+// chronological comparison from matching the Last-Modified string.
+func (f *fileChecks) comparesDates(ctx context.Context, modified time.Time) bool {
+	const id = "R9110-5.6.7-02.01"
+	later := modified.Add(time.Second)
+	if later.Year() > 9999 {
+		return false
+	}
+	date := later.Format(http.TimeFormat)
+	a := f.audit("date-imf", "If-Modified-Since "+date)
+	x := f.get(ctx, a, wireField{ifModifiedSince, date})
+	if x.err != nil {
+		a.block(id, x.err.Error())
+		return false
+	}
+	if x.code != 304 || validatorsChanged(f.control, x) {
+		f.report.gap(f.scope, id, "unobservable", "date-imf - A later date did not confirm chronological comparison")
+		return false
+	}
+	return true
+}
+
 // RFC 9110 section 5.6.7. Compare each obsolete format on both sides
 // of the modification boundary. A local time-zone offset can go either way.
 func (f *fileChecks) dateFormats(ctx context.Context, modified, earlier string, control dateControl) bool {
@@ -309,6 +331,9 @@ func (f *fileChecks) dateFormats(ctx context.Context, modified, earlier string, 
 	// same field returns the known file on the other side of the boundary.
 	date := modified
 	if control.field == ifModifiedSince {
+		if !f.comparesDates(ctx, modifiedAt) {
+			return false
+		}
 		date = earlier
 	}
 	a := f.audit("date-imf", http.CanonicalHeaderKey(control.field)+" "+date)

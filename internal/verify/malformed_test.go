@@ -25,7 +25,8 @@ func TestMalformedRequestsRefused(t *testing.T) {
 			expectRule(t, r, tc.id2, tc.name, "pass")
 		}
 		expectRule(t, r, "R9113-8.1.1-02.01", "missing-path", "pass")
-		if !r.Complete || r.Violations["RFC"] != 0 {
+		expectRule(t, r, "R9113-6.2-02.01", "headers-padding", "fail")
+		if !r.Complete || r.Violations["RFC"] != 1 {
 			t.Fatalf("secure %v, complete %v, violations %v", secure, r.Complete, r.Violations)
 		}
 	}
@@ -274,12 +275,12 @@ func TestResetOnIdleStream(t *testing.T) {
 
 // RFC 9113 sections 8.1.1 and 8.3. A response may precede the stream error.
 func TestTrailerErrorAfterSuccess(t *testing.T) {
-	r := resetOrigin(t, 1)
+	r := resetOrigin(t, http2.ErrCodeProtocol, 1)
 	expectRule(t, r, "R9113-8.3-03.01", "pseudo-trailer", "pass")
 	expectRule(t, r, "R9113-8.1.1-02.01", "pseudo-trailer", "pass")
 }
 
-func resetBeforeAck(f *http2.Framer, streams ...uint32) error {
+func resetBeforeAck(f *http2.Framer, code http2.ErrCode, streams ...uint32) error {
 	for {
 		next, err := f.ReadFrame()
 		if err != nil {
@@ -287,7 +288,7 @@ func resetBeforeAck(f *http2.Framer, streams ...uint32) error {
 		}
 		if ping, ok := next.(*http2.PingFrame); ok && !ping.IsAck() {
 			for _, id := range streams {
-				if err = f.WriteRSTStream(id, http2.ErrCodeProtocol); err != nil {
+				if err = f.WriteRSTStream(id, code); err != nil {
 					return err
 				}
 			}
@@ -318,14 +319,14 @@ func TestRejectionLength(t *testing.T) {
 // RFC 9113 section 6.4. A later reset of stream 1 cannot undo a reset
 // of idle stream 3 observed before the matching PING acknowledgement.
 func TestIdleResetBeforeAck(t *testing.T) {
-	r := resetOrigin(t, 3, 1)
+	r := resetOrigin(t, http2.ErrCodeProtocol, 3, 1)
 	for _, name := range []string{"head", "pseudo-trailer"} {
 		expectRule(t, r, "R9113-6.4-01.01", name, "fail")
 	}
 	expectRule(t, r, "R9113-8.1.1-02.01", "pseudo-trailer", "pass")
 }
 
-func resetOrigin(t *testing.T, streams ...uint32) Report {
+func resetOrigin(t *testing.T, code http2.ErrCode, streams ...uint32) Report {
 	t.Helper()
 	s := wireServer(t, func(f *http2.Framer, _ net.Conn) error {
 		fr, err := f.ReadFrame()
@@ -340,8 +341,15 @@ func resetOrigin(t *testing.T, streams ...uint32) Report {
 		if err = writeWireResponse(f, "valid"); err != nil {
 			return err
 		}
-		return resetBeforeAck(f, streams...)
+		return resetBeforeAck(f, code, streams...)
 	})
 	defer s.Close()
 	return evaluate(t, protocolTarget(t, s, "http2", "HTTP/2"), Options{})
+}
+
+// RFC 9113 section 8.1. A completed response followed by NO_ERROR
+// does not show whether the peer processed the request trailers.
+func TestEarlyResponseStopsReading(t *testing.T) {
+	r := resetOrigin(t, http2.ErrCodeNo, 1)
+	expectScenarioGap(t, r, "R9113-8.3-03.01", "pseudo-trailer", "unobservable")
 }

@@ -4,6 +4,8 @@
     "R9110-13.1.4-01.01 if-match-precedence",
     "R9110-13.1.4-01.02 invalid-if-unmodified-since",
     "R9110-14.2-02.02 head-range",
+    "R9113-5.1-02.01 idle-data",
+    "R9113-6.4-02.02 reset-idle",
     "R9113-8.2.1-03.01 leading-space",
     "R9113-8.2.1-03.01 leading-tab",
     "R9113-8.2.1-03.01 trailing-space",

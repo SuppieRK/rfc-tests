@@ -29,6 +29,9 @@ func TestToleratedInvalidFrames(t *testing.T) {
 	for _, tc := range invalidFrames {
 		expectRule(t, r, tc.id, tc.name, "fail")
 	}
+	for _, name := range []string{"reserved-bit", "reserved-bit-2", "reserved-bit-3"} {
+		expectRule(t, r, "R6455-5.2-02.02", name, "fail")
+	}
 }
 
 // An echo of the invalid frame does not replace the later Pong as evidence.
@@ -146,4 +149,23 @@ func TestCloseReasonRejected(t *testing.T) {
 		return false
 	})
 	expectRule(t, r, "R6455-8.1-01.01", "close-invalid-reason", "pass")
+}
+
+// RFC 6455 section 5.4. This peer accepts complete messages but treats
+// a Ping during a data message as a protocol error.
+func TestPingBetweenFragments(t *testing.T) {
+	r := frameOrigin(t, func(rw io.ReadWriter, f ws.Frame) bool {
+		if f.Header.OpCode == ws.OpText && !f.Header.Fin {
+			next, err := readClientFrame(rw)
+			if err == nil && next.Header.OpCode == ws.OpPing {
+				_ = ws.WriteFrame(rw, ws.NewCloseFrame(ws.NewCloseFrameBody(ws.StatusProtocolError, "")))
+			}
+			return false
+		}
+		if f.Header.OpCode == ws.OpPing {
+			return ws.WriteFrame(rw, ws.NewPongFrame(f.Payload)) == nil
+		}
+		return ws.WriteFrame(rw, f) == nil && f.Header.OpCode != ws.OpClose
+	})
+	expectRule(t, r, "R6455-5.4-03.01", "ping-between-fragments", "fail")
 }

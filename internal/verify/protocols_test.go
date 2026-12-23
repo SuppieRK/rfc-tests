@@ -510,6 +510,7 @@ func TestWebSocketHTTP3(t *testing.T) {
 	target.Suites["websocket"][0].Mode = "extended-connect"
 	r := evaluate(t, target, opt)
 	expectLocalWebSocket(t, r)
+	expectRule(t, r, "R6455-5.4-03.01", "ping-between-fragments", "pass")
 	expectInvalidFramesRejected(t, r)
 	expectRule(t, r, "R8441-5-02.01", "ping", "pass")
 	expectRule(t, r, "R8441-5-04.01", "extended-connect", "pass")
@@ -790,6 +791,30 @@ func replyToPing(f *http2.Framer, mode string) error {
 
 func wireServer(t *testing.T, reply func(*http2.Framer, net.Conn) error) *httptest.Server {
 	t.Helper()
+	return wireServer2(t, reply, nil)
+}
+
+func wireServer2(t *testing.T, reply func(*http2.Framer, net.Conn) error, frames func(*http2.Framer, io.Reader) error) *httptest.Server {
+	t.Helper()
+	return wireOrigin(t, func(f *http2.Framer, c net.Conn, b *bufio.Reader) error {
+		// Request fixtures start with HEADERS. Frame checks first synchronize
+		// with a PING and use a separate connection for each case.
+		h, err := b.Peek(4)
+		if err != nil {
+			return nil
+		}
+		if h[3] != byte(http2.FramePing) {
+			return reply(f, c)
+		}
+		if frames == nil {
+			return nil
+		}
+		return frames(f, b)
+	})
+}
+
+func wireOrigin(t *testing.T, serve func(*http2.Framer, net.Conn, *bufio.Reader) error) *httptest.Server {
+	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		c, b, err := w.(http.Hijacker).Hijack()
 		if err != nil {
@@ -805,7 +830,8 @@ func wireServer(t *testing.T, reply func(*http2.Framer, net.Conn) error) *httpte
 		if _, err = f.ReadFrame(); err != nil {
 			return
 		}
-		if err := reply(f, c); err != nil {
+		err = serve(f, c, b.Reader)
+		if err != nil {
 			t.Error(err)
 		}
 	}))
@@ -1206,7 +1232,7 @@ func TestWebSocketHTTP2StreamEnd(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	for _, streamID := range []uint32{0, 1, 3} {
 		t.Run(fmt.Sprintf("reset-%d", streamID), func(t *testing.T) {
-			s := wireServer(t, func(f *http2.Framer, c net.Conn) error {
+			s := wireOrigin(t, func(f *http2.Framer, c net.Conn, _ *bufio.Reader) error {
 				return endConnectStream(f, c, streamID)
 			})
 			defer s.Close()

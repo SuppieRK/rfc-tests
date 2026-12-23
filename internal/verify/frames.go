@@ -21,9 +21,13 @@ type invalidFrame struct {
 	unmasked       bool
 }
 
+const reservedBitRule = "R6455-5.2-02.02"
+
 var invalidFrames = []invalidFrame{
 	{name: "unmasked-frame", id: "R6455-5.1-01.01", want: "Close the connection on an unmasked frame", op: ws.OpText, unmasked: true},
-	{name: "reserved-bit", id: "R6455-5.2-02.02", want: "Fail the connection on RSV1 without an extension", op: ws.OpText, rsv: ws.Rsv(true, false, false)},
+	{name: "reserved-bit", id: reservedBitRule, want: "Fail the connection on RSV1 without an extension", op: ws.OpText, rsv: ws.Rsv(true, false, false)},
+	{name: "reserved-bit-2", id: reservedBitRule, want: "Fail the connection on RSV2 without an extension", op: ws.OpText, rsv: ws.Rsv(false, true, false)},
+	{name: "reserved-bit-3", id: reservedBitRule, want: "Fail the connection on RSV3 without an extension", op: ws.OpText, rsv: ws.Rsv(false, false, true)},
 	{name: "reserved-data-opcode", id: "R6455-5.2-03.01", want: "Fail the connection on opcode 3", op: 3},
 	{name: "reserved-control-opcode", id: "R6455-5.2-03.01", want: "Fail the connection on opcode 11", op: 11},
 }
@@ -128,4 +132,37 @@ func (a audit) invalidReasonReply(reply, payload []byte) {
 	default:
 		a.r.gap(a.i, rejectInvalidUTF8, "unobservable", a.scenario+" - A different Close does not establish how the reason was processed")
 	}
+}
+
+const interleavedPingRule = "R6455-5.4-03.01"
+
+// RFC 6455 sections 5.4 and 5.5.2. Wait for the matching Pong before
+// finishing the message. An early protocol error is attributable only
+// after the identical single-frame control succeeded.
+func (a audit) interleavedPing(c socket) error {
+	if err := c.send(ws.OpText, false, []byte(validText[:1])); err != nil {
+		return err
+	}
+	ping, err := c.sendPing()
+	if err != nil && !peerStoppedReading(err) {
+		return err
+	}
+	op, data, err := c.awaitReply(a, ping, maxSocketFrames)
+	if err == nil && op == ws.OpPong {
+		if err = c.send(ws.OpContinuation, true, []byte(validText[1:])); err != nil {
+			return err
+		}
+		op, data, err = c.awaitReply(a, replyTarget{mode: waitEcho}, maxSocketFrames)
+	}
+	const want = "Handle a Ping between fragments and preserve the message"
+	switch {
+	case err == nil && op == ws.OpText:
+		a.check(interleavedPingRule, want, "Matching Pong and text echo", true)
+		_ = c.send(ws.OpClose, true, ws.NewCloseFrameBody(ws.StatusNormalClosure, ""))
+	case op == ws.OpClose && len(data) >= 2 && binary.BigEndian.Uint16(data) == 1002:
+		a.check(interleavedPingRule, want, "Protocol error 1002 after the single-frame control succeeded", false)
+	default:
+		a.r.gap(a.i, interleavedPingRule, "unobservable", a.scenario+" - No matching Pong and complete echo")
+	}
+	return nil
 }

@@ -191,6 +191,9 @@ func (a audit) malformedReply(tc malformedRequest, category string, x exchange, 
 		decide = a.recommend
 	}
 	switch {
+	case tc.stoppedBeforeTrailers(x):
+		// RFC 9113 section 8.1 allows an early response without consuming trailers.
+		a.r.gap(a.i, id, "unobservable", a.scenario+" - NO_ERROR after the response does not show whether trailers were read")
 	case x.idleReset != 0 && x.peerError == "":
 		a.r.gap(a.i, id, "unobservable", a.scenario+" - Reset referred to an idle stream")
 	case x.peerError != "" && !slices.Contains(unrelatedErrors, x.peerError):
@@ -202,9 +205,17 @@ func (a audit) malformedReply(tc malformedRequest, category string, x exchange, 
 		a.check(id, want, "400", true)
 	case x.status != 0:
 		a.r.gap(a.i, id, "unobservable", a.scenario+" - Status "+strconv.Itoa(x.status)+" does not reveal why the request was refused")
-	case x.peerError != "" || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || connectionReset(err):
+	case x.peerError != "" || endedWithoutResponse(err):
 		a.r.gap(a.i, id, "unobservable", a.scenario+" - The stream ended without a response or a related error")
 	default:
 		a.block(id, "No response or stream error")
 	}
+}
+
+func (tc malformedRequest) stoppedBeforeTrailers(x exchange) bool {
+	return len(tc.trailers) > 0 && x.requestReset && x.peerError == "NO_ERROR" && x.status >= 200 && x.status < 300
+}
+
+func endedWithoutResponse(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || connectionReset(err)
 }

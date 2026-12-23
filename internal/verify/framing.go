@@ -77,20 +77,33 @@ func (o Options) follow(ctx context.Context, j contracts.Job, a audit, request s
 // RFC 9112 section 4. A numeric token alone cannot establish an HTTP verdict.
 func (a audit) checkedStatus(x observation) observation {
 	for _, m := range x.interim {
-		if !m.validHTTPStatus() {
-			a.check(statusLine, "HTTP interim status line", strconv.QuoteToASCII(m.line), false)
-			x.err = errors.New("invalid interim status line")
+		if !a.recognizeStatus(m) {
+			x.err = errInvalidStatus
 			return x
 		}
 	}
-	if errors.Is(x.err, errInvalidStatus) || (x.err == nil && !x.validHTTPStatus()) {
-		a.check(statusLine, "HTTP status line", strconv.QuoteToASCII(x.line), false)
-		x.err = errInvalidStatus
-	} else if x.err == nil && (x.code < 100 || x.code > 599) {
-		// RFC 9110 section 15. The response is still evidence of reuse.
-		a.check("R9110-15-01.01", "Three digits in 100-599", strconv.Itoa(x.code), false)
+	if errors.Is(x.err, errInvalidStatus) || x.err == nil {
+		if !a.recognizeStatus(x.message) {
+			x.err = errInvalidStatus
+		}
 	}
 	return x
+}
+
+// RFC 9112 section 4. A missing final SP violates the sender grammar
+// but leaves an exact version, SP and three digits unambiguous.
+func (a audit) recognizeStatus(m message) bool {
+	if !m.validHTTPStatus() {
+		a.check(statusLine, "HTTP status line", strconv.QuoteToASCII(m.line), false)
+		if !m.statusCRLF || (m.version != http11 && m.version != "HTTP/1.0") || m.line != m.version+" "+strconv.Itoa(m.code) {
+			return false
+		}
+	}
+	if m.code < 100 || m.code > 599 {
+		// RFC 9110 section 15. The response is still evidence of reuse.
+		a.check("R9110-15-01.01", "Three digits in 100-599", strconv.Itoa(m.code), false)
+	}
+	return true
 }
 
 func (m message) validHTTPStatus() bool {
@@ -189,6 +202,14 @@ func (a audit) followupEvidence(id string, f followed) (closed, known bool) {
 
 func (a audit) followedClosure(id string, f followed) {
 	const want = "Connection closes after the response"
+	// RFC 9112 section 9.6. A second complete final response contradicts
+	// closure but cannot be attributed to a GET we have not sent.
+	if f.unsolicited && f.answered() && f.next.err == nil && f.next.code >= 200 {
+		if _, complete := responseSize(f.next.raw); complete {
+			a.check(id, want, "Additional final response before follow-up GET: "+strconv.Itoa(f.next.code), false)
+			return
+		}
+	}
 	closed, known := a.followupEvidence(id, f)
 	if !known {
 		return

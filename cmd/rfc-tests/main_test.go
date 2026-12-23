@@ -388,16 +388,36 @@ func TestPackagedValidator(t *testing.T) {
 	if err = json.Unmarshal(raw, &r); err != nil {
 		t.Fatal(err)
 	}
-	if r.FailOn != "incomplete" || !r.Complete || r.ExitCode() != 0 || len(r.Scopes) != 15 {
+	if r.FailOn != "incomplete" || !r.Complete || r.ExitCode() != 1 || len(r.Scopes) != 15 {
 		t.Fatalf("incomplete packaged run: %+v", r.Gaps)
 	}
 	checkPackagedSources(t, r)
-	for _, id := range []string{"R9113-6.7-02.01", "R9114-6.2.1-01.02", "R9114-7.2.4-03.01"} {
+	checkPackagedViolations(t, r)
+	for _, id := range []string{"R6455-5.4-03.01", "R9113-6.3-01.01", "R9113-6.7-02.01", "R9114-6.2.1-01.02", "R9114-7.2.4-03.01"} {
 		if !slices.ContainsFunc(r.Findings, func(f verify.Finding) bool { return f.Rule == id && f.Outcome == "pass" }) {
 			t.Errorf("no passing control check for %s", id)
 		}
 	}
 	checkAutobahnCases(t, r)
+}
+
+// RFC 9113 section 6.2 requires a connection error for invalid padding.
+// The pinned Go sample only resets the affected stream.
+func checkPackagedViolations(t *testing.T, r verify.Report) {
+	t.Helper()
+	count := 0
+	for _, f := range r.Findings {
+		if f.Outcome != "fail" {
+			continue
+		}
+		count++
+		if f.Rule != "R9113-6.2-02.01" || f.Scenario != "headers-padding" || f.Observed != "RST_STREAM PROTOCOL_ERROR" {
+			t.Errorf("unexpected sample failure: %+v", f)
+		}
+	}
+	if count != 1 {
+		t.Fatalf("expected one padding failure, got %d", count)
+	}
 }
 
 func checkPackagedSources(t *testing.T, r verify.Report) {
@@ -616,7 +636,7 @@ func TestProtocolCoverageGaps(t *testing.T) {
 		suite string
 		areas []string
 	}{
-		{"http2", []string{"Stream states", "Flow control", "Invalid frame sizes", "HPACK"}},
+		{"http2", []string{"Flow control", "HPACK"}},
 		{"http3", []string{"Invalid streams", "Invalid frames", "GOAWAY", "QPACK", "QUIC stream flow control"}},
 	} {
 		var out, diag bytes.Buffer

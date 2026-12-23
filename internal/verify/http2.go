@@ -146,6 +146,7 @@ type response2 struct {
 	frames       *http2.Framer
 	decoder      *hpack.Decoder
 	limit, count int
+	maxFrameSize uint32
 	request      http2.HeadersFrameParam
 	sent         bool
 	use          func(socket) error
@@ -158,8 +159,15 @@ func (x *response2) nextFrame() (http2.Frame, error) {
 		// The framer wraps ErrFrameTooLarge for an HTTP/1.1 reply.
 		// Only the bare error is evidence of an oversized HTTP/2 frame.
 		x.oversized = errors.Unwrap(err) == nil && errors.Is(err, http2.ErrFrameTooLarge)
-	} else if s, ok := frame.(*http2.SettingsFrame); ok && s.IsAck() {
-		x.ack = true
+	} else if s, ok := frame.(*http2.SettingsFrame); ok {
+		if s.IsAck() {
+			x.ack = true
+		}
+		for i := 0; i < s.NumSettings(); i++ {
+			if setting := s.Setting(i); setting.ID == http2.SettingMaxFrameSize {
+				x.maxFrameSize = setting.Val
+			}
+		}
 	}
 	return frame, err
 }
