@@ -152,26 +152,19 @@ func (a audit) headFields(get, head http.Header) {
 // RFC 9110 section 8.4. Decode in reverse application order. Truncation,
 // unsupported codings and local size limits cannot establish corruption.
 func (a audit) knownContent(x observation, trailers ...wireField) {
-	if x.code < 200 || !x.framedStream() && !x.delimited("GET") {
-		return
-	}
-	content, err := x.content(1 << 20)
-	if err != nil || len(content) > 1<<20 {
-		return
-	}
-	fields := headerFields(x.fields)
-	if content == nil {
-		content = []byte{}
-	}
 	if !x.framedStream() {
 		trailers = x.responseTrailers()
 	}
-	// RFC 9530 sections 2 and 3. An error payload is known even when
-	// the selected representation is unavailable.
 	if x.code != http.StatusOK {
-		a.digests(append(fields, trailers...), content, nil)
+		a.contentDigest(x, trailers)
 		return
 	}
+	content := x.completeContent()
+	if content == nil {
+		return
+	}
+	fields := headerFields(x.fields)
+	var err error
 	a.digests(append(fields, trailers...), content, content)
 	codings := list(x.fields, contentEncoding)
 	for _, coding := range slices.Backward(codings) {
@@ -312,4 +305,31 @@ func sameField(a, b http.Header, name string) bool {
 		}
 	}
 	return a.Get(name) == b.Get(name)
+}
+
+// RFC 9530 section 2. A complete message suffices for Content-Digest.
+// Repr-Digest needs independent evidence of the full representation.
+func (a audit) contentDigest(x observation, trailers []wireField) {
+	if x.fields.Get("Content-Digest") == "" && len(fieldLines(trailers, "content-digest")) == 0 {
+		return
+	}
+	if content := x.completeContent(); content != nil {
+		a.digests(append(headerFields(x.fields), trailers...), content, nil)
+	}
+}
+
+// A nil result means that the full content is unavailable. An empty
+// message still has a digest.
+func (x observation) completeContent() []byte {
+	if x.code < 200 || !x.framedStream() && !x.delimited("GET") {
+		return nil
+	}
+	content, err := x.content(1 << 20)
+	if err != nil || len(content) > 1<<20 {
+		return nil
+	}
+	if content == nil {
+		return []byte{}
+	}
+	return content
 }

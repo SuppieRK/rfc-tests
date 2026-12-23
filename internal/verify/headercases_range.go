@@ -89,6 +89,9 @@ func (f *fileChecks) rangeSpaces(ctx context.Context) {
 	const id = "R9110-14.1.1-03.01"
 	a := f.audit("range-spaces", "GET with Range bytes=0-0 ,\\t2-2")
 	c := f.get(ctx, f.audit("range-spaces-control", "GET with Range bytes=0-0,2-2"), wireField{"range", "bytes=0-0,2-2"})
+	if a.missingResponse(id, c) {
+		return
+	}
 	if c.err != nil || c.code != 206 || validatorsChanged(f.control, c) {
 		a.uncertain(id, "No comparable multi-range response")
 		return
@@ -115,7 +118,7 @@ func (f *fileChecks) moreRangeConditions(ctx context.Context, data []byte) {
 		x := f.get(ctx, a, firstByte, wireField{ifRange, tags[0]})
 		if x.err == nil && !validatorsChanged(f.control, x) && (x.echoesIdentity(f.job) || x.code == 206 && validRange(x, data, 0, 0)) {
 			a.recommend(id, "Process the matching range", strconv.Itoa(x.code), x.code == 206)
-		} else {
+		} else if !a.missingResponse(id, x) {
 			a.uncertain(id, noComparableRange)
 		}
 	}

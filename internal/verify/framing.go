@@ -94,6 +94,9 @@ func (a audit) checkedStatus(x observation) observation {
 	}
 	if x.err == nil {
 		a.headers(x.message, x.hasClock)
+		if x.fields.Get("Content-Digest") != "" || x.fields.Get(transferEncoding) != "" {
+			a.contentDigest(x, x.responseTrailers())
+		}
 	}
 	return x
 }

@@ -62,12 +62,12 @@ func (f *fileChecks) get(ctx context.Context, a audit, extra ...wireField) obser
 
 // RFC 9110 sections 8.6 and 15.4.5 apply independently of field spelling
 // and header compression. A bare Range request is not conditional.
-func (f *fileChecks) notModified(a audit, x observation, conditional bool) {
+func (f *fileChecks) notModified(a audit, x observation, conditionalGET bool) {
 	if x.err != nil || x.code != 304 {
 		return
 	}
 	a.fileResponse(x)
-	if conditional {
+	if conditionalGET {
 		a.conditionalLength(f.job, f.control, x)
 	}
 	if comparableRepresentation(f.control, x) {
@@ -85,7 +85,11 @@ func (a audit) fileRequest(ctx context.Context, o Options, j contracts.Job, meth
 	}
 	x, err := o.httpExchange(ctx, j, method, extra...)
 	a.responseFrames(x, err, j.Fixture.HasClock)
-	return observation{version: x.protocol, code: x.status, fields: x.fields, body: x.data, err: err, hasClock: j.Fixture.HasClock}
+	res := observation{version: x.protocol, code: x.status, fields: x.fields, body: x.data, err: err, hasClock: j.Fixture.HasClock}
+	if x.streamFIN && len(x.data) <= contentLimit(j, method, extra) {
+		a.contentDigest(res, x.responseTrailers())
+	}
+	return res
 }
 
 // An HTTP/1.x status line alone cannot identify an HTTP/2 or HTTP/3 stream.

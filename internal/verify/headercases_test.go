@@ -392,8 +392,29 @@ func TestConditionalVariantFraming(t *testing.T) {
 		}
 		staticRepresentation(w, q)
 	})
-	for _, scenario := range []string{"if-none-match-tight", "if-none-match-tabs", "head-if-none-match"} {
+	expectRule(t, r, "R9110-15.4.5-01.02", "head-if-none-match", "fail")
+	for _, finding := range r.Findings {
+		if finding.Scenario == "head-if-none-match" && finding.Rule == "R9110-8.6-04.02" {
+			t.Fatal("the 304 length rule for conditional GET was applied to HEAD")
+		}
+	}
+	for _, scenario := range []string{"if-none-match-tight", "if-none-match-tabs"} {
 		expectRule(t, r, "R9110-15.4.5-01.02", scenario, "fail")
 		expectRule(t, r, "R9110-8.6-04.02", scenario, "fail")
 	}
+}
+
+func TestSilentConditionalVariant(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.Method == "OPTIONS" {
+			if q.Header.Get("If-Match") != "" {
+				raw(t, w, "")
+				return
+			}
+			w.WriteHeader(204)
+			return
+		}
+		staticRepresentation(w, q)
+	})
+	expectScenarioGap(t, r, "R9110-13.2.1-02.01", "options-if-match", "blocked")
 }
