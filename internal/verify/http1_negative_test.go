@@ -338,6 +338,8 @@ func TestResponseFieldViolations(t *testing.T) {
 		{"wrong weekday", "Last-Modified", []string{"Sun, 31 Dec 2016 23:59:60 GMT"}, []string{format}},
 		{"ISO 8601", "Last-Modified", []string{"2026-01-01T00:00:00Z"}, []string{format}},
 		{"RFC 850", "Last-Modified", []string{"Thursday, 01-Jan-26 00:00:00 GMT"}, []string{format}},
+		{"incomplete date", "Date", []string{"Thu, 01 Jan 2026 GMT"}, []string{format}},
+		{"misplaced separator", "Date", []string{"Thu,01 Jan 20 26 00:00:00 GMT"}, []string{format, spaces}},
 		{"missing leading zero", "Date", []string{"Sun, 6 Nov 1994 08:49:37 GMT"}, []string{format}},
 		{"space inside time", "Last-Modified", []string{"Thu, 01 Jan 2026 00:00: 00 GMT"}, []string{format, spaces}},
 		{"extra space", "Last-Modified", []string{"Thu,  01 Jan 2026 00:00:00 GMT"}, []string{format, spaces}},

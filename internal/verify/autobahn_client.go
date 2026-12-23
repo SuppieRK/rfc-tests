@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -106,17 +107,34 @@ func (client *caseClient) finish(r *Report, i int) {
 			r.gap(i, "Autobahn "+tc.id, "blocked", "Autobahn case report missing or invalid")
 			continue
 		}
-		// A stricter upstream close-code preference is supplemental evidence.
-		// Only the directly observed RFC obligations determine violations.
-		summary, _ := json.Marshal(result)
-		for n, f := range r.Findings {
-			if f.Scope == i && f.Case == tc.id && f.Scenario == tc.id {
-				r.Findings[n].Evidence = append(f.Evidence, "Autobahn client "+string(summary))
-			}
+		r.recordCase(i, tc, result)
+	}
+}
+
+// A case can time out in Autobahn before the verifier finishes observing
+// the origin. Keep the upstream result alongside the local verdict or gap.
+func (r *Report) recordCase(scope int, tc textCase, result caseReport) {
+	rule := fragmentReception
+	if tc.reject {
+		rule = rejectInvalidUTF8
+	}
+	summary, _ := json.Marshal(result)
+	evidence := "Autobahn client " + string(summary)
+	observed := false
+	for n, f := range r.Findings {
+		if f.Scope == scope && f.Case == tc.id && f.Scenario == tc.id {
+			r.Findings[n].Evidence = append(f.Evidence, evidence)
+			observed = observed || f.Rule == rule
 		}
-		if result.Behavior != "OK" && result.Behavior != "NON-STRICT" && result.Behavior != "INFORMATIONAL" {
-			r.gap(i, "Autobahn "+tc.id, "blocked", "Autobahn case requires review: "+string(summary))
+	}
+	for n, g := range r.Gaps {
+		if g.Scope == scope && g.Rule == rule && g.State == "unobservable" && strings.HasPrefix(g.Reason, tc.id+" - ") {
+			r.Gaps[n].Reason += ". " + evidence
+			observed = true
 		}
+	}
+	if !observed && !slices.Contains([]string{"OK", "NON-STRICT", "INFORMATIONAL"}, result.Behavior) {
+		r.gap(scope, "Autobahn "+tc.id, "blocked", "Autobahn case requires review: "+string(summary))
 	}
 }
 

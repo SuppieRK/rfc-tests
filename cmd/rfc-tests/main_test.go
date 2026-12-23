@@ -424,28 +424,38 @@ func checkPackagedSources(t *testing.T, r verify.Report) {
 func checkAutobahnCases(t *testing.T, r verify.Report) {
 	t.Helper()
 	seen := map[string]bool{}
-	greetings := map[string]bool{}
+	frames := map[string][]string{}
 	for _, f := range r.Findings {
 		s := r.Scopes[f.Scope]
 		if s.Category != "websocket" || f.Scenario != f.Case {
 			continue
 		}
-		if f.Case == "6.2.3" && f.Rule == "R6455-5.1-02.01" && strings.Contains(f.Evidence[0], "frame 2 opcode 1") {
-			greetings[s.Protocol] = true
+		if f.Case == "6.2.3" && f.Outcome == "pass" {
+			switch f.Rule {
+			case "R6455-5.1-02.01":
+				_, frame, _ := strings.Cut(f.Evidence[0], ", frame ")
+				frames[s.Protocol] = append(frames[s.Protocol], frame)
+			case "R6455-5.4-01.02":
+				frames[s.Protocol] = append(frames[s.Protocol], "echo")
+			}
 		}
 		if hasAutobahnResult(t, s.Protocol, f.Case, f.Evidence) {
 			seen[s.Protocol+"/"+f.Case] = true
 		}
 	}
-	checkPackagedCarriers(t, greetings, seen)
+	checkPackagedCarriers(t, frames, seen)
 }
 
-func checkPackagedCarriers(t *testing.T, greetings, seen map[string]bool) {
+func checkPackagedCarriers(t *testing.T, frames map[string][]string, seen map[string]bool) {
 	t.Helper()
-	if !greetings["HTTP/2"] || !greetings["HTTP/3"] {
-		t.Errorf("expected two greetings on both extended CONNECT carriers, got %v", greetings)
-	}
 	for _, proto := range []string{"HTTP/1.1", "HTTP/2", "HTTP/3"} {
+		want := []string{"1 opcode 1", "2 opcode 1", "3 opcode 1", "echo", "4 opcode 8"}
+		if proto == "HTTP/1.1" {
+			want = []string{"1 opcode 10", "2 opcode 1", "echo", "3 opcode 8"}
+		}
+		if !slices.Equal(frames[proto], want) {
+			t.Errorf("%s case 6.2.3 received %v, want %v", proto, frames[proto], want)
+		}
 		for _, id := range []string{"6.2.3", "6.3.1", "6.3.2"} {
 			if !seen[proto+"/"+id] {
 				t.Errorf("missing upstream report for %s case %s", proto, id)

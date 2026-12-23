@@ -457,3 +457,41 @@ func TestHeadRangeEvidence(t *testing.T) {
 		})
 	}
 }
+
+// RFC 9110 section 8.6 limits the 304 length check to conditional GET.
+func TestRangeAloneDoesNotTriggerConditionalLength(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.Method == "GET" && q.Header.Get("Range") == "bytes=0-0" {
+			raw(t, w, "HTTP/1.1 304 Not Modified\r\nContent-Length: 9\r\nConnection: close\r\n\r\n")
+			return
+		}
+		serveIdentity(w, q)
+	})
+	expectRule(t, r, "R9110-15.4.5-01.02", "single-range", "pass")
+	for _, f := range r.Findings {
+		if f.Rule == "R9110-8.6-04.02" && f.Scenario == "single-range" {
+			t.Errorf("unexpected 304 length verdict %s", f.Outcome)
+		}
+	}
+}
+
+// RFC 9110 section 14.2. A length change alone cannot establish
+// whether a Range field on HEAD influenced the response.
+func TestHeadRangeLengthOnly(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.Method == "HEAD" {
+			w.Header().Set("Content-Length", "10")
+			if q.Header.Get("Range") != "" {
+				w.Header().Set("Content-Length", "1")
+			}
+			return
+		}
+		serveIdentity(w, q)
+	})
+	expectScenarioGap(t, r, "R9110-14.2-02.02", "head-range", "unobservable")
+	for _, f := range r.Findings {
+		if f.Rule == "R9110-14.2-02.02" && f.Scenario == "head-range" {
+			t.Errorf("unexpected HEAD range verdict %s", f.Outcome)
+		}
+	}
+}
