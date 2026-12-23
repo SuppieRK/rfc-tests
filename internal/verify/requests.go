@@ -93,6 +93,9 @@ func (r *Report) checkRequests(ctx context.Context, o Options, i int, j contract
 	r.checkTargets(ctx, o, i, j, absolute)
 	r.checkHost(ctx, o, i, j, host, absolute)
 	r.emptyURIHost(ctx, o, i, j, scheme)
+	if j.Binding.Transport == "tcp" {
+		r.httpsOverCleartext(ctx, o, i, j)
+	}
 	r.checkMalformedFields(ctx, o, i, j, host)
 	r.checkFraming(ctx, o, i, j, host)
 	r.checkClosedReuse(ctx, o, i, j, host)
@@ -304,6 +307,22 @@ func (r *Report) checkTargets(ctx context.Context, o Options, i int, j contracts
 		} else {
 			r.gap(i, requestLineCapacityRule, "unobservable", fmt.Sprintf("Status %d cannot distinguish query policy from line capacity", large.code))
 		}
+	}
+}
+
+// RFC 9110 section 7.4. Change only the target scheme on this cleartext connection.
+func (r *Report) httpsOverCleartext(ctx context.Context, o Options, i int, j contracts.Job) {
+	const id = "R9110-7.4-01.01"
+	target := "https://" + j.Binding.Authority + j.Fixture.Path
+	a := audit{r, i, "https-over-cleartext", "GET " + target + " over plain TCP"}
+	x := a.checkedStatus(o.observe(ctx, j, requestLine(j, "GET", target, ""), false))
+	switch {
+	case x.err != nil:
+		a.block(id, x.err.Error())
+	case x.code >= 200 && x.code < 300 || x.code >= 400 && x.code < 500:
+		a.recommend(id, "Reject unless the connection comes from a trusted gateway", strconv.Itoa(x.code), x.code >= 400)
+	default:
+		r.gap(i, id, "unobservable", a.scenario+" - Status "+strconv.Itoa(x.code)+" does not establish rejection")
 	}
 }
 

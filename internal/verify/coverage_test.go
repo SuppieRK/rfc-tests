@@ -1100,6 +1100,7 @@ func TestSilentUploadClose(t *testing.T) {
 	expectRule(t, r, "R9112-6.3-09.02", "short-upload", "pass")
 	expectRule(t, r, "R9112-9.6-05.01", "short-upload", "pass")
 	expectRule(t, r, "R9112-8-01.01", "unfinished-chunks", "pass")
+	expectScenarioGap(t, r, "R9110-5.6.3-01.01", "chunk-extension-bws", "unobservable")
 	if r.ExitCode() != 0 {
 		t.Fatal(r.Gaps)
 	}

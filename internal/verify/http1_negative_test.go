@@ -420,3 +420,34 @@ func TestNULFieldEvidence(t *testing.T) {
 	r = scriptedReplies(t, 0, "HTTP/1.0 200 OK\r\nContent-Length: 3\r\n\r\na b")
 	expectRule(t, r, id, "nul-field", "pass")
 }
+
+// RFC 9110 section 7.4. The client cannot observe a trusted gateway configuration.
+func TestHTTPSOverCleartext(t *testing.T) {
+	for _, tc := range []struct {
+		code    int
+		outcome string
+	}{{200, "warning"}, {421, "pass"}} {
+		r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+			if q.URL.Scheme == "https" {
+				w.WriteHeader(tc.code)
+				return
+			}
+			serveIdentity(w, q)
+		})
+		expectRule(t, r, "R9110-7.4-01.01", "https-over-cleartext", tc.outcome)
+	}
+}
+
+// RFC 9110 section 5.6.3 and RFC 9112 section 7.1.1. Only whitespace changes.
+func TestChunkExtensionWhitespace(t *testing.T) {
+	r := echoOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		data, err := io.ReadAll(q.Body)
+		if err != nil {
+			w.WriteHeader(400)
+			return
+		}
+		writeFixture(t, w, string(data))
+	})
+	expectRule(t, r, "R9112-7.1.1-02.01", "chunked-request", "pass")
+	expectRule(t, r, "R9110-5.6.3-01.01", "chunk-extension-bws", "warning")
+}

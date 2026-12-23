@@ -32,8 +32,9 @@ type malformedRequest struct {
 	change                   func([]wireField) []wireField
 	// Only a server that reads the content can detect the error. The RFCs
 	// require a stream error for malformed requests that are detected.
-	undetected bool
-	trailers   []wireField
+	undetected     bool
+	edgeWhitespace bool
+	trailers       []wireField
 }
 
 // RFC 9113 sections 8.1.1 to 8.3.1. RFC 9114 sections 4.1.2 to 4.3.1 and 10.3.
@@ -48,10 +49,10 @@ var malformedRequests = []malformedRequest{
 	badFieldName("colon-name", "bad:name"),
 	badFieldName("nul-name", "bad\x00name"),
 	badFieldName("empty-name", ""),
-	badFieldValue("leading-space", " value"),
-	badFieldValue("leading-tab", "\tvalue"),
-	badFieldValue("trailing-space", "value "),
-	badFieldValue("trailing-tab", "value\t"),
+	paddedFieldValue("leading-space", " value"),
+	paddedFieldValue("leading-tab", "\tvalue"),
+	paddedFieldValue("trailing-space", "value "),
+	paddedFieldValue("trailing-tab", "value\t"),
 	{name: "uppercase-name", id2: "R9113-8.2.1-02.01", id3: "R9114-4.2-03.01", evidence: "the field name X-Example", change: withField("X-Example", "value")},
 	{name: "cr-in-value", id2: fieldValueRule2, id3: fieldValueRule3, evidence: "CR inside a field value", change: withField(exampleField, "a\rb")},
 	{name: "lf-in-value", id2: fieldValueRule2, id3: fieldValueRule3, evidence: "LF inside a field value", change: withField(exampleField, "a\nb")},
@@ -110,8 +111,8 @@ func badFieldName(name, value string) malformedRequest {
 	return malformedRequest{name: name, id2: id, id3: "R9114-10.3-03.01", evidence: "field name " + strconv.Quote(value), change: withField(value, "test")}
 }
 
-func badFieldValue(name, value string) malformedRequest {
-	return malformedRequest{name: name, id2: fieldValueRule2, id3: fieldValueRule3, evidence: "field value " + strconv.Quote(value), change: withField(exampleField, value)}
+func paddedFieldValue(name, value string) malformedRequest {
+	return malformedRequest{name: name, edgeWhitespace: true, id2: fieldValueRule2, id3: fieldValueRule3, evidence: "field value " + strconv.Quote(value), change: withField(exampleField, value)}
 }
 
 func withField(name, value string) func([]wireField) []wireField {
@@ -162,6 +163,12 @@ func (r *Report) checkMalformed(ctx context.Context, o Options, i int, j contrac
 	}
 }
 
+// RFC 9114 section 10.3 prohibits invalid characters. Unlike RFC 9113
+// section 8.2.1, it does not explicitly prohibit SP or HTAB at the edges.
+func (tc malformedRequest) warningOnly(category string) bool {
+	return tc.undetected || tc.rule(category) == emptyNameRule2 || category == "http3" && tc.edgeWhitespace
+}
+
 // The RFCs permit a response before the stream error. A connection error can
 // replace a stream error. A success shows that the server processed the
 // request. Other statuses do not reveal the reason.
@@ -173,7 +180,7 @@ func (a audit) malformedReply(tc malformedRequest, category string, x exchange, 
 		errorRule, errorType = "R9114-4.1.2-03.01", "H3_MESSAGE_ERROR"
 	}
 	decide := a.check
-	if tc.undetected || id == emptyNameRule2 {
+	if tc.warningOnly(category) {
 		decide = a.recommend
 	}
 	switch {

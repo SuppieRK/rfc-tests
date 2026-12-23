@@ -48,9 +48,16 @@ func TestMalformedRequestsServed(t *testing.T) {
 // Keep the expected clauses independent of the production request table.
 func expectRejectedFields(t *testing.T, r Report, protocol string) {
 	t.Helper()
+	for _, name := range []string{"leading-space", "leading-tab", "trailing-space", "trailing-tab"} {
+		if protocol == "http3" {
+			expectRule(t, r, "R9114-10.3-01.01", name, "warning")
+		} else {
+			expectRule(t, r, "R9113-8.2.1-03.01", name, "fail")
+		}
+	}
 	for _, tc := range []struct{ id2, id3, scenarios string }{
 		{"R9113-8.2.1-05.01", "R9114-10.3-03.01", "space-name colon-name nul-name"},
-		{"R9113-8.2.1-03.01", "R9114-10.3-01.01", "leading-space leading-tab trailing-space trailing-tab"},
+		{"R9113-8.2.1-03.01", "R9114-10.3-01.01", "nul-in-value cr-in-value lf-in-value"},
 		{"R9113-8.2.2-02.01", "R9114-4.2-04.01", "keep-alive upgrade proxy-connection"},
 		{"R9113-8.3-02.01", "R9114-4.3-03.01", "unknown-pseudo"},
 		{"R9113-8.3.1-02.01", "R9114-4.3.1-01.01", "duplicate-method duplicate-scheme duplicate-path missing-method missing-scheme empty-path"},
@@ -90,6 +97,9 @@ func TestMalformedRequestErrorType(t *testing.T) {
 }
 
 func (m malformedRequest) served(category string) string {
+	if category == "http3" && (strings.HasPrefix(m.name, "leading-") || strings.HasPrefix(m.name, "trailing-")) {
+		return "warning"
+	}
 	if m.undetected || category == "http2" && m.name == "empty-name" {
 		return "warning"
 	}
@@ -240,4 +250,43 @@ func TestResetOnIdleStream(t *testing.T) {
 	})
 	expectRule(t, r, "R9113-6.4-01.01", "keep-alive", "fail")
 	expectScenarioGap(t, r, "R9113-8.2.2-02.01", "keep-alive", "unobservable")
+}
+
+// RFC 9113 sections 8.1.1 and 8.3. A response may precede the stream error.
+func TestTrailerErrorAfterSuccess(t *testing.T) {
+	s := wireServer(t, func(f *http2.Framer, _ net.Conn) error {
+		fr, err := f.ReadFrame()
+		if err != nil {
+			return err
+		}
+		if fr.(*http2.HeadersFrame).StreamEnded() {
+			return writeWireResponse(f, "valid")
+		}
+		if _, err = f.ReadFrame(); err != nil {
+			return err
+		}
+		if err = writeWireResponse(f, "valid"); err != nil {
+			return err
+		}
+		return resetBeforeAck(f)
+	})
+	defer s.Close()
+	r := evaluate(t, protocolTarget(t, s, "http2", "HTTP/2"), Options{})
+	expectRule(t, r, "R9113-8.3-03.01", "pseudo-trailer", "pass")
+	expectRule(t, r, "R9113-8.1.1-02.01", "pseudo-trailer", "pass")
+}
+
+func resetBeforeAck(f *http2.Framer) error {
+	for {
+		next, err := f.ReadFrame()
+		if err != nil {
+			return nil
+		}
+		if ping, ok := next.(*http2.PingFrame); ok && !ping.IsAck() {
+			if err = f.WriteRSTStream(1, http2.ErrCodeProtocol); err != nil {
+				return err
+			}
+			return f.WritePing(true, ping.Data)
+		}
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"io"
 
@@ -111,11 +112,20 @@ func (a audit) closeReply(c socket, id string, payload []byte) error {
 		}
 	}
 	if id == rejectInvalidUTF8 && op == ws.OpClose {
-		if bytes.Equal(reply, payload) {
-			a.check(id, "Fail the connection on invalid UTF-8", "Echoed the invalid Close reason", false)
-		} else {
-			a.r.gap(a.i, id, "unobservable", a.scenario+" - A different Close does not establish how the reason was processed")
-		}
+		a.invalidReasonReply(reply, payload)
 	}
 	return nil
+}
+
+// RFC 6455 sections 7.4.1 and 8.1. Only a specific reply establishes the outcome.
+func (a audit) invalidReasonReply(reply, payload []byte) {
+	const want = "Fail the connection on invalid UTF-8"
+	switch {
+	case len(reply) >= 2 && binary.BigEndian.Uint16(reply) == 1007:
+		a.check(rejectInvalidUTF8, want, "Close 1007", true)
+	case bytes.Equal(reply, payload):
+		a.check(rejectInvalidUTF8, want, "Echoed the invalid Close reason", false)
+	default:
+		a.r.gap(a.i, rejectInvalidUTF8, "unobservable", a.scenario+" - A different Close does not establish how the reason was processed")
+	}
 }

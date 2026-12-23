@@ -86,12 +86,20 @@ func (a audit) responseFrames(x exchange, err error) {
 // RFC 9113 section 8.2.1 and RFC 9114 section 10.3. Check raw fields
 // before converting names or trimming whitespace. Do not log field values.
 func (a audit) fieldSyntax(fields []wireField, id string) {
-	var invalid []string
+	var invalid, padded []string
 	for _, f := range fields {
-		if !token(strings.TrimPrefix(f.name, ":")) || !httpguts.ValidHeaderFieldValue(f.value) || strings.Trim(f.value, " \t") != f.value {
+		if !token(strings.TrimPrefix(f.name, ":")) || !httpguts.ValidHeaderFieldValue(f.value) {
 			invalid = append(invalid, f.name)
+		} else if strings.Trim(f.value, " \t") != f.value {
+			padded = append(padded, f.name)
 		}
 	}
+	// RFC 9114 section 10.3 is ambiguous about the position of legal characters.
+	if len(invalid) == 0 && len(padded) > 0 && id == "R9114-10.3-02.01" {
+		a.recommend(id, "Avoid leading or trailing SP or HTAB", fmt.Sprintf("Padded fields %q", padded), false)
+		return
+	}
+	invalid = append(invalid, padded...)
 	a.check(id, "Valid field names and values", fmt.Sprintf("Invalid fields %q", invalid), len(invalid) == 0)
 }
 

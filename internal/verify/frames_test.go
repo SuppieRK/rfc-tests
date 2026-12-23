@@ -138,3 +138,12 @@ func TestEmptyCloseAfter1005(t *testing.T) {
 	})
 	expectRule(t, r, "R6455-7.4.1-03.02", "close-1005", "pass")
 }
+
+// RFC 6455 sections 7.4.1 and 8.1. Code 1007 signals invalid payload data.
+func TestCloseReasonRejected(t *testing.T) {
+	r := frameOrigin(t, func(rw io.ReadWriter, _ ws.Frame) bool {
+		_ = ws.WriteFrame(rw, ws.NewCloseFrame(ws.NewCloseFrameBody(1007, "invalid text")))
+		return false
+	})
+	expectRule(t, r, "R6455-8.1-01.01", "close-invalid-reason", "pass")
+}

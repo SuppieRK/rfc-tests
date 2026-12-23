@@ -64,30 +64,45 @@ func (s stream) Write(b []byte) (int, error) {
 	return n, err
 }
 
-func websocket(w http.ResponseWriter, q *http.Request) {
-	if q.ProtoMajor == 1 {
-		c, _, _, err := ws.UpgradeHTTP(q, w)
-		if err != nil {
-			return
-		}
-		defer closeFixture(c)
-		if err := c.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
-			return
-		}
-		// RFC 6455 section 5.5.3 permits an unsolicited heartbeat.
-		if ws.WriteFrame(c, ws.NewPongFrame([]byte("ready"))) != nil {
-			return
-		}
-		echoSocket(c)
-		if tcp, ok := c.(*net.TCPConn); ok {
-			if err := tcp.CloseWrite(); err == nil {
-				// Wait for the peer to close or for the deadline.
-				_, _ = io.Copy(io.Discard, tcp)
-			}
-		}
+const webSocketVersion = "Sec-WebSocket-Version"
+
+func upgradeWebSocket(w http.ResponseWriter, q *http.Request) {
+	// RFC 9110 section 15.5.22 and RFC 6455 section 4.2.2. The default
+	// upgrader advertises the version but omits Upgrade on 426.
+	if version := q.Header.Get(webSocketVersion); version != "" && version != "13" {
+		w.Header().Set("Connection", "Upgrade")
+		w.Header().Set("Upgrade", "websocket")
+		w.Header().Set(webSocketVersion, "13")
+		w.WriteHeader(http.StatusUpgradeRequired)
 		return
 	}
-	if q.Method != "CONNECT" || q.Header.Get("Sec-WebSocket-Version") != "13" || (q.Proto != "websocket" && q.Header.Get(":protocol") != "websocket") {
+	c, _, _, err := ws.UpgradeHTTP(q, w)
+	if err != nil {
+		return
+	}
+	defer closeFixture(c)
+	if err := c.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		return
+	}
+	// RFC 6455 section 5.5.3 permits an unsolicited heartbeat.
+	if ws.WriteFrame(c, ws.NewPongFrame([]byte("ready"))) != nil {
+		return
+	}
+	echoSocket(c)
+	if tcp, ok := c.(*net.TCPConn); ok {
+		if err := tcp.CloseWrite(); err == nil {
+			// Wait for the peer to close or for the deadline.
+			_, _ = io.Copy(io.Discard, tcp)
+		}
+	}
+}
+
+func websocket(w http.ResponseWriter, q *http.Request) {
+	if q.ProtoMajor == 1 {
+		upgradeWebSocket(w, q)
+		return
+	}
+	if q.Method != "CONNECT" || q.Header.Get(webSocketVersion) != "13" || (q.Proto != "websocket" && q.Header.Get(":protocol") != "websocket") {
 		w.WriteHeader(400)
 		return
 	}

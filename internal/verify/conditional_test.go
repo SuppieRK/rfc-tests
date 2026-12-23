@@ -562,3 +562,26 @@ func TestAmbiguousRFC850Year(t *testing.T) {
 	expectRule(t, r, "R9110-5.6.7-02.01", "date-asctime", "pass")
 	expectScenarioGap(t, r, "R9110-5.6.7-02.01", "date-rfc850", "unobservable")
 }
+
+// RFC 9110 sections 5.6.7 and 13.1.3. Use both sides of the modification time.
+func TestDateFormatsWithModifiedSinceOnly(t *testing.T) {
+	for _, tc := range []struct {
+		ignoreOld bool
+		outcome   string
+	}{{false, "pass"}, {true, "fail"}} {
+		r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+			q.Header.Del("If-Unmodified-Since")
+			date := q.Header.Get("If-Modified-Since")
+			if tc.ignoreOld && (strings.Contains(date, "Jan-26") || strings.HasPrefix(date, "Thu Jan")) {
+				q.Header.Del("If-Modified-Since")
+			}
+			staticRepresentation(w, q)
+		})
+		const id = "R9110-5.6.7-02.01"
+		expectRule(t, r, id, "date-imf", "pass")
+		for _, scenario := range []string{"date-rfc850", "date-asctime"} {
+			expectRule(t, r, id, scenario, "pass")
+			expectRule(t, r, id, scenario+"-equal", tc.outcome)
+		}
+	}
+}

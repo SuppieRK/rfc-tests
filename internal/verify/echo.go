@@ -334,8 +334,11 @@ func (r *Report) checkTransferEcho(ctx context.Context, o Options, i int, j cont
 			continue
 		}
 		if x.echoes(text) {
-			if c.name == plainChunked {
+			switch c.name {
+			case plainChunked:
 				r.checkSupportedChunking(ctx, o, i, j, chunks)
+			case "chunked-request":
+				r.chunkWhitespace(ctx, o, i, j, chunks, text)
 			}
 			control = true
 			a.check("R9112-9.3-04.02", "Read the entire request or close", "Full request content echoed", true)
@@ -347,6 +350,27 @@ func (r *Report) checkTransferEcho(ctx context.Context, o Options, i int, j cont
 	}
 	if !control {
 		r.blockTransferChecks(i, j)
+	}
+}
+
+// RFC 9110 section 5.6.3 and RFC 9112 section 7.1.1. Vary only the
+// optional bad whitespace after the unpadded extension succeeded.
+func (r *Report) chunkWhitespace(ctx context.Context, o Options, i int, j contracts.Job, chunks, text string) {
+	const id = "R9110-5.6.3-01.01"
+	a := audit{r, i, "chunk-extension-bws", "Chunk size line a ; example = ok"}
+	req := requestLine(j, "POST", j.Fixture.Path, "Transfer-Encoding: chunked\r\n") + "a ; example = ok" + chunks[1:]
+	x := a.checkedStatus(o.observe(ctx, j, req, false))
+	switch {
+	case len(x.raw) == 0 && (x.transportEOF() || x.end == tcpReset):
+		r.gap(i, id, "unobservable", a.scenario+" - Closed without a response to the padded extension")
+	case x.err != nil:
+		a.block(id, x.err.Error())
+	case x.echoes(text):
+		a.check(id, "Same decoded content", "Exact echo", true)
+	case x.code >= 400 && x.code < 500:
+		a.recommend(id, "Parse the padded extension", strconv.Itoa(x.code), false)
+	default:
+		r.gap(i, id, "unobservable", a.scenario+" - No comparable echo")
 	}
 }
 

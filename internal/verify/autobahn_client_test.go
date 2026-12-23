@@ -254,8 +254,8 @@ func checkTimedCase(t *testing.T, r Report, id, mode string) {
 func delayedRejection(t *testing.T, mode string) http.HandlerFunc {
 	t.Helper()
 	return func(w http.ResponseWriter, q *http.Request) {
-		c, _, _, err := ws.UpgradeHTTP(q, w)
-		if err != nil {
+		c := upgradeEchoFixture(w, q)
+		if c == nil {
 			return
 		}
 		defer closeFixture(t, c)
