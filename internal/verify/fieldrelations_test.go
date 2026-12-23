@@ -80,6 +80,9 @@ func TestResponseHeaderRelations(t *testing.T) {
 	for _, tc := range []struct{ name, reply, id, want string }{
 		{"empty-host", "302 Found\r\nLocation: http:///path", "R9110-4.2.1-04.01", "fail"},
 		{"userinfo", "200 OK\r\nContent-Location: https://user@example.com", "R9110-4.2.4-03.01", "fail"},
+		{"network-userinfo", "302 Found\r\nLocation: //user:pass@host/x", "R9110-4.2.4-03.01", "fail"},
+		{"network-content", "200 OK\r\nContent-Location: //user@host/x", "R9110-4.2.4-03.01", "fail"},
+		{"network-path", "200 OK\r\nLocation: //host/path@name", "R9110-4.2.4-03.01", "pass"},
 		{"ows", "200 OK\r\nX-Test:  yes", "R9110-5.6.3-02.01", "warning"},
 		{"unsupported", "415 No\r\nAccept-Encoding: gzip", "R9110-12.5.3-15.01", "fail"},
 		{"upgrade", "426 Upgrade Required", upgradeRequiredRule, "fail"},
@@ -268,5 +271,36 @@ func TestHeadMetadataComparison(t *testing.T) {
 			}
 			expectRule(t, r, rule, "head", tc.want)
 		})
+	}
+}
+
+// RFC 9113 section 8.2.2 and RFC 9114 section 4.2 prohibit Upgrade.
+func TestFramedUpgradeRequired(t *testing.T) {
+	serve := func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUpgradeRequired)
+	}
+	target, opt := http2Fixture(t, "http2", false, serve)
+	target.Suites["http2"][0].SamplePaths = []string{"/sample"}
+	expectNoUpgradeRequirement(t, evaluate(t, target, opt))
+
+	target, opt = http3Fixture(t, "http3", serve)
+	target.Suites["http3"][0].SamplePaths = []string{"/sample"}
+	expectNoUpgradeRequirement(t, evaluate(t, target, opt))
+}
+
+func expectNoUpgradeRequirement(t *testing.T, r Report) {
+	t.Helper()
+	if r.Scopes[1].Gate != "ready" {
+		t.Fatal(r.Scopes)
+	}
+	for _, f := range r.Findings {
+		if f.Rule == upgradeRequiredRule {
+			t.Errorf("unexpected 426 check on %s", f.Scenario)
+		}
+	}
+	for _, g := range r.Gaps {
+		if g.Rule == upgradeRequiredRule {
+			t.Errorf("unexpected 426 gap on %s", r.Scopes[g.Scope].Category)
+		}
 	}
 }

@@ -418,3 +418,18 @@ func TestSilentConditionalVariant(t *testing.T) {
 	})
 	expectScenarioGap(t, r, "R9110-13.2.1-02.01", "options-if-match", "blocked")
 }
+
+// RFC 9110 section 7.6.1 and RFC 9112 section 9.6. A second answer
+// proves the server kept processing requests despite the close option.
+func TestConnectionCloseVariants(t *testing.T) {
+	r := followupOrigin(t, "HTTP/1.1 200 OK")
+	for _, scenario := range []string{"close-mixed", "close-list", "close-lines", "close-empty", "connection-lower", "connection-upper"} {
+		id := "R9110-7.6.1-03.01"
+		if strings.HasPrefix(scenario, "connection-") {
+			id = caseNameRule
+		}
+		expectRule(t, r, id, scenario, "fail")
+		expectRule(t, r, requestCloseRule, scenario, "fail")
+		expectRule(t, r, requestReuseRule, scenario, "fail")
+	}
+}

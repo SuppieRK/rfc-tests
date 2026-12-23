@@ -216,6 +216,11 @@ func (a audit) framingFields(m message) {
 
 // RFC 9110 section 7.6.1.
 func (a audit) connectionFields(m message) {
+	// RFC 9110 section 15.5.22. HTTP/2 and HTTP/3 prohibit Upgrade.
+	if m.code == http.StatusUpgradeRequired {
+		valid := validProtocols(m.fields.Values("Upgrade"))
+		a.check(upgradeRequiredRule, "Upgrade identifying a required protocol", fmt.Sprintf("Valid: %t", valid), valid)
+	}
 	for _, name := range []string{"Keep-Alive", "Upgrade", "TE"} {
 		if m.fields.Values(name) != nil {
 			a.check("R9110-7.6.1-01.01", "Nominate "+name+" in Connection", fmt.Sprintf("%d options", len(list(m.fields, "Connection"))), slices.Contains(list(m.fields, "Connection"), strings.ToLower(name)))

@@ -101,7 +101,7 @@ type authChallenge struct {
 func (f responseField) challengeScheme(c authChallenge, algorithms map[string]bool) {
 	if c.scheme == "digest" {
 		f.digestAlgorithm(c, algorithms)
-		problem, offset := c.digestQuotes()
+		problem, offset := c.digestParameters()
 		f.record("R7616-3.3-01.01", problem, offset, "fail")
 	}
 	if c.scheme == "basic" {
@@ -139,7 +139,14 @@ func (f responseField) checkParameter(params map[string]authParameter, param aut
 	}
 }
 
-func (c authChallenge) digestQuotes() (string, int) {
+// RFC 7616 section 3.3 requires qop in each challenge and permits only UTF-8.
+func (c authChallenge) digestParameters() (string, int) {
+	if strings.Trim(c.params["qop"].value, " ,\t") == "" {
+		return "missing Digest qop options", c.offset
+	}
+	if charset, ok := c.params["charset"]; ok && !strings.EqualFold(charset.value, "UTF-8") {
+		return "invalid Digest charset", charset.offset
+	}
 	for _, key := range []string{"realm", "domain", "nonce", "opaque", "qop", "stale", "algorithm"} {
 		param, present := c.params[key]
 		quoted := key != "stale" && key != "algorithm"

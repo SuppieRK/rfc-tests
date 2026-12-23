@@ -51,13 +51,29 @@ func cookieProblem(line string) (string, int) {
 		if !ok || !attributeOctets.MatchString(attr) {
 			return "expected space and cookie attribute", offset
 		}
-		key, arg, _ := strings.Cut(attr, "=")
-		if strings.EqualFold(key, "Max-Age") && (!digits(arg) || arg[0] == '0') {
-			return "expected positive Max-Age without leading zeros", offset + 1
+		if problem := cookieLifetime(attr); problem != "" {
+			return problem, offset + 1
 		}
 		offset += len(part) + 1
 	}
 	return "", 0
+}
+
+// RFC 6265 section 4.1.1. Warn on malformed lifetime attributes because
+// the extension-av grammar also admits their text.
+func cookieLifetime(attr string) string {
+	key, arg, _ := strings.Cut(attr, "=")
+	switch strings.ToLower(key) {
+	case "expires":
+		if _, ok := parseHTTPDate(arg); !ok {
+			return "expected an RFC 1123 date for Expires"
+		}
+	case "max-age":
+		if !digits(arg) || arg[0] == '0' {
+			return "expected positive Max-Age without leading zeros"
+		}
+	}
+	return ""
 }
 
 func duplicateAttribute(line string) (string, int) {

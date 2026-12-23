@@ -246,14 +246,18 @@ func (a audit) followedClosure(id string, f followed) {
 func (r *Report) checkClosedReuse(ctx context.Context, o Options, i int, j contracts.Job, host string) {
 	a := audit{r, i, "request-after-close", "GET with Connection: close, then a later GET on the same connection"}
 	x := o.follow(ctx, j, a, requestLine(j, "GET", j.Fixture.Path, ""))
+	a.checkCloseResponse(x)
+	old := audit{r, i, "request-after-http10", "HTTP/1.0 GET without keep-alive, then a later GET on the same connection"}
+	old.followedClosure(legacyCloseRule, o.follow(ctx, j, old, "GET "+j.Fixture.Path+" HTTP/1.0\r\n"+host+"\r\n"))
+}
+
+func (a audit) checkCloseResponse(x followed) {
 	a.followedClosure(requestCloseRule, x)
 	a.followedReuse(requestReuseRule, x)
 	if x.answered() && slices.Contains(list(x.fields, "Connection"), "close") {
 		a.followedClosure(responseCloseRule, x)
 		a.followedReuse(responseReuseRule, x)
 	}
-	old := audit{r, i, "request-after-http10", "HTTP/1.0 GET without keep-alive, then a later GET on the same connection"}
-	old.followedClosure(legacyCloseRule, o.follow(ctx, j, old, "GET "+j.Fixture.Path+" HTTP/1.0\r\n"+host+"\r\n"))
 }
 
 func (a audit) followedReuse(id string, f followed) {

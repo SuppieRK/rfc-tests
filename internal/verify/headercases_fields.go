@@ -76,12 +76,15 @@ func (f *fileChecks) connectionFields(ctx context.Context) {
 		{"connection-upper", caseNameRule, "CONNECTION: close"},
 	} {
 		a := f.audit(tc.name, "GET with "+strconv.Quote(tc.line))
-		x := f.options.observe(ctx, j, a, strings.Replace(base, "Connection: close", tc.line, 1), false)
-		if a.missingResponse(tc.id, x) {
+		// RFC 9110 section 7.6.1 and RFC 9112 section 9.6. Test the same
+		// closure and reuse obligations as for a single lowercase close.
+		x := f.options.follow(ctx, j, a, strings.Replace(base, "Connection: close", tc.line, 1))
+		if a.missingResponse(tc.id, x.observation) {
 			continue
 		}
-		if x.echoesIdentity(j) && x.ended("GET") {
-			a.check(tc.id, "Close after the file response", string(x.end), true)
+		a.checkCloseResponse(x)
+		if closed, known := x.closed(); known && x.echoesIdentity(j) {
+			a.check(tc.id, "Close after the file response", "Closed: "+strconv.FormatBool(closed), closed)
 		} else {
 			a.uncertain(tc.id, "Connection closure not established")
 		}

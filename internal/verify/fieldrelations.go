@@ -183,7 +183,7 @@ func (a audit) knownContent(x observation, trailers ...wireField) {
 	}
 }
 
-// RFC 9110 sections 11.6.1, 15.4 and 15.5.22.
+// RFC 9110 sections 11.6.1 and 15.4.
 func (a audit) statusRequirements(code int, h http.Header) {
 	switch code {
 	case 401:
@@ -192,9 +192,6 @@ func (a audit) statusRequirements(code int, h http.Header) {
 	case 415:
 		// RFC 9110 section 12.5.3. None of the observed requests use Content-Encoding.
 		a.check("R9110-12.5.3-15.01", "No Accept-Encoding without a rejected content coding", "415 to uncoded request", h.Values("Accept-Encoding") == nil)
-	case 426:
-		valid := validProtocols(h.Values("Upgrade"))
-		a.check(upgradeRequiredRule, "Upgrade identifying a required protocol", fmt.Sprintf("Valid: %t", valid), valid)
 	case 301, 302, 307, 308:
 		id := map[int]string{301: "R9110-15.4.2-02.01", 302: "R9110-15.4.3-02.01", 307: "R9110-15.4.8-02.01", 308: "R9110-15.4.9-02.01"}
 		a.recommend(id[code], "Location on redirect", fmt.Sprintf("Present: %t", h.Values("Location") != nil), h.Values("Location") != nil)
@@ -202,7 +199,7 @@ func (a audit) statusRequirements(code int, h http.Header) {
 }
 
 // RFC 9110 sections 4.2.1, 4.2.2 and 4.2.4. The value parser checks
-// URI syntax separately. Inspect only explicit HTTP and HTTPS authorities.
+// URI syntax separately. Network-path references inherit the HTTP(S) request scheme.
 func (a audit) locations(fields []wireField) {
 	for _, name := range []string{"location", "content-location"} {
 		lines := fieldLines(fields, name)
@@ -210,7 +207,13 @@ func (a audit) locations(fields []wireField) {
 			continue
 		}
 		u, err := url.Parse(lines[0])
-		if err != nil || u.Scheme != "http" && u.Scheme != "https" {
+		if err != nil {
+			continue
+		}
+		offset := len(u.Scheme) + 3
+		if u.Scheme == "" && strings.HasPrefix(lines[0], "//") {
+			offset = 2
+		} else if u.Scheme != "http" && u.Scheme != "https" {
 			continue
 		}
 		host, user := "", ""
@@ -220,8 +223,8 @@ func (a audit) locations(fields []wireField) {
 		if u.User != nil {
 			user = "userinfo in authority"
 		}
-		a.fieldResult("R9110-4.2.1-04.01", fields, name, host, len(u.Scheme)+3, "fail")
-		a.fieldResult("R9110-4.2.4-03.01", fields, name, user, len(u.Scheme)+3, "fail")
+		a.fieldResult("R9110-4.2.1-04.01", fields, name, host, offset, "fail")
+		a.fieldResult("R9110-4.2.4-03.01", fields, name, user, offset, "fail")
 	}
 }
 func (m message) responseTrailers() []wireField {
