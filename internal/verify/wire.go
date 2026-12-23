@@ -71,9 +71,11 @@ func lines(raw []byte) (message, []byte, error) {
 	for n := 0; ; n++ {
 		b, rest, ok := bytes.Cut(raw, []byte{'\n'})
 		if !ok || start-len(rest) > 64<<10 {
-			if statusErr != nil {
+			// RFC 9112 section 4. A complete invalid status line is
+			// independent of a missing header terminator.
+			if n > 0 && !m.validHTTPStatus() {
 				m.fields = nil
-				return m, nil, statusErr
+				return m, nil, errInvalidStatus
 			}
 			return m, nil, errors.New("response header incomplete or over 64 KiB")
 		}

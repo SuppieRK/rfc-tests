@@ -191,6 +191,7 @@ func (x *exchange) frame3(r io.Reader, kind, size uint64, limit int) error {
 	switch kind {
 	case 0: // DATA. One actual content octet is enough to contradict HEAD.
 		if x.status == 0 {
+			x.earlyData = true
 			return errors.New("DATA before final response")
 		}
 		b := make([]byte, min(size, uint64(limit+1-len(x.data))))
@@ -333,6 +334,9 @@ func (a audit) errorCode3(id, want, seen string) {
 
 func (a audit) streamLimits3(x exchange) {
 	x.serverTypes.check(a, x.streamFIN)
+	if x.earlyData || len(x.data) > 0 {
+		a.check("R9114-4.1-02.02", "DATA after final response headers", fmt.Sprintf("Early DATA: %t", x.earlyData), !x.earlyData)
+	}
 	if x.streamFIN || x.responseCancelPush {
 		a.check("R9114-7.2.3-02.01", "No CANCEL_PUSH on the response stream", fmt.Sprintf("CANCEL_PUSH observed: %t", x.responseCancelPush), !x.responseCancelPush)
 	}
@@ -375,12 +379,14 @@ func (o Options) dialHTTP3(ctx context.Context, j contracts.Job) (*quic.Conn, er
 
 // RFC 9114 sections 7.2.7 and 7.2.8. These restrictions apply on control and response streams.
 type serverFrames3 struct {
-	maxPush, pushPromise bool
-	reservedType         uint64
+	maxPush, pushPromise, priorityUpdate bool
+	reservedType                         uint64
 }
 
 func (s *serverFrames3) record(kind uint64) {
 	switch kind {
+	case 0xf0700, 0xf0701: // RFC 9218 section 7.2.
+		s.priorityUpdate = true
 	case 5: // RFC 9114 sections 7.2.5 and 7.2.7. No MAX_PUSH_ID was sent.
 		s.pushPromise = true
 	case 13:
@@ -391,6 +397,9 @@ func (s *serverFrames3) record(kind uint64) {
 }
 
 func (s serverFrames3) check(a audit, complete bool) {
+	if s.priorityUpdate || complete {
+		a.check("R9218-7.2-01.01", "No server PRIORITY_UPDATE", fmt.Sprintf("Observed: %t", s.priorityUpdate), !s.priorityUpdate)
+	}
 	if complete || s.reservedType != 0 {
 		seen := "No HTTP/2-only type observed"
 		if s.reservedType != 0 {

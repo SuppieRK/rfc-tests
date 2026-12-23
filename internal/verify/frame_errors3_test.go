@@ -494,3 +494,55 @@ func TestServerPushDisabled3(t *testing.T) {
 	expectRule(t, r, "R9114-7.2.5-03.01", "get", "fail")
 	expectRule(t, r, "R9114-7.2.3-02.01", "get", "pass")
 }
+
+func TestServerFramesBeforeHeaders3(t *testing.T) {
+	for _, tc := range []struct {
+		id   string
+		data []byte
+	}{
+		{"R9114-7.2.5-03.01", []byte{5, 6, 0, 0, 0, 0xd1, 0xd7, 0xc1}},
+		{"R9114-7.2.3-02.01", []byte{3, 1, 0}},
+		{"R9114-7.2.4-05.02", []byte{4, 0}},
+		{"R9114-7.2.6-01.03", []byte{7, 1, 0}},
+		{"R9114-4.1-02.02", []byte{0, 1, 'X'}},
+		{"R9114-7.2.8-02.01", []byte{2, 0}},
+		{"R9114-7.2.7-02.01", []byte{13, 1, 0}},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			target, opt := rawHTTP3Fixture(t, "http3", func(t *testing.T, c *quic.Conn) {
+				writeUni3(t, c, []byte{0, 4, 0})
+				s, err := c.AcceptStream(t.Context())
+				if err != nil {
+					return
+				}
+				if _, err = io.Copy(io.Discard, s); err != nil {
+					return
+				}
+				_, _ = s.Write(tc.data)
+				_ = s.Close()
+			})
+			r := evaluate(t, target, opt)
+			expectRule(t, r, tc.id, "get", "fail")
+			if r.Complete {
+				t.Fatal("missing response headers should block file checks")
+			}
+		})
+	}
+}
+
+func TestConnectSetting3(t *testing.T) {
+	for _, tc := range []struct {
+		value byte
+		want  string
+	}{{2, "fail"}, {1, "pass"}, {0, "pass"}} {
+		r := frameOriginControl3(t, http3.ErrCodeGeneralProtocolError, []byte{0, 4, 2, 8, tc.value})
+		expectRule(t, r, "R9220-3-01.01", "control-stream", tc.want)
+	}
+}
+func TestServerPriorityUpdate3(t *testing.T) {
+	for _, kind := range []uint64{0xf0700, 0xf0701} {
+		control := quicvarint.Append([]byte{0, 4, 0}, kind)
+		r := frameOriginControl3(t, http3.ErrCodeGeneralProtocolError, append(control, 4, 0, 'u', '=', '2'))
+		expectRule(t, r, "R9218-7.2-01.01", "control-stream", "fail")
+	}
+}

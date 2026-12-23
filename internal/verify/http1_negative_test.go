@@ -600,3 +600,15 @@ func TestHeadFieldSyntaxAfterBadDigits(t *testing.T) {
 	expectRule(t, r, statusLine, "head", "fail")
 	expectRule(t, r, "R9112-5.2-01.01", "head", "fail")
 }
+
+// RFC 9112 section 4. A complete line can disprove sender grammar
+// even if the server never finishes the response header section.
+func TestStatusBeforeTruncatedHeaders(t *testing.T) {
+	for _, line := range []string{"HTTP/1.1  405 Nope", "HTTP/1.1 405", "HTTP/1.1 40X Bad"} {
+		t.Run(line, func(t *testing.T) {
+			r := responseForMethod(t, "HEAD", line+"\r\n")
+			expectRule(t, r, statusLine, "head", "fail")
+			expectScenarioGap(t, r, "R9110-9.1-06.01", "head", "blocked")
+		})
+	}
+}

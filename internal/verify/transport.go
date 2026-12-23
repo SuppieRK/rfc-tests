@@ -29,12 +29,11 @@ type exchange struct {
 	control                                         *control3
 	qpackPrefix, needsInsert, streamFIN             bool
 	responseSettings, afterTrailers, responseGoAway bool
-	responseCancelPush                              bool
+	earlyData, responseCancelPush                   bool
 	serverTypes                                     serverFrames3
 	ping                                            *pingReply
 	firstFrame                                      string
 	serverFrames2
-	idleReset      uint32
 	requestReset   bool
 	peerError      string // Code of a stream or connection error from the peer
 	ack, oversized bool

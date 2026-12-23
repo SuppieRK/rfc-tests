@@ -683,3 +683,38 @@ func TestResumedResponseOnOpenConnection(t *testing.T) {
 	expectRule(t, r, "R9113-8.1-03.01", "trailers-without-end", "fail")
 	expectScenarioGap(t, r, "R9113-6.9.1-01.01", "window-overflow-stream", "unobservable")
 }
+
+func TestErrorResponseBeforeStreamReset2(t *testing.T) {
+	for _, ackFirst := range []bool{false, true} {
+		r := frameErrorOrigin(t, func(f *http2.Framer, p [8]byte) error {
+			return writeDelayedReset2(f, p, ackFirst)
+		})
+
+		expectRule(t, r, "R9113-8.1-03.01", "trailers-without-end", "pass")
+	}
+}
+
+func writeDelayedReset2(f *http2.Framer, p [8]byte, ackFirst bool) error {
+	if err := replyToPings(f, p); err != nil {
+		return err
+	}
+	if !bothWindowsUpdated(f) {
+		return nil
+	}
+	fr, _ := f.ReadFrame()
+	ping, ok := fr.(*http2.PingFrame)
+	if !ok {
+		return nil
+	}
+	if err := f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndHeaders: true, BlockFragment: []byte{0x8c}}); err != nil {
+		return err
+	}
+	if ackFirst {
+		_ = f.WritePing(true, ping.Data)
+	}
+	_ = f.WriteData(1, true, []byte("no"))
+	if !ackFirst {
+		_ = f.WritePing(true, ping.Data)
+	}
+	return f.WriteRSTStream(1, http2.ErrCodeProtocol)
+}

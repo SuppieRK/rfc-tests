@@ -86,7 +86,7 @@ func (opt Options) readiness(ctx context.Context, j contracts.Job, sample *excha
 }
 
 func (s Scope) multiplexedReadiness(j contracts.Job, x *exchange, err error) (Scope, bool) {
-	if err != nil && (len(x.sections) > 0 || x.observedServerFrames2() || x.oversized || x.firstFrame != "" && x.firstFrame != "SETTINGS") {
+	if err != nil && x.hasFrameEvidence() {
 		s.Gate = "ready"
 		s.Reason = "Received protocol evidence, identity unavailable"
 		s.Observed = &x.protocol
@@ -214,4 +214,11 @@ func (s *Scope) baselineReadiness(res observation, err error, size int) {
 		s.Gate = "ready"
 		s.Reason = fmt.Sprintf("GET matched the known %d-byte representation", size)
 	}
+}
+
+func (x *exchange) hasFrameEvidence() bool {
+	if x.protocol == protocolHTTP3 {
+		return len(x.sections) > 0 || x.earlyData || x.responseGoAway || x.responseCancelPush || x.responseSettings || x.serverTypes != (serverFrames3{})
+	}
+	return len(x.sections) > 0 || x.earlyData || x.observedServerFrames2() || x.oversized || x.firstFrame != "" && x.firstFrame != "SETTINGS"
 }

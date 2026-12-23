@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -15,24 +16,25 @@ import (
 )
 
 type control3 struct {
-	secondControl              bool
-	streamErr                  error
-	typed                      bool
-	goAway                     []uint64
-	badGoAway, partialGoAway   bool
-	tailErr                    error
-	data, headers, pushPromise bool
-	serverTypes                serverFrames3
-	reserved                   []uint64
-	first                      uint64
-	hasFirst                   bool
-	duplicate                  bool
-	invalidPair                bool
-	settingsFrames             int
-	partialSettings            bool
-	setting                    uint64
-	count                      int
-	err                        error
+	connectSetting           *uint64
+	secondControl            bool
+	streamErr                error
+	typed                    bool
+	goAway                   []uint64
+	badGoAway, partialGoAway bool
+	tailErr                  error
+	data, headers            bool
+	serverTypes              serverFrames3
+	reserved                 []uint64
+	first                    uint64
+	hasFirst                 bool
+	duplicate                bool
+	invalidPair              bool
+	settingsFrames           int
+	partialSettings          bool
+	setting                  uint64
+	count                    int
+	err                      error
 }
 
 // RFC 9114 section 6.2.1. The server may open QPACK streams first.
@@ -130,8 +132,13 @@ func (c *control3) settingPairs(data []byte) bool {
 		if err != nil {
 			return false
 		}
-		if _, err = quicvarint.Read(values); err != nil {
+		value, err := quicvarint.Read(values)
+		if err != nil {
 			return false
+		}
+		// RFC 9220 section 3 imports RFC 8441 section 3.
+		if id == 8 && (c.connectSetting == nil || value > 1) {
+			c.connectSetting = &value
 		}
 		// RFC 9114 section 7.2.4.1. Other unknown identifiers are allowed.
 		if id >= 2 && id <= 5 {
@@ -214,8 +221,6 @@ func (c *control3) consumeControlFrame(r *bufio.Reader, kind, size uint64) error
 		c.headers = true
 	case 4:
 		return c.settings(r, size)
-	case 5: // RFC 9114 section 7.2.5.
-		c.pushPromise = true
 	case 7:
 		return c.readGoAway(r, size)
 	}
@@ -322,13 +327,16 @@ func (a audit) controlTypes3(c *control3) {
 		return
 	}
 	c.serverTypes.check(a, c.first == 4 && c.tailErr == nil)
+	if v := c.connectSetting; v != nil {
+		a.check("R9220-3-01.01", "SETTINGS_ENABLE_CONNECT_PROTOCOL = 0 or 1", strconv.FormatUint(*v, 10), *v <= 1)
+	}
 	for _, frame := range []struct {
 		id, name string
 		seen     bool
 	}{
 		{"R9114-7.2.1-02.01", "DATA", c.data || c.first == 0},
 		{"R9114-7.2.2-02.01", "HEADERS", c.headers || c.first == 1},
-		{"R9114-7.2.5-02.01", "PUSH_PROMISE", c.pushPromise || c.first == 5},
+		{"R9114-7.2.5-02.01", "PUSH_PROMISE", c.serverTypes.pushPromise},
 	} {
 		if c.first == 4 || frame.seen {
 			a.controlFrame3(frame.id, frame.name, frame.seen, c.tailErr)

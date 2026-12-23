@@ -1,12 +1,15 @@
 package verify
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/hpack"
@@ -34,7 +37,11 @@ func (o Options) exchange2(ctx context.Context, j contracts.Job, r streamRequest
 		return exchange{}, err
 	}
 	defer release()
-	f, err := startHTTP2(c)
+	input := bufio.NewReaderSize(c, 16384)
+	f, err := startHTTP2(struct {
+		io.Reader
+		io.Writer
+	}{input, c})
 	if err != nil {
 		return exchange{}, err
 	}
@@ -50,17 +57,21 @@ func (o Options) exchange2(ctx context.Context, j contracts.Job, r streamRequest
 		}
 	}
 	response := response2{
-		protocol: protocolHTTP2,
-		frames:   f, decoder: decoder, limit: r.limit,
+		protocol: protocolHTTP2, input: input,
+		frames: f, decoder: decoder, limit: r.limit,
 		request: headers, sent: r.use == nil, use: r.use,
 	}
 	err = response.read()
 	if err == nil && r.connection {
 		response.ping = response.ping2(false)
 	} else if err == nil && r.malformed {
-		// RFC 9113 section 8.1.1 permits an early response before the
-		// error. Observe through the matching ACK, bounded by the same deadline.
-		response.ping2(true)
+		// RFC 9113 sections 6.7 and 8.1.1. A prioritized ACK can precede
+		// the reset. Keep the original deadline and allow a short drain.
+		if p := response.ping2(true); p.err == nil && !response.requestReset {
+			timer := time.AfterFunc(50*time.Millisecond, func() { _ = c.SetReadDeadline(time.Now()) })
+			response.drainReset2(p)
+			timer.Stop()
+		}
 	}
 	return response.exchange, err
 }
@@ -96,6 +107,11 @@ func (x *response2) ping2(afterMalformed bool) *pingReply {
 // its own ACK and retains any intervening stream or connection error.
 func (x *response2) pingFrame(p *pingReply, frame http2.Frame, afterMalformed bool) bool {
 	switch v := frame.(type) {
+	case *http2.DataFrame, *http2.HeadersFrame:
+		// RFC 9113 section 5.1. A response can end before the PING exchange.
+		if x.streamFIN && v.Header().StreamID == 1 {
+			x.afterEnd = true
+		}
 	case *http2.PingFrame:
 		if v.IsAck() && (!afterMalformed || v.Data == p.sent) {
 			p.received = v.Data
@@ -113,6 +129,15 @@ func (x *response2) pingFrame(p *pingReply, frame http2.Frame, afterMalformed bo
 		}
 	}
 	return false
+}
+
+func (x *response2) drainReset2(p *pingReply) {
+	for range 128 {
+		frame, err := x.nextFrame()
+		if err != nil || x.pingFrame(p, frame, true) {
+			return
+		}
+	}
 }
 
 func (a audit) pingReply(p *pingReply) {
@@ -156,9 +181,11 @@ func requestHeaders2(fields []wireField, more bool) (http2.HeadersFrameParam, er
 // against the same observation budget as every other frame.
 type response2 struct {
 	exchange
+	input                               *bufio.Reader
 	frames                              *http2.Framer
 	decoder                             *hpack.Decoder
 	limit, count                        int
+	pushBlock                           uint32
 	maxFrameSize, tableSize, maxStreams uint32
 	request                             http2.HeadersFrameParam
 	sent                                bool
@@ -167,45 +194,95 @@ type response2 struct {
 
 // Retain preface evidence even if it arrives after the response body.
 func (x *response2) nextFrame() (http2.Frame, error) {
+	// RFC 9113 sections 4.3 and 6.10. The framer tracks HEADERS
+	// but not PUSH_PROMISE. Check its continuations here instead.
+	x.frames.AllowIllegalReads = x.pushBlock != 0
 	header, err := x.frames.ReadFrameHeader()
+	x.frames.AllowIllegalReads = false
 	if err != nil {
 		// RFC 9113 section 4.3. The framer enforces field block order
 		// when reading the next header, before decoding its payload.
 		if _, ok := errors.AsType[http2.ConnectionError](err); ok {
-			x.faultRule = "R9113-4.3-02.01"
-			x.faultDetail = fmt.Sprintf("Unexpected %s on stream %d", header.Type, header.StreamID)
+			x.fault("R9113-4.3-02.01", fmt.Sprintf("Unexpected %s on stream %d", header.Type, header.StreamID))
 		}
 		// An HTTP/1.x response can look like an oversized frame.
 		x.oversized = errors.Unwrap(err) == nil && errors.Is(err, http2.ErrFrameTooLarge)
 		return nil, err
 	}
-	if wrongStream2(header) {
-		x.faultRule = "R9113-5.1-04.01"
-		x.faultDetail = fmt.Sprintf("%s on stream %d", header.Type, header.StreamID)
-		return nil, errors.New(x.faultDetail)
+	if err := x.validateHeader(header); err != nil {
+		return nil, err
+	}
+	if header.Type == http2.FrameSettings && x.input != nil {
+		if raw, err := x.input.Peek(int(header.Length)); err == nil {
+			x.recordSettings(raw)
+		}
 	}
 	frame, err := x.frames.ReadFrameForHeader(header)
 	if err != nil {
 		x.rejected(header, err)
 		return nil, err
 	}
-	if _, ok := frame.(*http2.PushPromiseFrame); ok {
-		x.serverPush = true
-	} else if s, ok := frame.(*http2.SettingsFrame); ok {
+	x.recordFrame(header, frame)
+	return frame, acknowledge2(x.frames, frame)
+}
+
+// RFC 9113 section 6.5.2. A rejected initial window can hide other
+// parameters in the same complete SETTINGS payload.
+func (x *response2) recordSettings(raw []byte) {
+	for len(raw) >= 6 {
+		x.recordSetting(http2.Setting{ID: http2.SettingID(binary.BigEndian.Uint16(raw)), Val: binary.BigEndian.Uint32(raw[2:])})
+		raw = raw[6:]
+	}
+}
+
+func (x *response2) validateHeader(header http2.FrameHeader) error {
+	if x.firstFrame == "" {
+		x.firstFrame = header.Type.String()
+		if header.Type == http2.FrameSettings && header.Flags.Has(http2.FlagSettingsAck) {
+			x.firstFrame = "SETTINGS ACK"
+		}
+	}
+	if x.pushBlock != 0 && (header.Type != http2.FrameContinuation || header.StreamID != x.pushBlock) {
+		x.fault("R9113-4.3-02.01", fmt.Sprintf("Expected CONTINUATION on stream %d, received %s on stream %d", x.pushBlock, header.Type, header.StreamID))
+	}
+	return x.checkHeader(header)
+}
+
+func (x *response2) recordFrame(header http2.FrameHeader, frame http2.Frame) {
+	if header.Type == http2.FramePushPromise && !header.Flags.Has(http2.FlagPushPromiseEndHeaders) {
+		x.pushBlock = header.StreamID
+	}
+	if header.Type == http2.FrameContinuation && header.Flags.Has(http2.FlagContinuationEndHeaders) {
+		x.pushBlock = 0
+	}
+	if s, ok := frame.(*http2.SettingsFrame); ok {
 		if s.IsAck() {
 			x.ack = true
 		}
-		for i := 0; i < s.NumSettings(); i++ {
+		for i := 0; x.input == nil && i < s.NumSettings(); i++ {
 			x.recordSetting(s.Setting(i))
 		}
 	}
-	return frame, acknowledge2(x.frames, frame)
+}
+
+func (x *response2) recordConnectSetting(value uint32) {
+	if x.connectSetting == nil || value > 1 {
+		x.connectSetting = &value
+	}
+	if value == 1 {
+		x.connectEnabled = true
+	}
+	if value == 0 && x.connectEnabled {
+		x.connectRevoked = true
+	}
 }
 
 // RFC 9113 sections 6.5.2 and 8.4. Keep evidence of an invalid
 // value even when a later setting changes the negotiated limits.
 func (x *response2) recordSetting(s http2.Setting) {
 	switch s.ID {
+	case http2.SettingEnableConnectProtocol: // RFC 8441 section 3.
+		x.recordConnectSetting(s.Val)
 	case http2.SettingMaxConcurrentStreams:
 		x.maxStreams = s.Val
 	case http2.SettingHeaderTableSize:
@@ -235,7 +312,7 @@ func (x *response2) read() error {
 			return err
 		}
 		if x.count == 0 {
-			if err := x.preface(frame); err != nil {
+			if err := checkPreface2(frame); err != nil {
 				return err
 			}
 		}
@@ -251,14 +328,12 @@ func (x *response2) read() error {
 	return errFrameLimit
 }
 
-func (x *response2) preface(frame http2.Frame) error {
-	x.firstFrame = frame.Header().Type.String()
+func checkPreface2(frame http2.Frame) error {
 	settings, ok := frame.(*http2.SettingsFrame)
 	if !ok {
 		return errors.New("no initial SETTINGS")
 	}
 	if settings.IsAck() {
-		x.firstFrame = "SETTINGS ACK"
 		return errors.New("initial SETTINGS was an ACK")
 	}
 	return nil
@@ -302,7 +377,12 @@ func (x *response2) headers(v *http2.HeadersFrame) (bool, error) {
 	if !x.sent || v.StreamID != 1 {
 		return false, errors.New("response on unrelated stream")
 	}
+	// RFC 9113 section 8.1. Only a final response or trailers may end the stream.
 	ended := v.StreamEnded()
+	x.streamFIN = ended
+	if x.status != 0 && !ended {
+		x.unfinishedTrailers = true
+	}
 	block, err := x.headerBlock(v)
 	if err != nil {
 		return false, err
@@ -311,6 +391,7 @@ func (x *response2) headers(v *http2.HeadersFrame) (bool, error) {
 		return false, err
 	}
 	if ended && x.status == 0 {
+		x.earlyEnd = true
 		return false, errors.New("response ended before final status")
 	}
 	if x.use != nil && x.status != 0 {
@@ -360,7 +441,9 @@ func (x *response2) decodeSection(block []byte) error {
 }
 
 func (x *response2) content(v *http2.DataFrame) (bool, error) {
+	x.streamFIN = v.StreamEnded()
 	if v.StreamID != 1 || x.status == 0 {
+		x.earlyData = v.StreamID == 1
 		return false, errors.New("unattributed DATA")
 	}
 	data := v.Data()

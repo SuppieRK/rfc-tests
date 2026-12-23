@@ -64,6 +64,8 @@ func (a audit) responseFrames(x exchange, err error) {
 		rules = fieldRules{"R9114-4", "R9114-4.3-02.01", "R9114-4.2-02.01", "R9114-10.3-02.01", "R9114-4.5-01.01"}
 	} else {
 		a.connectionFrames2(x)
+		a.responseSequence2(x)
+		a.extensions2(x)
 	}
 	for n, section := range x.sections {
 		sub := a
@@ -91,10 +93,10 @@ func (a audit) connectionFrames2(x exchange) {
 	if v := x.sizeSetting; v != nil {
 		a.check("R9113-6.5.2-03.02", "SETTINGS_MAX_FRAME_SIZE from 16384 through 16777215", strconv.FormatUint(uint64(*v), 10), validFrameSize2(*v))
 	}
-	if x.faultRule != "" {
-		a.check(x.faultRule, "Valid server frame", x.faultDetail, false)
+	for _, fault := range x.faults {
+		a.check(fault.rule, "Valid server frame", fault.detail, false)
 	}
-	if v := x.windowSetting; v != nil && x.faultRule != "R9113-6.5.2-03.03" {
+	if v := x.windowSetting; v != nil {
 		a.check("R9113-6.5.2-03.03", "Initial stream window at most 2³¹−1", strconv.FormatUint(uint64(*v), 10), *v <= 1<<31-1)
 	}
 	// RFC 9113 section 6.4. A reset on the request stream cannot
@@ -205,4 +207,33 @@ func requestFields(req *http.Request) []wireField {
 		fields = append(fields, wireField{"sec-websocket-version", "13"})
 	}
 	return fields
+}
+
+// RFC 9113 sections 5.1 and 8.1. Only judge observed message boundaries.
+func (a audit) responseSequence2(x exchange) {
+	if x.earlyData || len(x.data) > 0 {
+		a.check("R9113-8.1-04.01", "DATA after final response headers", fmt.Sprintf("Early DATA: %t", x.earlyData), !x.earlyData)
+	}
+	if x.earlyEnd || len(x.sections) > 1 && !x.sections[1].trailer {
+		a.check("R9113-8.1-04.02", "Informational response without END_STREAM", fmt.Sprintf("Early END_STREAM: %t", x.earlyEnd), !x.earlyEnd)
+	}
+	if x.unfinishedTrailers || len(x.sections) > 0 && x.sections[len(x.sections)-1].trailer {
+		a.check("R9113-8.1-04.03", "END_STREAM on trailers", fmt.Sprintf("Unfinished trailers: %t", x.unfinishedTrailers), !x.unfinishedTrailers)
+	}
+	if x.afterEnd {
+		a.check("R9113-5.1-04.01", "No further DATA or HEADERS", "Frame on stream 1 after END_STREAM", false)
+	}
+}
+
+// RFC 8441 section 3 and RFC 9218 section 7.1.
+func (a audit) extensions2(x exchange) {
+	if v := x.connectSetting; v != nil {
+		a.check("R8441-3-01.01", "SETTINGS_ENABLE_CONNECT_PROTOCOL = 0 or 1", strconv.FormatUint(uint64(*v), 10), *v <= 1)
+	}
+	if x.connectEnabled {
+		a.check("R8441-3-01.02", "No 0 after enabling extended CONNECT", fmt.Sprintf("Revoked: %t", x.connectRevoked), !x.connectRevoked)
+	}
+	if x.priorityUpdate || x.status != 0 {
+		a.check("R9218-7.1-01.01", "No server PRIORITY_UPDATE", fmt.Sprintf("Observed: %t", x.priorityUpdate), !x.priorityUpdate)
+	}
 }

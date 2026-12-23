@@ -75,18 +75,23 @@ func expectRejectedFields(t *testing.T, r Report, protocol string) {
 
 // Refuse requests other than the control with an error of the wrong type.
 func TestMalformedRequestErrorType(t *testing.T) {
-	r := malformedRejection(t, false)
+	r := malformedRejection(t, "reset")
 	expectRule(t, r, "R9113-8.2.2-02.01", "connection-field", "pass")
 	expectRule(t, r, "R9113-8.1.1-02.01", "connection-field", "warning")
 }
 
 // RFC 9113 section 8.1.1. A response does not replace the error code.
 func TestMalformedResponseBeforeReset(t *testing.T) {
-	r := malformedRejection(t, true)
+	r := malformedRejection(t, "response")
 	expectRule(t, r, "R9113-8.1.1-02.01", "connection-field", "warning")
 }
 
-func malformedRejection(t *testing.T, respond bool) Report {
+func TestMalformedResetAfterAck2(t *testing.T) {
+	r := malformedRejection(t, "ack-first")
+	expectRule(t, r, "R9113-8.1.1-02.01", "connection-field", "warning")
+}
+
+func malformedRejection(t *testing.T, mode string) Report {
 	t.Helper()
 	var control atomic.Int64
 	s := wireServer(t, func(f *http2.Framer, _ net.Conn) error {
@@ -102,10 +107,13 @@ func malformedRejection(t *testing.T, respond bool) Report {
 		if err := f.WriteSettings(); err != nil {
 			return err
 		}
-		if respond {
+		if mode != "reset" {
 			if err := f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndStream: true, EndHeaders: true, BlockFragment: []byte{0x8c}}); err != nil {
 				return err
 			}
+		}
+		if mode == "ack-first" {
+			_ = replyToNextPing(f)
 		}
 		return f.WriteRSTStream(1, http2.ErrCodeFlowControl)
 	})
