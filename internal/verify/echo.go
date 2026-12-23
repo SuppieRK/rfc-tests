@@ -38,11 +38,11 @@ func (r *Report) checkEcho(ctx context.Context, o Options, i int, j contracts.Jo
 	// RFC 9112 section 6.3 item 5 permits rejecting even an identical
 	// decimal list. Only an accepted list triggers the single-length rule.
 	listCase := audit{r, i, "equal-lengths", "One field containing two identical decimal values"}
-	equal := o.observe(ctx, j, requestLine(j, "POST", j.Fixture.Path, "Content-Length: 4, 4\r\n")+"test", false)
+	equal := listCase.checkedStatus(o.observe(ctx, j, requestLine(j, "POST", j.Fixture.Path, "Content-Length: 4, 4\r\n")+"test", false))
 	switch {
 	case equal.echoes("test"):
 		listCase.check(equalLengthRule, "One four-byte content length", exactEcho, true)
-	case equal.code == 400:
+	case equal.err == nil && equal.code == 400:
 		r.gap(i, equalLengthRule, "inapplicable", "Identical length list rejected as permitted by RFC 9110 section 8.6")
 	default:
 		listCase.block(equalLengthRule, "Single length not established")
@@ -50,7 +50,7 @@ func (r *Report) checkEcho(ctx context.Context, o Options, i int, j contracts.Jo
 	// RFC 9112 section 6. The ordinary POST already carried these
 	// four bytes. Only score an OPTIONS route which also echoes content.
 	opt := audit{r, i, "options-body", "Four bytes with the same declared length on POST and OPTIONS"}
-	reply := o.observe(ctx, j, requestLine(j, "OPTIONS", j.Fixture.Path, "Content-Type: text/plain\r\nContent-Length: 4\r\n")+"test", false)
+	reply := opt.checkedStatus(o.observe(ctx, j, requestLine(j, "OPTIONS", j.Fixture.Path, "Content-Type: text/plain\r\nContent-Length: 4\r\n")+"test", false))
 	if reply.echoes("test") {
 		opt.check(methodFramingRule, "Same length framing across methods", "Exact OPTIONS and POST echo", true)
 	} else if reply.err != nil {
@@ -73,7 +73,7 @@ func (r *Report) checkTruncated(ctx context.Context, o Options, i int, j contrac
 	}
 	a := audit{r, i, name, "Echo upload stopped after two content bytes by TCP write shutdown"}
 	req := "POST " + j.Fixture.Path + " HTTP/1.1\r\nHost: " + j.Binding.Authority + "\r\n" + tail
-	x := o.observe(ctx, j, req, true)
+	x := a.checkedStatus(o.observe(ctx, j, req, true))
 	// RFC 9112 section 8 permits closure without an error response.
 	silent := x.end == orderlyEOF && len(x.raw) == 0
 	if !chunked {
@@ -111,7 +111,7 @@ func (r *Report) checkCodingErrors(ctx context.Context, o Options, i int, j cont
 		{"chunked-parameter", "R9112-7.1-04.01", "chunked;example=1"},
 	} {
 		a := audit{r, i, c.name, "Single POST with " + c.coding}
-		x := o.observe(ctx, j, requestLine(j, "POST", j.Fixture.Path, "Transfer-Encoding: "+c.coding+"\r\n")+chunks, false)
+		x := a.checkedStatus(o.observe(ctx, j, requestLine(j, "POST", j.Fixture.Path, "Transfer-Encoding: "+c.coding+"\r\n")+chunks, false))
 		if x.err != nil {
 			a.block(c.id, x.err.Error())
 			continue
@@ -156,12 +156,12 @@ func (r *Report) checkCompression(ctx context.Context, o Options, i int, j contr
 	} {
 		coding := tc.name
 		body := fmt.Sprintf("%x\r\n%s\r\n0\r\n\r\n", len(tc.data), tc.data)
-		send := func(name string) observation {
-			return o.observe(ctx, j, requestLine(j, "POST", j.Fixture.Path, "Transfer-Encoding: "+name+", chunked\r\n")+body, false)
-		}
 		a := audit{r, i, "transfer-" + coding, "Single " + coding + " transfer followed by chunked"}
+		send := func(name string) observation {
+			return a.checkedStatus(o.observe(ctx, j, requestLine(j, "POST", j.Fixture.Path, "Transfer-Encoding: "+name+", chunked\r\n")+body, false))
+		}
 		x := send(coding)
-		if codingRefused(x.code, rejectedUnknown) {
+		if x.err == nil && codingRefused(x.code, rejectedUnknown) {
 			r.gap(i, transferCodingRule, "inapplicable", fmt.Sprintf("%s transfer coding refused (%d)", coding, x.code))
 			continue
 		}
@@ -278,7 +278,7 @@ func (r *Report) checkUncodedEcho(ctx context.Context, o Options, i int, j contr
 		{"mime-coding", "R9112-B.5-01.01", "Content-Length: 4\r\nContent-Transfer-Encoding: base64\r\n", "YWJj"},
 	} {
 		a := audit{r, i, c.name, "POST with " + strconv.Itoa(len(c.want)) + " content octets"}
-		x := o.observe(ctx, j, requestLine(j, "POST", j.Fixture.Path, c.fields)+c.want, false)
+		x := a.checkedStatus(o.observe(ctx, j, requestLine(j, "POST", j.Fixture.Path, c.fields)+c.want, false))
 		if x.err != nil || x.code != 200 {
 			a.block(c.id, "Echo unavailable for this request")
 			continue
@@ -301,7 +301,7 @@ func (r *Report) checkLeadingField(ctx context.Context, o Options, i int, j cont
 	// must still be processed. The public route echoes the first value.
 	lead := audit{r, i, "leading-field", "Whitespace before first field, followed by a valid value"}
 	req := "GET " + j.Fixture.Path + " HTTP/1.1\r\n X-Example: ignored\r\nHost: " + j.Binding.Authority + "\r\nX-Example: normal\r\nConnection: close\r\n\r\n"
-	x := o.observe(ctx, j, req, false)
+	x := lead.checkedStatus(o.observe(ctx, j, req, false))
 	switch {
 	case x.err == nil && x.code >= 400 && x.code < 500:
 		lead.check(leadingFieldRule, "Reject or ignore the entire line", strconv.Itoa(x.code), true)
@@ -329,7 +329,7 @@ func (r *Report) checkTransferEcho(ctx context.Context, o Options, i int, j cont
 			continue
 		}
 		control = c.name != fixedRequest && c.name != plainChunked
-		x := o.observe(ctx, j, requestLine(j, "POST", j.Fixture.Path, c.field+"\r\n")+c.body, false)
+		x := a.checkedStatus(o.observe(ctx, j, requestLine(j, "POST", j.Fixture.Path, c.field+"\r\n")+c.body, false))
 		if x.err != nil {
 			a.block(c.id, x.err.Error())
 			continue

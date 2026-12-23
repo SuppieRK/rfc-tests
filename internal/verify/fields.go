@@ -62,30 +62,39 @@ func (a audit) responseFrames(x exchange, err error) {
 	if x.protocol == protocolHTTP3 {
 		rules = fieldRules{"R9114-4", "R9114-4.3-02.01", "R9114-4.2-02.01", "R9114-10.3-02.01", "R9114-4.5-01.01"}
 	} else {
-		if x.firstFrame != "" {
-			a.check("R9113-3.4-02.01", "SETTINGS as the server preface", x.firstFrame, x.firstFrame == "SETTINGS")
-		}
-		if x.ack {
-			a.check("R9113-3.4-02.02", "Acknowledge the client preface SETTINGS", "SETTINGS ACK", true)
-		}
-		if x.resetStream != 0 {
-			a.check("R9113-6.4-01.01", "RST_STREAM on the open stream", fmt.Sprintf("Stream %d", x.resetStream), x.resetStream == 1)
-		}
-		if x.oversized {
-			a.check("R9113-4.1-02.01", "Frame payload at most 16384 octets", "Frame exceeded advertised limit", false)
-		}
+		a.connectionFrames2(x)
 	}
 	for n, section := range x.sections {
 		sub := a
 		sub.evidence += fmt.Sprintf(", field section %d", n+1)
-		sub.fieldSyntax(section.fields, rules.syntax)
+		sub.fieldSyntax(section.fields, rules.syntax, x.protocol)
 		sub.responseSection(section, rules)
+	}
+}
+
+func (a audit) connectionFrames2(x exchange) {
+	if x.firstFrame != "" {
+		a.check("R9113-3.4-02.01", "SETTINGS as the server preface", x.firstFrame, x.firstFrame == "SETTINGS")
+	}
+	if x.ack {
+		a.check("R9113-3.4-02.02", "Acknowledge the client preface SETTINGS", "SETTINGS ACK", true)
+	}
+	// RFC 9113 section 6.4. A reset on the request stream cannot
+	// cancel the evidence of a separate reset on an idle stream.
+	const resetRule = "R9113-6.4-01.01"
+	if x.idleReset != 0 {
+		a.check(resetRule, "Reset on an open stream", fmt.Sprintf("Reset on idle stream %d", x.idleReset), false)
+	} else if x.requestReset {
+		a.check(resetRule, "Reset on an open stream", "Reset on request stream 1", true)
+	}
+	if x.oversized {
+		a.check("R9113-4.1-02.01", "Frame payload at most 16384 octets", "Frame exceeded advertised limit", false)
 	}
 }
 
 // RFC 9113 section 8.2.1 and RFC 9114 section 10.3. Check raw fields
 // before converting names or trimming whitespace. Do not log field values.
-func (a audit) fieldSyntax(fields []wireField, id string) {
+func (a audit) fieldSyntax(fields []wireField, id, protocol string) {
 	var invalid, padded []string
 	for _, f := range fields {
 		if !token(strings.TrimPrefix(f.name, ":")) || !httpguts.ValidHeaderFieldValue(f.value) {
@@ -95,7 +104,7 @@ func (a audit) fieldSyntax(fields []wireField, id string) {
 		}
 	}
 	// RFC 9114 section 10.3 is ambiguous about the position of legal characters.
-	if len(invalid) == 0 && len(padded) > 0 && id == "R9114-10.3-02.01" {
+	if len(invalid) == 0 && len(padded) > 0 && protocol == protocolHTTP3 {
 		a.recommend(id, "Avoid leading or trailing SP or HTAB", fmt.Sprintf("Padded fields %q", padded), false)
 		return
 	}

@@ -182,6 +182,16 @@ func codingOrigin(t *testing.T, refusal int) Report {
 
 func scriptedReplies(t *testing.T, refusal int, nulReply string) Report {
 	t.Helper()
+	return scriptedResponseOrigin(t, refusal, func(head string, _ *bufio.Reader) string {
+		if strings.Contains(head, "X-Example: a\x00b") {
+			return nulReply
+		}
+		return ""
+	})
+}
+
+func scriptedResponseOrigin(t *testing.T, refusal int, override func(string, *bufio.Reader) string) Report {
+	t.Helper()
 	s := httptest.NewUnstartedServer(http.HandlerFunc(serveIdentity))
 	done := make(chan struct{})
 	go func() {
@@ -191,7 +201,7 @@ func scriptedReplies(t *testing.T, refusal int, nulReply string) Report {
 			if err != nil {
 				return
 			}
-			serveScript(t, c, refusal, nulReply)
+			serveScript(t, c, refusal, override)
 		}
 	}()
 	defer func() { closeFixture(t, s.Listener); <-done }()
@@ -201,7 +211,7 @@ func scriptedReplies(t *testing.T, refusal int, nulReply string) Report {
 	return evaluate(t, target, Options{})
 }
 
-func serveScript(t *testing.T, c net.Conn, refusal int, nulReply string) {
+func serveScript(t *testing.T, c net.Conn, refusal int, override func(string, *bufio.Reader) string) {
 	defer closeFixture(t, c)
 	if err := c.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
 		t.Error(err)
@@ -212,11 +222,12 @@ func serveScript(t *testing.T, c net.Conn, refusal int, nulReply string) {
 	if err != nil {
 		return
 	}
+	if reply := override(request, in); reply != "" {
+		writeFixture(t, c, reply)
+		return
+	}
 	body := identity
 	switch {
-	case nulReply != "" && strings.Contains(request, "X-Example: a\x00b"):
-		writeFixture(t, c, nulReply)
-		return
 	case strings.HasPrefix(request, "GET /field "):
 		body = "lost"
 		if strings.Contains(request, "\r\n X-Example:") {
@@ -450,4 +461,39 @@ func TestChunkExtensionWhitespace(t *testing.T) {
 	})
 	expectRule(t, r, "R9112-7.1.1-02.01", "chunked-request", "pass")
 	expectRule(t, r, "R9110-5.6.3-01.01", "chunk-extension-bws", "warning")
+}
+
+// RFC 9112 section 4. A number in a non-HTTP reply cannot prove rejection.
+func TestInvalidRejectionStatus(t *testing.T) {
+	r := scriptedResponseOrigin(t, 0, func(head string, in *bufio.Reader) string {
+		const invalid = "NOTHTTP 400 Bad\r\nContent-Length: 0\r\n\r\n"
+		if strings.Contains(head, "Transfer-Encoding: example-unsupported,") {
+			return "NOTHTTP 501 Bad\r\nContent-Length: 0\r\n\r\n"
+		}
+		if strings.Contains(head, "\r\n X-Example: ignored") || strings.Contains(head, "Content-Length: 4, 4") || strings.HasPrefix(head, "GET http://app.example.test/ ") {
+			return invalid
+		}
+		if strings.HasPrefix(head, "POST /echo ") && strings.Contains(head, "Transfer-Encoding: chunked\r\n") {
+			size, _ := in.Peek(3)
+			if string(size) == "0x4" || strings.Contains(head, "Content-Length: 14\r\n") {
+				return invalid
+			}
+		}
+		return ""
+	})
+	for _, name := range []string{"leading-field", "coding-over-length", "prefixed-chunk-size", "unknown-coding", "equal-lengths", "absolute-form"} {
+		expectRule(t, r, "R9112-4-01.01", name, "fail")
+	}
+}
+
+// RFC 9110 section 7.4. No response means the reason for closing is unknown.
+func TestSilentHTTPSOverCleartext(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.URL.Scheme == "https" {
+			raw(t, w, "")
+			return
+		}
+		serveIdentity(w, q)
+	})
+	expectScenarioGap(t, r, "R9110-7.4-01.01", "https-over-cleartext", "unobservable")
 }

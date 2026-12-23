@@ -94,6 +94,9 @@ func parseWire(data []byte) (x observation) {
 	for {
 		var m message
 		m, data, x.err = lines(data)
+		if errors.Is(x.err, errInvalidStatus) {
+			x.message = m
+		}
 		if x.err != nil {
 			return
 		}
@@ -322,12 +325,14 @@ func (m *message) addField(b []byte, first bool) {
 	m.fields.Add(name, strings.Trim(value, " \t"))
 }
 
+var errInvalidStatus = errors.New("unrecognized status line")
+
 func (m *message) readStatus(b []byte) error {
 	m.statusCRLF = m.crlf
 	m.line = string(b)
 	parts := strings.Fields(m.line)
 	if len(parts) < 2 || len(parts[1]) != 3 || !digits(parts[1]) {
-		return errors.New("unrecognized status line")
+		return errInvalidStatus
 	}
 	m.version = parts[0]
 	m.code, _ = strconv.Atoi(parts[1])

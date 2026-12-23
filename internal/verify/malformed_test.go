@@ -187,6 +187,28 @@ func writeLengthResponse3(t *testing.T, s io.Writer, length string) {
 
 // Refuse requests with an added field using an error of the wrong type.
 func TestMalformedRequestErrorTypeHTTP3(t *testing.T) {
+	r := malformedReply3(t, func(s *quic.Stream) {
+		s.CancelWrite(quic.StreamErrorCode(http3.ErrCodeInternalError))
+	})
+	expectRule(t, r, "R9114-4.2-04.01", "connection-field", "pass")
+	expectRule(t, r, "R9114-4.1.2-03.01", "connection-field", "fail")
+}
+
+// RFC 9114 section 8. Unknown error codes are equivalent to H3_NO_ERROR.
+func TestUnknownStreamErrorHTTP3(t *testing.T) {
+	for _, code := range []quic.StreamErrorCode{0x424242, quic.StreamErrorCode(http3.ErrCodeNoError)} {
+		r := malformedReply3(t, func(s *quic.Stream) { s.CancelWrite(code) })
+		expectScenarioGap(t, r, "R9114-4.2-04.01", "connection-field", "unobservable")
+		for _, f := range r.Findings {
+			if f.Rule == "R9114-4.1.2-03.01" {
+				t.Errorf("error %x used to judge rejection: %v", code, f)
+			}
+		}
+	}
+}
+
+func malformedReply3(t *testing.T, reply func(*quic.Stream)) Report {
+	t.Helper()
 	var control atomic.Int64
 	target, opt := rawHTTP3Fixture(t, "http3", func(t *testing.T, c *quic.Conn) {
 		s, err := c.AcceptStream(t.Context())
@@ -203,12 +225,10 @@ func TestMalformedRequestErrorTypeHTTP3(t *testing.T) {
 			closeFixture(t, s)
 			return
 		}
-		s.CancelWrite(quic.StreamErrorCode(http3.ErrCodeInternalError))
+		reply(s)
 	})
 	opt.Timeout = 500 * time.Millisecond
-	r := evaluate(t, target, opt)
-	expectRule(t, r, "R9114-4.2-04.01", "connection-field", "pass")
-	expectRule(t, r, "R9114-4.1.2-03.01", "connection-field", "fail")
+	return evaluate(t, target, opt)
 }
 
 // RFC 9113 sections 8.2.1 and 8.6. A rejection is still an HTTP response.
@@ -254,39 +274,74 @@ func TestResetOnIdleStream(t *testing.T) {
 
 // RFC 9113 sections 8.1.1 and 8.3. A response may precede the stream error.
 func TestTrailerErrorAfterSuccess(t *testing.T) {
-	s := wireServer(t, func(f *http2.Framer, _ net.Conn) error {
-		fr, err := f.ReadFrame()
-		if err != nil {
-			return err
-		}
-		if fr.(*http2.HeadersFrame).StreamEnded() {
-			return writeWireResponse(f, "valid")
-		}
-		if _, err = f.ReadFrame(); err != nil {
-			return err
-		}
-		if err = writeWireResponse(f, "valid"); err != nil {
-			return err
-		}
-		return resetBeforeAck(f)
-	})
-	defer s.Close()
-	r := evaluate(t, protocolTarget(t, s, "http2", "HTTP/2"), Options{})
+	r := resetOrigin(t, 1)
 	expectRule(t, r, "R9113-8.3-03.01", "pseudo-trailer", "pass")
 	expectRule(t, r, "R9113-8.1.1-02.01", "pseudo-trailer", "pass")
 }
 
-func resetBeforeAck(f *http2.Framer) error {
+func resetBeforeAck(f *http2.Framer, streams ...uint32) error {
 	for {
 		next, err := f.ReadFrame()
 		if err != nil {
 			return nil
 		}
 		if ping, ok := next.(*http2.PingFrame); ok && !ping.IsAck() {
-			if err = f.WriteRSTStream(1, http2.ErrCodeProtocol); err != nil {
-				return err
+			for _, id := range streams {
+				if err = f.WriteRSTStream(id, http2.ErrCodeProtocol); err != nil {
+					return err
+				}
 			}
 			return f.WritePing(true, ping.Data)
 		}
 	}
+}
+
+// RFC 9113 section 8.1.1 and RFC 9114 section 4.1.2. A 400 can reject
+// a request correctly while declaring the wrong response length.
+func TestRejectionLength(t *testing.T) {
+	r := keepAliveReply(t, func(f *http2.Framer) error { return writeWireResponse(f, "short-rejection") })
+	expectRule(t, r, "R9113-8.2.2-02.01", "keep-alive", "pass")
+	expectRule(t, r, "R9113-8.1.1-01.02", "keep-alive", "fail")
+
+	r = malformedReply3(t, func(s *quic.Stream) {
+		if err := writeFields3(s, wireResponseFields("short-rejection")); err != nil {
+			t.Error(err)
+			return
+		}
+		writeFixture(t, s, "\x00\x0a"+identity)
+		closeFixture(t, s)
+	})
+	expectRule(t, r, "R9114-4.2-04.01", "connection-field", "pass")
+	expectRule(t, r, "R9114-4.1.2-01.01", "connection-field", "fail")
+}
+
+// RFC 9113 section 6.4. A later reset of stream 1 cannot undo a reset
+// of idle stream 3 observed before the matching PING acknowledgement.
+func TestIdleResetBeforeAck(t *testing.T) {
+	r := resetOrigin(t, 3, 1)
+	for _, name := range []string{"head", "pseudo-trailer"} {
+		expectRule(t, r, "R9113-6.4-01.01", name, "fail")
+	}
+	expectRule(t, r, "R9113-8.1.1-02.01", "pseudo-trailer", "pass")
+}
+
+func resetOrigin(t *testing.T, streams ...uint32) Report {
+	t.Helper()
+	s := wireServer(t, func(f *http2.Framer, _ net.Conn) error {
+		fr, err := f.ReadFrame()
+		if err != nil {
+			return err
+		}
+		if !fr.(*http2.HeadersFrame).StreamEnded() {
+			if _, err = f.ReadFrame(); err != nil {
+				return err
+			}
+		}
+		if err = writeWireResponse(f, "valid"); err != nil {
+			return err
+		}
+		return resetBeforeAck(f, streams...)
+	})
+	defer s.Close()
+	return evaluate(t, protocolTarget(t, s, "http2", "HTTP/2"), Options{})
 }

@@ -859,6 +859,8 @@ func writeWireBody(f *http2.Framer, name string) error {
 
 func wireResponseFields(name string) []hpack.HeaderField {
 	switch name {
+	case "short-rejection":
+		return []hpack.HeaderField{{Name: ":status", Value: "400"}, {Name: "content-length", Value: "12"}}
 	case "bad-rejection":
 		return []hpack.HeaderField{{Name: ":status", Value: "400"}, {Name: "x-bad", Value: "a\x00b"}}
 	case "103", "204":

@@ -79,12 +79,16 @@ func (a audit) checkedStatus(x observation) observation {
 	for _, m := range x.interim {
 		if !m.validHTTPStatus() {
 			a.check(statusLine, "HTTP interim status line", strconv.QuoteToASCII(m.line), false)
-			return observation{err: errors.New("invalid interim status line")}
+			x.err = errors.New("invalid interim status line")
+			return x
 		}
 	}
-	if x.err == nil && !x.validHTTPStatus() {
+	if errors.Is(x.err, errInvalidStatus) || (x.err == nil && !x.validHTTPStatus()) {
 		a.check(statusLine, "HTTP status line", strconv.QuoteToASCII(x.line), false)
-		x.err = errors.New("invalid HTTP status line")
+		x.err = errInvalidStatus
+	} else if x.err == nil && (x.code < 100 || x.code > 599) {
+		// RFC 9110 section 15. The response is still evidence of reuse.
+		a.check("R9110-15-01.01", "Three digits in 100-599", strconv.Itoa(x.code), false)
 	}
 	return x
 }
@@ -172,19 +176,28 @@ func (f followed) answered() bool {
 	return f.end == "" || f.delimited(http.MethodGet)
 }
 
+// Closure and reuse rely on the same evidence from the follow-up GET.
+func (a audit) followupEvidence(id string, f followed) (closed, known bool) {
+	closed, known = f.closed()
+	if f.unsolicited {
+		a.r.gap(a.i, id, "unobservable", a.scenario+" - Extra bytes arrived before the follow-up GET")
+	} else if !known {
+		a.incompleteResponse(id, f.observation, "Neither closure nor a later response was established")
+	}
+	return closed, known
+}
+
 func (a audit) followedClosure(id string, f followed) {
 	const want = "Connection closes after the response"
-	closed, known := f.closed()
-	switch {
-	case f.unsolicited:
-		a.r.gap(a.i, id, "unobservable", a.scenario+" - Extra bytes arrived before the follow-up GET")
-	case !known:
-		a.incompleteResponse(id, f.observation, "Closure after the response not established")
-	case closed:
-		a.check(id, want, strconv.Itoa(f.code)+" and transport end", true)
-	default:
-		a.check(id, want, "A later response with status "+strconv.Itoa(f.next.code)+" on the same connection", false)
+	closed, known := a.followupEvidence(id, f)
+	if !known {
+		return
 	}
+	seen := strconv.Itoa(f.code) + " and transport end"
+	if !closed {
+		seen = "A later response with status " + strconv.Itoa(f.next.code) + " on the same connection"
+	}
+	a.check(id, want, seen, closed)
 }
 
 // RFC 9112 sections 9.3 and 9.6. The later GET breaks the client's own duty
@@ -203,13 +216,8 @@ func (r *Report) checkClosedReuse(ctx context.Context, o Options, i int, j contr
 }
 
 func (a audit) followedReuse(id string, f followed) {
-	closed, known := f.closed()
-	if f.unsolicited {
-		a.r.gap(a.i, id, "unobservable", a.scenario+" - Extra bytes arrived before the follow-up GET")
-		return
-	}
+	closed, known := a.followupEvidence(id, f)
 	if !known {
-		a.incompleteResponse(id, f.observation, "Neither closure nor a later response was observed")
 		return
 	}
 	seen := "Transport end without a later response"
@@ -324,7 +332,7 @@ func (r *Report) checkCodingPrecedence(ctx context.Context, o Options, i int, j 
 	const coded = "4\r\n" + text + "\r\n0\r\n\r\n"
 	const want = "Decode the chunked content"
 	a := audit{r, i, "coding-over-length", "POST with Transfer-Encoding: chunked and Content-Length: " + strconv.Itoa(len(coded))}
-	x := o.observe(ctx, j, requestLine(j, "POST", j.Fixture.Path, "Content-Length: "+strconv.Itoa(len(coded))+"\r\nTransfer-Encoding: chunked\r\n")+coded, false)
+	x := a.checkedStatus(o.observe(ctx, j, requestLine(j, "POST", j.Fixture.Path, "Content-Length: "+strconv.Itoa(len(coded))+"\r\nTransfer-Encoding: chunked\r\n")+coded, false))
 	switch {
 	case x.echoes(text):
 		a.check(codingPrecedenceRule, want, "Exact decoded content", true)
@@ -347,7 +355,7 @@ func (r *Report) checkChunkSizes(ctx context.Context, o Options, i int, j contra
 	} {
 		a := audit{r, i, tc.name, "POST with four content bytes and chunk size " + tc.size}
 		// End the upload where possible. A server may wait for a large chunk.
-		x := o.observe(ctx, j, requestLine(j, "POST", j.Fixture.Path, "Transfer-Encoding: chunked\r\n")+tc.size+"\r\ntest\r\n0\r\n\r\n", j.Binding.Transport == "tcp")
+		x := a.checkedStatus(o.observe(ctx, j, requestLine(j, "POST", j.Fixture.Path, "Transfer-Encoding: chunked\r\n")+tc.size+"\r\ntest\r\n0\r\n\r\n", j.Binding.Transport == "tcp"))
 		decide, accepted := a.recommend, x.delimited("POST") && x.code < 300
 		if tc.id == chunkOverflowRule {
 			// Other content can also result from an accepted partial upload.

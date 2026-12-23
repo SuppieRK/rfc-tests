@@ -223,7 +223,7 @@ func (x observation) content(limit int) ([]byte, error) {
 }
 
 func (x observation) echoes(want string) bool {
-	if (x.version != http11 && !x.framedStream()) || x.code != 200 {
+	if x.err != nil || (x.version != http11 && !x.framedStream()) || x.code != 200 {
 		return false
 	}
 	body, err := x.content(len(want))
@@ -259,8 +259,8 @@ const absoluteFormRule = "R9112-3.2.2-03.01"
 // RFC 9112 section 3.2.2. Compare only after a successful origin-form
 // GET on the same connection binding, with the same Host and path.
 func (r *Report) checkAbsoluteForm(ctx context.Context, o Options, i int, j contracts.Job, absolute string) {
-	abs := o.observe(ctx, j, requestLine(j, "GET", absolute, ""), false)
 	direct := audit{r, i, "absolute-form", "Origin-form GET matched the file. Only the target form changed."}
+	abs := direct.checkedStatus(o.observe(ctx, j, requestLine(j, "GET", absolute, ""), false))
 	switch {
 	case abs.err == nil && abs.code == 400:
 		direct.check(absoluteFormRule, "Accept absolute form", "GET returned 400 Bad Request", false)
@@ -318,7 +318,7 @@ func (r *Report) httpsOverCleartext(ctx context.Context, o Options, i int, j con
 	x := a.checkedStatus(o.observe(ctx, j, requestLine(j, "GET", target, ""), false))
 	switch {
 	case x.err != nil:
-		a.block(id, x.err.Error())
+		a.inconclusiveGET(id, x, "No usable response to the HTTPS target: "+x.err.Error())
 	case x.code >= 200 && x.code < 300 || x.code >= 400 && x.code < 500:
 		a.recommend(id, "Reject unless the connection comes from a trusted gateway", strconv.Itoa(x.code), x.code >= 400)
 	default:

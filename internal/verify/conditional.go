@@ -67,7 +67,7 @@ func (a audit) fileRequest(ctx context.Context, o Options, j contracts.Job, meth
 		for _, f := range extra {
 			b.WriteString(http.CanonicalHeaderKey(f.name) + ": " + f.value + "\r\n")
 		}
-		return o.observe(ctx, j, requestLine(j, method, j.Fixture.Path, b.String()), false)
+		return a.checkedStatus(o.observe(ctx, j, requestLine(j, method, j.Fixture.Path, b.String()), false))
 	}
 	x, err := o.httpExchange(ctx, j, method, extra...)
 	a.responseFrames(x, err)

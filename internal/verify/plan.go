@@ -43,7 +43,7 @@ var plannedRules = map[string][]string{
  R9114-10.3-01.01`), sharedHTTP...),
 	"sse": strings.Fields("SSE-01 SSE-02 SSE-03 SSE-04 SSE-05 SSE-06 SSE-07"),
 	"upgrade": append([]string{"R6455-4.2.2-08.01", "R6455-4.2.2-08.02", "R6455-4.2.2-08.03", "R6455-4.2.2-09.04", "R6455-5.5.1-05.01",
-		openingRule, openingVersionRule, supportedVersionRule, upgradeRequiredRule}, sharedWS...),
+		openingRule, openingVersionRule, supportedVersionRule, upgradeRequiredRule, upgradeConnectionRule}, sharedWS...),
 	"extended-connect": append([]string{"R8441-5-04.01", "R8441-5-02.01", "R8441-5-02.03", "R8441-5-05.01", "R9220-3-04.01", "R9220-3-04.02", "R8441-5-05.02"}, sharedWS...),
 	"http": append(strings.Fields(`R9110-7.4-01.01 R9110-4.2.1-01.01
     R9110-15.2-01.01 R9110-15.2-01.02 R9110-6.1-01.02 R9110-7.6.1-01.01

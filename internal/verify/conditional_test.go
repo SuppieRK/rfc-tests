@@ -585,3 +585,16 @@ func TestDateFormatsWithModifiedSinceOnly(t *testing.T) {
 		}
 	}
 }
+
+// RFC 9112 section 4. A non-HTTP reply cannot establish which precondition won.
+func TestInvalidPreconditionStatus(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.Header.Get("If-Match") == "*" && q.Header.Get("If-Unmodified-Since") != "" {
+			raw(t, w, "NOTHTTP 412 Bad\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+			return
+		}
+		staticRepresentation(w, q)
+	})
+	expectRule(t, r, "R9112-4-01.01", "if-match-precedence", "fail")
+	expectScenarioGap(t, r, "R9110-13.1.4-01.01", "if-match-precedence", "blocked")
+}

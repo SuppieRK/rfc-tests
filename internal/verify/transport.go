@@ -29,7 +29,8 @@ type exchange struct {
 	control        *control3
 	ping           *pingReply
 	firstFrame     string
-	resetStream    uint32
+	idleReset      uint32
+	requestReset   bool
 	peerError      string // Code of a stream or connection error from the peer
 	ack, oversized bool
 	sections       []fieldSection
