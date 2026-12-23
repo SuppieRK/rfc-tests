@@ -94,7 +94,7 @@ func TestMalformedRequestErrorType(t *testing.T) {
 	defer s.Close()
 	r := evaluate(t, protocolTarget(t, s, "http2", "HTTP/2"), Options{})
 	expectRule(t, r, "R9113-8.2.2-02.01", "connection-field", "pass")
-	expectRule(t, r, "R9113-8.1.1-02.01", "connection-field", "fail")
+	expectRule(t, r, "R9113-8.1.1-02.01", "connection-field", "warning")
 }
 
 func (m malformedRequest) served(category string) string {
@@ -397,4 +397,22 @@ func TestRejectionLengthGrammarHTTP3(t *testing.T) {
 	})
 	expectRule(t, r, "R9114-4.2-04.01", "connection-field", "pass")
 	expectRule(t, r, "R9110-8.6-01.01", "connection-field", "fail")
+}
+
+// RFC 9114 section 8.1 permits declining a more specific code.
+func TestGenericHTTP3Error(t *testing.T) {
+	r := malformedReply3(t, func(s *quic.Stream) { s.CancelWrite(quic.StreamErrorCode(http3.ErrCodeGeneralProtocolError)) })
+	expectRule(t, r, "R9114-4.1.2-03.01", "connection-field", "pass")
+}
+
+// RFC 9204 section 2.1.2. The client never acknowledges inserts and
+// advertises zero blocked streams. A nonzero Required Insert Count is invalid.
+func TestBlockedQPACKResponse(t *testing.T) {
+	r := malformedReply3(t, func(s *quic.Stream) {
+		writeFixture(t, s, "\x01\x03\x02\x00\xd9")
+		closeFixture(t, s)
+	})
+	expectRule(t, r, "R9204-2.1.2-02.01", "connection-field", "fail")
+	expectRule(t, r, "R9204-2.1.2-02.01", "get", "pass")
+	expectRule(t, r, "R9000-4.5-03.01", "get", "pass")
 }

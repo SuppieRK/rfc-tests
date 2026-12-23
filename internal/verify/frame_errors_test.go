@@ -98,7 +98,7 @@ func TestFrameErrorScope(t *testing.T) {
 		{"connection", "pass", func(f *http2.Framer, _ [8]byte) error { return f.WriteGoAway(1, http2.ErrCodeFrameSize, nil) }},
 		{"generic", "pass", func(f *http2.Framer, _ [8]byte) error { return f.WriteGoAway(1, http2.ErrCodeProtocol, nil) }},
 		{"internal", "pass", func(f *http2.Framer, _ [8]byte) error { return f.WriteRSTStream(1, http2.ErrCodeInternal) }},
-		{"wrong", "fail", func(f *http2.Framer, _ [8]byte) error { return f.WriteGoAway(1, http2.ErrCodeFlowControl, nil) }},
+		{"other specific code", "warning", func(f *http2.Framer, _ [8]byte) error { return f.WriteGoAway(1, http2.ErrCodeFlowControl, nil) }},
 		{"load", "", func(f *http2.Framer, _ [8]byte) error { return f.WriteGoAway(1, http2.ErrCodeEnhanceYourCalm, nil) }},
 		{"fallback", "", func(f *http2.Framer, _ [8]byte) error { return f.WriteGoAway(1, http2.ErrCodeHTTP11Required, nil) }},
 		{"closed", "", func(*http2.Framer, [8]byte) error { return nil }},
@@ -129,14 +129,14 @@ func TestFrameProtocolAndSizeErrors(t *testing.T) {
 	expectRule(t, r, "R9113-6.8-01.01", "goaway-stream", "pass")
 	expectRule(t, r, "R9113-6.7-03.01", "ping-length", "pass")
 	r = frameErrorOrigin(t, func(f *http2.Framer, _ [8]byte) error { return f.WriteGoAway(0, http2.ErrCodeFlowControl, nil) })
-	expectRule(t, r, "R9113-6.5-01.01", "settings-stream", "fail")
-	expectRule(t, r, "R9113-6.5-01.02", "settings-ack-payload", "fail")
-	expectRule(t, r, "R9113-6.5-01.03", "settings-length", "fail")
-	expectRule(t, r, "R9113-6.5.2-01.01", "settings-push", "fail")
-	expectRule(t, r, "R9113-6.9-02.03", "window-length", "fail")
-	expectRule(t, r, "R9113-6.4-02.03", "reset-length", "fail")
-	expectRule(t, r, "R9113-6.7-03.01", "ping-length", "fail")
-	expectRule(t, r, "R9113-6.8-01.02", "goaway-length", "fail")
+	expectRule(t, r, "R9113-6.5-01.01", "settings-stream", "warning")
+	expectRule(t, r, "R9113-6.5-01.02", "settings-ack-payload", "warning")
+	expectRule(t, r, "R9113-6.5-01.03", "settings-length", "warning")
+	expectRule(t, r, "R9113-6.5.2-01.01", "settings-push", "warning")
+	expectRule(t, r, "R9113-6.9-02.03", "window-length", "warning")
+	expectRule(t, r, "R9113-6.4-02.03", "reset-length", "warning")
+	expectRule(t, r, "R9113-6.7-03.01", "ping-length", "warning")
+	expectRule(t, r, "R9113-6.8-01.02", "goaway-length", "warning")
 }
 
 // RFC 9113 sections 6.5.2 and 6.9.1. A window overflow is a flow
@@ -148,10 +148,10 @@ func TestWindowAndSettingErrors(t *testing.T) {
 	expectRule(t, r, "R9113-6.5.2-01.02", "settings-window", "pass")
 	expectRule(t, r, "R9113-6.9.1-01.01", "window-overflow-stream", "pass")
 	expectRule(t, r, "R9113-6.9.1-01.02", "window-overflow-connection", "pass")
-	expectRule(t, r, "R9113-6.9-02.01", "window-zero-stream", "fail")
-	expectRule(t, r, "R9113-6.9-02.02", "window-zero-connection", "fail")
-	expectRule(t, r, "R9113-6.5.2-01.03", "settings-frame-small", "fail")
-	expectRule(t, r, "R9113-6.5.2-01.03", "settings-frame-large", "fail")
+	expectRule(t, r, "R9113-6.9-02.01", "window-zero-stream", "warning")
+	expectRule(t, r, "R9113-6.9-02.02", "window-zero-connection", "warning")
+	expectRule(t, r, "R9113-6.5.2-01.03", "settings-frame-small", "warning")
+	expectRule(t, r, "R9113-6.5.2-01.03", "settings-frame-large", "warning")
 }
 
 // RFC 9113 sections 4.3, 5.1.1, 6.10 and 8. Only the invalid HPACK
@@ -161,14 +161,14 @@ func TestFrameSequenceErrors(t *testing.T) {
 		return f.WriteGoAway(1, http2.ErrCodeCompression, nil)
 	})
 	expectRule(t, r, "R9113-4.3-01.01", "hpack-index-zero", "pass")
-	expectRule(t, r, "R9113-5.1.1-01.01", "decreasing-stream", "fail")
-	expectRule(t, r, "R9113-6.1-02.01", "data-padding", "fail")
-	expectRule(t, r, "R9113-6.2-02.01", "headers-padding", "fail")
-	expectRule(t, r, "R9113-6.10-01.01", "continuation-interleaved", "fail")
-	expectRule(t, r, "R9113-6.10-01.01", "continuation-stream", "fail")
-	expectRule(t, r, "R9113-6.10-01.02", "continuation-alone", "fail")
-	expectRule(t, r, "R9113-8.1-03.01", "trailers-without-end", "fail")
-	expectRule(t, r, "R9113-8.4-01.01", "client-push", "fail")
+	expectRule(t, r, "R9113-5.1.1-01.01", "decreasing-stream", "warning")
+	expectRule(t, r, "R9113-6.1-02.01", "data-padding", "warning")
+	expectRule(t, r, "R9113-6.2-02.01", "headers-padding", "warning")
+	expectRule(t, r, "R9113-6.10-01.01", "continuation-interleaved", "warning")
+	expectRule(t, r, "R9113-6.10-01.01", "continuation-stream", "warning")
+	expectRule(t, r, "R9113-6.10-01.02", "continuation-alone", "warning")
+	expectRule(t, r, "R9113-8.1-03.01", "trailers-without-end", "warning")
+	expectRule(t, r, "R9113-8.4-01.01", "client-push", "warning")
 }
 
 // RFC 9113 section 4.2. Respect an increased limit, and skip an
@@ -207,4 +207,141 @@ func TestZeroHeaderTableSetup(t *testing.T) {
 	r := frameErrorOrigin(t, func(f *http2.Framer, _ [8]byte) error { return f.WriteGoAway(0, http2.ErrCodeProtocol, nil) })
 	expectRule(t, r, "R9113-6.3-01.02", "priority-length", "pass")
 	expectRule(t, r, "R9113-6.10-01.01", "continuation-stream", "pass")
+}
+
+// RFC 9113 sections 5.4 and 6.7. A PING ACK may overtake an
+// already scheduled stream reset.
+func TestStreamResetAfterPingAck(t *testing.T) {
+	r := frameErrorOrigin(t, func(f *http2.Framer, p [8]byte) error {
+		if err := f.WritePing(true, p); err != nil {
+			return err
+		}
+		if _, err := f.ReadFrame(); err != nil {
+			return nil
+		}
+		return f.WriteRSTStream(1, http2.ErrCodeProtocol)
+	})
+	expectRule(t, r, "R9113-8.1-03.01", "trailers-without-end", "pass")
+}
+
+// RFC 9113 section 4.2. The peer can close immediately on reading
+// the size, without receiving the rest of the payload.
+func TestFrameHeaderRejection(t *testing.T) {
+	s := wireServer2(t, func(f *http2.Framer, _ net.Conn) error {
+		if _, err := f.ReadFrame(); err != nil {
+			return err
+		}
+		return writeWireResponse(f, "valid")
+	}, func(f *http2.Framer, r io.Reader) error {
+		if err := f.WriteSettings(); err != nil {
+			return err
+		}
+		p, err := f.ReadFrame()
+		if err != nil {
+			return err
+		}
+		if err = f.WritePing(true, p.(*http2.PingFrame).Data); err != nil {
+			return err
+		}
+		if _, err = f.ReadFrame(); err != nil {
+			return err
+		}
+		var h [9]byte
+		if _, err = io.ReadFull(r, h[:]); err != nil {
+			return err
+		}
+		return f.WriteGoAway(0, http2.ErrCodeFrameSize, nil)
+	})
+	defer s.Close()
+	r := evaluate(t, protocolTarget(t, s, "http2", "HTTP/2"), Options{})
+	expectRule(t, r, "R9113-4.2-02.01", "above-frame-limit", "pass")
+}
+
+// RFC 9113 sections 5.1, 5.1.1, 5.5 and 6.9.2.
+func TestFrameStateChanges(t *testing.T) {
+	r := frameErrorOrigin(t, func(f *http2.Framer, _ [8]byte) error { return f.WriteGoAway(0, http2.ErrCodeProtocol, nil) })
+	expectRule(t, r, "R9113-5.1-03.01", "data-after-end", "pass")
+	expectRule(t, r, "R9113-5.1-03.01", "headers-after-end", "pass")
+	expectRule(t, r, "R9113-5.1.1-01.01", "even-stream", "pass")
+	expectRule(t, r, "R9113-5.5-01.01", "unknown-in-block", "pass")
+	expectRule(t, r, "R9113-6.9.2-01.01", "settings-overflow", "pass")
+	r = frameErrorOrigin(t, func(f *http2.Framer, _ [8]byte) error { return f.WriteGoAway(0, http2.ErrCodeCompression, nil) })
+	expectRule(t, r, "R9113-5.1-03.01", "data-after-end", "warning")
+	expectRule(t, r, "R9113-5.5-01.01", "unknown-in-block", "warning")
+	expectRule(t, r, "R9113-6.9.2-01.01", "settings-overflow", "warning")
+}
+
+// RFC 9113 sections 4.1, 5.5 and 6.5.2. Unknown extensions outside
+// a field block must not stop ordinary PING processing.
+func TestIgnoredExtensions(t *testing.T) {
+	r := frameErrorOrigin(t, func(f *http2.Framer, p [8]byte) error { return f.WritePing(true, p) })
+	expectRule(t, r, "R9113-5.5-02.01", "unknown-frame", "pass")
+	expectRule(t, r, "R9113-6.5.2-02.01", "unknown-setting", "pass")
+	expectRule(t, r, "R9113-4.1-03.01", "unknown-flag", "pass")
+	r = frameErrorOrigin(t, func(f *http2.Framer, _ [8]byte) error { return f.WriteGoAway(0, http2.ErrCodeProtocol, nil) })
+	expectRule(t, r, "R9113-5.5-02.01", "unknown-frame", "fail")
+	expectRule(t, r, "R9113-6.5.2-02.01", "unknown-setting", "fail")
+	expectRule(t, r, "R9113-4.1-03.01", "unknown-flag", "fail")
+}
+
+// RFC 9113 sections 4.3.1, 5.2.1 and 6.9. Only one DATA octet
+// is allowed. A zero window cannot prevent a PING ACK.
+func TestWindowAndHeaderLimits(t *testing.T) {
+	r := limitReply2(t, "ab")
+	expectRule(t, r, "R9113-5.2.1-01.01", "one-byte-window", "fail")
+	expectRule(t, r, "R7541-4.2-01.01", "one-byte-window", "fail")
+	r = limitReply2(t, "a")
+	expectRule(t, r, "R9113-6.9-01.01", "one-byte-window", "fail")
+}
+func limitReply2(t *testing.T, data string) Report {
+	t.Helper()
+	s := wireServer2(t, func(f *http2.Framer, _ net.Conn) error {
+		if _, err := f.ReadFrame(); err != nil {
+			return err
+		}
+		return writeWireResponse(f, "valid")
+	}, func(f *http2.Framer, _ io.Reader) error {
+		if err := f.WriteSettings(); err != nil {
+			return err
+		}
+		p, err := f.ReadFrame()
+		if err != nil {
+			return err
+		}
+		_ = f.WriteSettingsAck()
+		_ = f.WritePing(true, p.(*http2.PingFrame).Data)
+		_, _ = f.ReadFrame()
+		h, err := f.ReadFrame()
+		if err != nil {
+			return nil
+		}
+		if v, ok := h.(*http2.HeadersFrame); !ok || !v.StreamEnded() {
+			return nil
+		}
+		_ = f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndHeaders: true, BlockFragment: []byte{0x88}})
+		_ = f.WriteData(1, false, []byte(data))
+		if _, err = f.ReadFrame(); err == nil {
+			_ = f.WriteGoAway(1, http2.ErrCodeFlowControl, nil)
+		}
+		return nil
+	})
+	defer s.Close()
+	return evaluate(t, protocolTarget(t, s, "http2", "HTTP/2"), Options{})
+}
+
+// RFC 9113 section 6.9.2 applies only if the stream is still active.
+func TestWindowRetiredBeforeSettings(t *testing.T) {
+	r := frameErrorOrigin(t, func(f *http2.Framer, p [8]byte) error {
+		if err := f.WriteData(1, true, []byte("x")); err != nil {
+			return err
+		}
+		if err := f.WriteRSTStream(1, http2.ErrCodeNo); err != nil {
+			return err
+		}
+		if err := f.WriteSettingsAck(); err != nil {
+			return err
+		}
+		return f.WritePing(true, p)
+	})
+	expectScenarioGap(t, r, "R9113-6.9.2-01.01", "settings-overflow", "unobservable")
 }

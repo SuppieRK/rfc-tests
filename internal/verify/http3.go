@@ -21,11 +21,7 @@ import (
 func (o Options) exchange3(ctx context.Context, j contracts.Job, r streamRequest) (exchange, error) {
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
-	cfg, err := o.clientTLS(j.Binding)
-	if err != nil {
-		return exchange{}, err
-	}
-	conn, err := quic.DialAddr(ctx, j.Binding.Destination, cfg, &quic.Config{Versions: []quic.Version{quic.Version1}})
+	conn, err := o.dialHTTP3(ctx, j)
 	if err != nil {
 		return exchange{}, err
 	}
@@ -33,10 +29,6 @@ func (o Options) exchange3(ctx context.Context, j contracts.Job, r streamRequest
 	defer closeConn()
 	stop := context.AfterFunc(ctx, closeConn)
 	defer stop()
-	state := conn.ConnectionState()
-	if state.TLS.NegotiatedProtocol != "h3" || state.Version != quic.Version1 {
-		return exchange{}, errors.New("expected h3 over QUIC v1")
-	}
 	if err := startHTTP3(ctx, conn, r.use != nil); err != nil {
 		return exchange{}, err
 	}
@@ -157,6 +149,7 @@ func readResponse3(r *bufio.Reader, limit int, connect bool) (exchange, error) {
 			count++
 		}
 		if errors.Is(err, io.EOF) && x.status != 0 {
+			x.streamFIN = true
 			return x, nil
 		}
 		if err != nil {
@@ -225,6 +218,12 @@ func (x *exchange) headers3(r io.Reader, size uint64) error {
 	block := make([]byte, size)
 	if _, err := io.ReadFull(r, block); err != nil {
 		return err
+	}
+	// RFC 9204 sections 2.1.2 and 4.5.1. Every field section must
+	// have zero Required Insert Count under the default QPACK settings.
+	if len(block) > 0 {
+		x.qpackPrefix = true
+		x.needsInsert = x.needsInsert || block[0] != 0
 	}
 	decode := qpack.NewDecoder().Decode(block)
 	var fields []wireField
@@ -310,4 +309,39 @@ func (s *webSocketStream3) nextData() error {
 	default:
 		return skipFrame3(s.reader, size)
 	}
+}
+
+// RFC 9114 section 8.1. A peer can decline a more specific code.
+func (a audit) errorCode3(id, want, seen string) {
+	generic := http3.ErrCodeGeneralProtocolError.String()
+	a.check(id, want+" or "+generic, seen, seen == want || seen == generic)
+}
+
+func (a audit) streamLimits3(x exchange) {
+	if x.qpackPrefix {
+		a.check("R9204-2.1.2-02.01", "Zero Required Insert Count", fmt.Sprintf("Nonzero insert count: %t", x.needsInsert), !x.needsInsert)
+	}
+	// RFC 9000 section 4.5. The QUIC reader exposes the accepted FIN,
+	// not data arriving after the stream has been retired.
+	if x.streamFIN {
+		a.check("R9000-4.5-03.01", "End at the final stream size", "QUIC delivered FIN at a response frame boundary", true)
+	}
+}
+
+func (o Options) dialHTTP3(ctx context.Context, j contracts.Job) (*quic.Conn, error) {
+	cfg, err := o.clientTLS(j.Binding)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := quic.DialAddr(ctx, j.Binding.Destination, cfg, &quic.Config{Versions: []quic.Version{quic.Version1}})
+	if err != nil {
+		return nil, err
+	}
+	state := conn.ConnectionState()
+	if state.TLS.NegotiatedProtocol != "h3" || state.Version != quic.Version1 {
+		_ = conn.CloseWithError(0x100, "")
+		return nil, errors.New("expected h3 over QUIC v1")
+	}
+
+	return conn, nil
 }

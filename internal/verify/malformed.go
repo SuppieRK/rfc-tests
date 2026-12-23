@@ -199,12 +199,11 @@ func (a audit) malformedReply(tc malformedRequest, category string, x exchange, 
 		a.r.gap(a.i, id, "unobservable", a.scenario+" - Reset referred to an idle stream")
 	case x.peerError != "" && !slices.Contains(unrelatedErrors, x.peerError):
 		a.check(id, want, "Stream or connection error "+x.peerError, true)
-		matches := x.peerError == errorType
 		if category == "http2" {
-			matches = allowedError2(x.peerError, errorType)
-			errorType = expectedError2(errorType)
+			a.errorCode2(errorRule, "", errorType, x.peerError, x.peerError, true)
+		} else {
+			a.errorCode3(errorRule, errorType, x.peerError)
 		}
-		a.check(errorRule, errorType, x.peerError, matches)
 	case x.status >= 200 && x.status < 300:
 		decide(id, want, strconv.Itoa(x.status), false)
 	case x.status == http.StatusBadRequest:

@@ -107,31 +107,19 @@ func TestCapacitySampleOnSameEndpoint(t *testing.T) {
 	}
 }
 
-// Only selected protocols report the deferred receiver-side frame checks.
-func TestFrameCoverageGaps(t *testing.T) {
+// Verify real responses from the Go HTTP/2 and HTTP/3 fixtures.
+func TestFrameCoverage(t *testing.T) {
 	target, opt := http2Fixture(t, "http2", true, staticRepresentation)
 	h2 := evaluate(t, target, opt)
 	expectRule(t, h2, "R9113-6.3-01.01", "priority-zero", "pass")
 	expectRule(t, h2, "R9113-4.3-01.01", "hpack-index-zero", "pass")
 	expectRule(t, h2, "R9113-6.2-02.01", "headers-padding", "fail")
-	for _, id := range []string{"R9113-6.9-01.01", "R7541-4.2-01.01"} {
-		expectCoverageGap(t, h2, id, "unimplemented")
-	}
+	expectRule(t, h2, "R9113-5.2.1-01.01", "one-byte-window", "pass")
+	expectRule(t, h2, "R9113-6.9-01.01", "one-byte-window", "pass")
+	expectRule(t, h2, "R7541-4.2-01.01", "one-byte-window", "pass")
 	target, opt = http3Fixture(t, "http3", staticRepresentation)
 	h3 := evaluate(t, target, opt)
-	for _, id := range []string{
-		"R9114-7.2.8-01.01",
-		"R9114-7.2.5-01.01",
-		"R9114-7.2.7-01.01",
-		"R9114-7.2.7-01.02",
-		"R9114-7.2.3-01.01",
-		"R9114-7.2.3-01.02",
-		"R9114-7.2.3-01.03",
-		"R9114-6.2.2-01.01",
-		"R9114-6.2.1-04.01",
-		"R9114-6.2.1-04.02",
-		"R9114-4.1-01.01",
-		"R9114-7.2.1-01.01", "R9114-7.2.4-04.01", "R9114-7.2.4.1-01.01", "R9204-3.1-01.01"} {
-		expectCoverageGap(t, h3, id, "unimplemented")
-	}
+	expectRule(t, h3, "R9114-7.2.1-01.01", "control-data", "pass")
+	expectRule(t, h3, "R9114-6.2.1-03.01", "duplicate-control", "pass")
+	expectRule(t, h3, "R9114-7.2.8-01.01", "reserved-frame-2", "pass")
 }

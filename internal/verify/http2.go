@@ -15,13 +15,14 @@ import (
 )
 
 // RFC 9113 section 3.4. Use the same preface and limits on all connections.
-func startHTTP2(c io.ReadWriter) (*http2.Framer, error) {
+func startHTTP2(c io.ReadWriter, extra ...http2.Setting) (*http2.Framer, error) {
 	f := http2.NewFramer(c, c)
 	f.SetMaxReadFrameSize(16384)
 	if _, err := io.WriteString(c, http2.ClientPreface); err != nil {
 		return nil, err
 	}
-	return f, f.WriteSettings(http2.Setting{ID: http2.SettingEnablePush, Val: 0})
+	settings := []http2.Setting{{ID: http2.SettingEnablePush, Val: 0}}
+	return f, f.WriteSettings(append(settings, extra...)...)
 }
 
 // RFC 9113 sections 3.4 and 8.1. Each exchange uses one fresh stream.

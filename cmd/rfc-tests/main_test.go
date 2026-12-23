@@ -631,13 +631,13 @@ func TestStarters(t *testing.T) {
 	}
 }
 
-func TestProtocolCoverageGaps(t *testing.T) {
+func TestBlockedProtocolCoverage(t *testing.T) {
 	for _, tc := range []struct {
 		suite string
-		areas []string
+		rules []string
 	}{
-		{"http2", []string{"Flow control", "HPACK"}},
-		{"http3", []string{"Invalid streams", "Invalid frames", "GOAWAY", "QPACK", "QUIC stream flow control"}},
+		{"http2", []string{"R9113-5.2.1-01.01", "R9113-6.9-01.01", "R7541-4.2-01.01"}},
+		{"http3", []string{"R9114-6.2.1-03.01", "R9114-7.1-02.01", "R9114-5.2-06.02", "R9204-2.1.2-02.01", "R9000-4.5-03.01"}},
 	} {
 		var out, diag bytes.Buffer
 		args := []string{"verify", "--target", "../../testdata/" + tc.suite + "-only.json", "--format", "json", "--fail-on", "none"}
@@ -648,28 +648,23 @@ func TestProtocolCoverageGaps(t *testing.T) {
 		if err := json.Unmarshal(out.Bytes(), &report); err != nil {
 			t.Fatal(err)
 		}
-		gaps := unimplementedAreas(t, report)
-		for _, area := range tc.areas {
-			if !strings.Contains(gaps, area) {
-				t.Errorf("%s missing %s", tc.suite, area)
+		blocked := blockedRules(report)
+		for _, id := range tc.rules {
+			if !blocked[id] {
+				t.Errorf("%s missing blocked rule %s", tc.suite, id)
 			}
 		}
 	}
 }
 
-func unimplementedAreas(t *testing.T, report verify.Report) string {
-	t.Helper()
-	var gaps []string
+func blockedRules(report verify.Report) map[string]bool {
+	blocked := map[string]bool{}
 	for _, g := range report.Gaps {
-		if g.State != "unimplemented" {
-			continue
+		if g.State == "blocked" && g.Coverage != "gap" && strings.HasPrefix(g.Source, "https://www.rfc-editor.org/rfc/") {
+			blocked[g.Rule] = true
 		}
-		if g.Coverage != "gap" || !strings.HasPrefix(g.Source, "https://www.rfc-editor.org/rfc/") {
-			t.Error("wrong gap coverage or source", g)
-		}
-		gaps = append(gaps, g.Reason)
 	}
-	return strings.Join(gaps, " ")
+	return blocked
 }
 
 func TestWaitForOrigin(t *testing.T) {

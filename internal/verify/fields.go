@@ -60,6 +60,7 @@ func (a audit) responseFrames(x exchange, err error) {
 	}
 	rules := fieldRules{"R9113-8", "R9113-8.3-01.04", "R9113-8.2.2-01.01", "R9113-8.2.1-04.01", "R9113-8.6-01.01"}
 	if x.protocol == protocolHTTP3 {
+		a.streamLimits3(x)
 		rules = fieldRules{"R9114-4", "R9114-4.3-02.01", "R9114-4.2-02.01", "R9114-10.3-02.01", "R9114-4.5-01.01"}
 	} else {
 		a.connectionFrames2(x)

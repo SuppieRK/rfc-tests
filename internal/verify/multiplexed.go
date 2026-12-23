@@ -100,6 +100,7 @@ func (r *Report) multiplexed(ctx context.Context, o Options, i int, j contracts.
 	r.checkMalformed(ctx, o, i, j)
 	if j.Category == "http2" {
 		r.checkFrameErrors2(ctx, o, i, j)
+		r.checkLimits2(ctx, o, i, j)
 	}
 }
 
@@ -124,6 +125,9 @@ func (r *Report) multiplexedHead(ctx context.Context, o Options, i int, j contra
 	a.responseFrames(head, err)
 	if head.control != nil {
 		a.controlStream(head.control)
+		if head.control.hasFirst && head.control.first == 4 && head.control.err == nil {
+			r.checkFrameErrors3(ctx, o, i, j)
+		}
 	}
 	if head.ping != nil {
 		a.pingReply(head.ping)
