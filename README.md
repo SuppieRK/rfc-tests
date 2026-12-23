@@ -4,7 +4,7 @@
 
 Run black-box conformance checks against one origin server in Docker. Select HTTP/1.1, HTTP/2, HTTP/3, WebSocket or Server-Sent Events (SSE) independently. The validator relies on network exchanges and runs no benchmarks.
 
-**The default HTTP/1.1 check needs one file.** Add other routes only for the checks you want.
+**The default HTTP/1.1 check needs one GET route.** Add other routes only for the checks you want.
 
 [Server setup](#server-image-checklist) · [Run](#run-your-image) · [Read the report](#read-the-report) · [Choose protocols](#choose-endpoints) · [Optional routes](#public-routes-for-the-extended-checks) · [CI](#github-actions-example)
 
@@ -39,7 +39,7 @@ Connection: close
 
 ## Run your image
 
-Run these commands in a POSIX shell from the repository root. Replace `my-server:1.0` with your image. To try the tool first, use the [nginx example](#build-the-static-file-base-image).
+Run these commands in a POSIX shell from the repository root. Replace `my-server:1.0` with your image. [nginx](#build-the-static-file-base-image) serves a file. [Spring Boot](#spring-boot) returns the same bytes from a controller.
 
 ```sh
 export SERVER_IMAGE=my-server:1.0
@@ -70,6 +70,45 @@ RUN echo 'server { listen 8080; root /usr/share/nginx/html; }' > /etc/nginx/conf
 Save this as `Dockerfile.origin`. Run `docker build --platform linux/amd64 -f Dockerfile.origin -t my-server:1.0 .` and use the [run commands](#run-your-image). To adapt it, replace the nginx stage with your server image and copy the file to the path your server maps to `/static/file`.
 
 To build the file image locally, run `docker build --platform linux/amd64 --target static-files -t rfc-tests-static:local .` and use that tag in the first `FROM`.
+
+</details>
+
+<details>
+<summary>Try Spring Boot with one controller</summary>
+
+### Spring Boot
+
+Start with a [Spring Initializr](https://start.spring.io/) project using Java, Gradle and Spring Web. Keep the default port (8080) and root context path. Add `FileController.java` beside your `@SpringBootApplication` class. Copy its `package` declaration above these imports.
+
+```java
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+class FileController {
+    @GetMapping("/static/file")
+    String file() {
+        return "0123456789";
+    }
+}
+```
+
+Spring MVC sends the string as the response body and [handles HEAD automatically](https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-requestmapping.html#webmvc-ann-requestmapping-head-options). You do not need a file on disk.
+
+Save this as `Dockerfile.origin` in the Spring project root.
+
+```dockerfile
+FROM eclipse-temurin:27-jre
+COPY build/libs/*.jar /app.jar
+ENTRYPOINT ["java", "-jar", "/app.jar"]
+```
+
+```sh
+./gradlew clean bootJar
+docker build --platform linux/amd64 -f Dockerfile.origin -t my-server:1.0 .
+```
+
+Return to the `rfc-tests` repository and [run your image](#run-your-image). This route is enough for readiness. Check the report for violations in the requests that follow.
 
 </details>
 
