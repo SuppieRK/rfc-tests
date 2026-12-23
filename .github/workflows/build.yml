@@ -55,7 +55,9 @@ jobs:
       - name: Verify the packaged client against the isolated sample origin
         run: |
           docker compose up -d --wait origin
-          docker compose run --rm --no-deps -T validator verify --target /input/target.json --ca-dir /trust --fail-on incomplete > report.json
+          code=0
+          docker compose run --rm --no-deps -T validator verify --target /input/target.json --ca-dir /trust --fail-on incomplete > report.json || code=$?
+          test "$code" -eq 1
           RFC_TESTS_SMOKE_REPORT="$PWD/report.json" go test -count=1 ./cmd/rfc-tests -run '^TestPackagedValidator$'
       - name: Check local verdicts when the bundled Autobahn client times out
         run: |
@@ -69,11 +71,17 @@ jobs:
           mkdir trust
           docker compose cp origin:/trust/fixture-ca.pem trust/origin-ca.pem
           for version in 2 3; do
+            code=0
             docker run --rm --network rfc-tests_default \
               --mount "type=bind,source=$PWD/trust,target=/trust,readonly" \
               rfc-tests-validator verify --target "/targets/http$version-only.json" \
-              --ca-dir /trust --wait 15s --format json --fail-on incomplete > starter.json
-            jq -e --arg protocol "HTTP/$version" '
+              --ca-dir /trust --wait 15s --format json --fail-on incomplete > starter.json || code=$?
+            jq -e --arg protocol "HTTP/$version" --argjson code "$code" '
+              .exitCode == $code and
+              (if $protocol == "HTTP/2" then
+                $code == 1 and ([.findings[] | select(.outcome == "fail") | [.rule, .scenario, .observed]] ==
+                  [["R9113-6.2-02.01", "headers-padding", "RST_STREAM PROTOCOL_ERROR"]])
+              else $code == 0 end) and
               .complete and (.scopes | length) == 1 and
               .scopes[0].gate == "ready" and .scopes[0].observedProtocol == $protocol and
               any(.findings[]; .rule == "R9110-9.1-05.01" and .outcome == "pass")
@@ -154,6 +162,7 @@ jobs:
                passed("R9110-13.1.5-03.01") and passed("R9110-15.3.7.2-01.04"))) and
             ($protocol != "HTTP/2" or
               (passed("R9113-6.7-02.01") and passed("R9113-8.1.1-01.01") and
+               passed("R9113-6.3-01.01") and passed("R9113-6.2-02.01") and
                passed("R9113-8.1.1-01.02") and passed("R9113-8.2.1-02.01") and
                passed("R9113-8.2.1-03.01") and passed("R9113-8.2.2-02.01") and
                passed("R9113-8.3-02.01") and passed("R9113-8.3.1-02.01"))) and
@@ -163,6 +172,9 @@ jobs:
                passed("R9114-4.2-04.01") and passed("R9114-4.3-03.01") and
                passed("R9114-4.3.1-01.01") and passed("R9114-10.3-01.01"))) and
             (if .scopes[0].category == "websocket" then
+               passed("R6455-5.4-03.01") and
+               ([.findings[] | select(.rule == "R6455-5.2-02.02" and .outcome == "pass") | .scenario] | sort ==
+                 ["reserved-bit", "reserved-bit-2", "reserved-bit-3"]) and
                passed("R6455-5.4-01.02") and passed("R6455-5.5.1-03.01") and
                ([.findings[] | select(.rule == "R6455-8.1-01.01" and .outcome == "pass") | .scenario] | sort == ["6.3.1","6.3.2","close-invalid-reason"])
              else

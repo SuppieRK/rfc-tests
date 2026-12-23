@@ -95,9 +95,8 @@ func (x *response2) pingFrame(p *pingReply, frame http2.Frame, afterTrailers boo
 			return true
 		}
 	case *http2.RSTStreamFrame, *http2.GoAwayFrame:
-		if afterTrailers {
-			_, _ = x.consume(v)
-		}
+		// Record resets during both HEAD and trailer checks.
+		_, _ = x.consume(v)
 		if v.Header().Type == http2.FrameGoAway {
 			p.err = errors.New("GOAWAY before PING acknowledgement")
 			return true
@@ -147,6 +146,7 @@ type response2 struct {
 	frames       *http2.Framer
 	decoder      *hpack.Decoder
 	limit, count int
+	maxFrameSize uint32
 	request      http2.HeadersFrameParam
 	sent         bool
 	use          func(socket) error
@@ -159,8 +159,15 @@ func (x *response2) nextFrame() (http2.Frame, error) {
 		// The framer wraps ErrFrameTooLarge for an HTTP/1.1 reply.
 		// Only the bare error is evidence of an oversized HTTP/2 frame.
 		x.oversized = errors.Unwrap(err) == nil && errors.Is(err, http2.ErrFrameTooLarge)
-	} else if s, ok := frame.(*http2.SettingsFrame); ok && s.IsAck() {
-		x.ack = true
+	} else if s, ok := frame.(*http2.SettingsFrame); ok {
+		if s.IsAck() {
+			x.ack = true
+		}
+		for i := 0; i < s.NumSettings(); i++ {
+			if setting := s.Setting(i); setting.ID == http2.SettingMaxFrameSize {
+				x.maxFrameSize = setting.Val
+			}
+		}
 	}
 	return frame, err
 }
@@ -217,10 +224,11 @@ func (x *response2) consume(frame http2.Frame) (bool, error) {
 		return x.content(v)
 	case *http2.RSTStreamFrame:
 		// RFC 9113 section 6.4. No other stream is open and push is disabled.
-		x.resetStream = v.StreamID
 		if v.StreamID != 1 {
+			x.idleReset = v.StreamID
 			return false, errors.New("reset on idle stream")
 		}
+		x.requestReset = true
 		x.peerError = v.ErrCode.String()
 		return false, fmt.Errorf("response stream reset: %s", v.ErrCode)
 	case *http2.GoAwayFrame:

@@ -140,20 +140,11 @@ func TestCloseBeforeLastFragment(t *testing.T) {
 
 // RFC 9110 section 15.5.22. Listing WebSocket versions does not replace Upgrade.
 func TestUpgradeRequired(t *testing.T) {
-	for _, tc := range []struct{ upgrade, outcome string }{{"", "fail"}, {"websocket", "pass"}} {
-		r := openingOrigin(t, func(w http.ResponseWriter, q *http.Request) {
-			if q.Header.Get(webSocketVersion) == "99" {
-				if tc.upgrade != "" {
-					w.Header().Set("Upgrade", tc.upgrade)
-				}
-				w.Header().Set(webSocketVersion, "13")
-				w.WriteHeader(http.StatusUpgradeRequired)
-				return
-			}
-			if c, _, _, err := ws.UpgradeHTTP(q, w); err == nil {
-				_ = c.Close()
-			}
-		})
+	for _, tc := range []struct{ upgrade, outcome string }{
+		{"", "fail"}, {"/", "fail"}, {"bad protocol", "fail"}, {"example/", "fail"},
+		{"websocket, foo/1/2", "fail"}, {"websocket", "pass"}, {"one/2, two", "pass"},
+	} {
+		r := versionRefusal(t, tc.upgrade, "Upgrade")
 		expectRule(t, r, "R9110-15.5.22-01.01", "unsupported-version", tc.outcome)
 		expectRule(t, r, supportedVersionRule, "unsupported-version", "pass")
 	}
@@ -173,4 +164,34 @@ func upgradeEchoFixture(w http.ResponseWriter, q *http.Request) net.Conn {
 	w.Header().Set(webSocketVersion, "13")
 	w.WriteHeader(http.StatusUpgradeRequired)
 	return nil
+}
+
+// RFC 9110 section 7.8. Sending Upgrade also requires its connection option.
+func TestUpgradeConnectionOption(t *testing.T) {
+	for _, tc := range []struct{ connection, outcome string }{
+		{"", "fail"}, {"close", "fail"}, {"keep-alive, uPgRaDe", "pass"},
+	} {
+		r := versionRefusal(t, "websocket", tc.connection)
+		expectRule(t, r, "R9110-7.8-01.01", "unsupported-version", tc.outcome)
+	}
+}
+
+func versionRefusal(t *testing.T, upgrade, connection string) Report {
+	t.Helper()
+	return openingOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.Header.Get(webSocketVersion) == "99" {
+			if upgrade != "" {
+				w.Header().Set("Upgrade", upgrade)
+			}
+			if connection != "" {
+				w.Header().Set("Connection", connection)
+			}
+			w.Header().Set(webSocketVersion, "13")
+			w.WriteHeader(http.StatusUpgradeRequired)
+			return
+		}
+		if c, _, _, err := ws.UpgradeHTTP(q, w); err == nil {
+			_ = c.Close()
+		}
+	})
 }

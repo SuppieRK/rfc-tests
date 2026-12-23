@@ -548,6 +548,10 @@ func (r *Report) webSocket(ctx context.Context, o Options, i int, j contracts.Jo
 	r.ping(ctx, o, i, j)
 	control := audit{r, i, "unfragmented", j.Binding.Protocol + " " + j.Fixture.Path + " single-frame text control"}
 	matched := control.unfragmentedEcho(ctx, o, j)
+	if matched {
+		a := audit{r, i, "ping-between-fragments", j.Binding.Protocol + " Ping between two text fragments"}
+		a.probeFrame(ctx, o, j, interleavedPingRule, a.interleavedPing)
+	}
 	r.checkInvalidFrames(ctx, o, i, j)
 	r.checkCloseReplies(ctx, o, i, j)
 	if j.Binding.Protocol == http11 {

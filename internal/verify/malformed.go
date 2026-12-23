@@ -32,9 +32,9 @@ type malformedRequest struct {
 	change                   func([]wireField) []wireField
 	// Only a server that reads the content can detect the error. The RFCs
 	// require a stream error for malformed requests that are detected.
-	undetected     bool
-	edgeWhitespace bool
-	trailers       []wireField
+	undetected bool
+	warnOn     string
+	trailers   []wireField
 }
 
 // RFC 9113 sections 8.1.1 to 8.3.1. RFC 9114 sections 4.1.2 to 4.3.1 and 10.3.
@@ -104,15 +104,15 @@ func connectionField(name, value string) malformedRequest {
 func badFieldName(name, value string) malformedRequest {
 	// RFC 9113 section 8.2.1 recommends full token validation beyond the
 	// required octet checks. RFC 9114 section 10.3 requires valid names.
-	id := "R9113-8.2.1-05.01"
+	id, warnOn := "R9113-8.2.1-05.01", ""
 	if value == "" {
-		id = emptyNameRule2
+		id, warnOn = emptyNameRule2, "http2"
 	}
-	return malformedRequest{name: name, id2: id, id3: "R9114-10.3-03.01", evidence: "field name " + strconv.Quote(value), change: withField(value, "test")}
+	return malformedRequest{name: name, warnOn: warnOn, id2: id, id3: "R9114-10.3-03.01", evidence: "field name " + strconv.Quote(value), change: withField(value, "test")}
 }
 
 func paddedFieldValue(name, value string) malformedRequest {
-	return malformedRequest{name: name, edgeWhitespace: true, id2: fieldValueRule2, id3: fieldValueRule3, evidence: "field value " + strconv.Quote(value), change: withField(exampleField, value)}
+	return malformedRequest{name: name, warnOn: "http3", id2: fieldValueRule2, id3: fieldValueRule3, evidence: "field value " + strconv.Quote(value), change: withField(exampleField, value)}
 }
 
 func withField(name, value string) func([]wireField) []wireField {
@@ -157,8 +157,15 @@ func (r *Report) checkMalformed(ctx context.Context, o Options, i int, j contrac
 		if tc.change != nil {
 			fields = tc.change(fields)
 		}
-		x, err := o.streamExchange(ctx, j, streamRequest{fields: fields, trailers: tc.trailers, limit: contentLimit(j, "GET", nil)})
+		// An error page can be longer than the control file. Both transports
+		// keep one extra octet when they stop before the end of the body.
+		limit := max(contentLimit(j, "GET", nil), 64<<10)
+		x, err := o.streamExchange(ctx, j, streamRequest{fields: fields, trailers: tc.trailers, limit: limit})
 		a.responseFrames(x, err)
+		// RFC 9113 section 8.1.1 and RFC 9114 section 4.1.2.
+		if err == nil && len(x.data) <= limit && x.status >= 200 && x.status != 204 && x.status != 205 && x.status != 304 {
+			a.contentLength(x)
+		}
 		a.malformedReply(tc, j.Category, x, err)
 	}
 }
@@ -166,7 +173,7 @@ func (r *Report) checkMalformed(ctx context.Context, o Options, i int, j contrac
 // RFC 9114 section 10.3 prohibits invalid characters. Unlike RFC 9113
 // section 8.2.1, it does not explicitly prohibit SP or HTAB at the edges.
 func (tc malformedRequest) warningOnly(category string) bool {
-	return tc.undetected || tc.rule(category) == emptyNameRule2 || category == "http3" && tc.edgeWhitespace
+	return tc.undetected || category == tc.warnOn
 }
 
 // The RFCs permit a response before the stream error. A connection error can
@@ -184,7 +191,10 @@ func (a audit) malformedReply(tc malformedRequest, category string, x exchange, 
 		decide = a.recommend
 	}
 	switch {
-	case x.resetStream > 1:
+	case tc.stoppedBeforeTrailers(x):
+		// RFC 9113 section 8.1 allows an early response without consuming trailers.
+		a.r.gap(a.i, id, "unobservable", a.scenario+" - NO_ERROR after the response does not show whether trailers were read")
+	case x.idleReset != 0 && x.peerError == "":
 		a.r.gap(a.i, id, "unobservable", a.scenario+" - Reset referred to an idle stream")
 	case x.peerError != "" && !slices.Contains(unrelatedErrors, x.peerError):
 		a.check(id, want, "Stream or connection error "+x.peerError, true)
@@ -195,9 +205,17 @@ func (a audit) malformedReply(tc malformedRequest, category string, x exchange, 
 		a.check(id, want, "400", true)
 	case x.status != 0:
 		a.r.gap(a.i, id, "unobservable", a.scenario+" - Status "+strconv.Itoa(x.status)+" does not reveal why the request was refused")
-	case x.peerError != "" || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || connectionReset(err):
+	case x.peerError != "" || endedWithoutResponse(err):
 		a.r.gap(a.i, id, "unobservable", a.scenario+" - The stream ended without a response or a related error")
 	default:
 		a.block(id, "No response or stream error")
 	}
+}
+
+func (tc malformedRequest) stoppedBeforeTrailers(x exchange) bool {
+	return len(tc.trailers) > 0 && x.requestReset && x.peerError == "NO_ERROR" && x.status >= 200 && x.status < 300
+}
+
+func endedWithoutResponse(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || connectionReset(err)
 }

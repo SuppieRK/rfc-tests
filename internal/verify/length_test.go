@@ -61,7 +61,8 @@ func TestHTTP2LargeFile(t *testing.T) {
 	target.Suites["http2"][0].IdentityHex = hex.EncodeToString(data)
 	opt.Timeout = 10 * time.Second
 	r := evaluate(t, target, opt)
-	if !r.Complete || r.Violations["RFC"] != 0 {
+	expectRule(t, r, "R9113-6.2-02.01", "headers-padding", "fail")
+	if !r.Complete || r.Violations["RFC"] != 1 {
 		t.Fatalf("complete %v, violations %v, scope %+v", r.Complete, r.Violations, r.Scopes[0])
 	}
 }

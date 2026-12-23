@@ -111,19 +111,10 @@ func TestCapacitySampleOnSameEndpoint(t *testing.T) {
 func TestFrameCoverageGaps(t *testing.T) {
 	target, opt := http2Fixture(t, "http2", true, staticRepresentation)
 	h2 := evaluate(t, target, opt)
-	for _, id := range []string{
-		"R9113-8.4-01.01",
-		"R9113-6.4-02.01",
-		"R9113-6.4-02.02",
-		"R9113-6.4-02.03",
-		"R9113-6.3-01.01",
-		"R9113-6.3-01.02",
-		"R9113-6.8-01.01",
-		"R9113-6.8-01.02",
-		"R9113-6.1-02.01",
-		"R9113-6.2-02.01",
-		"R9113-8.1-03.01",
-		"R9113-5.1.1-01.01", "R9113-6.2-01.01", "R9113-6.7-03.01", "R9113-6.5.2-01.01", "R9113-6.9-02.01", "R9113-6.9.1-01.01", "R9113-6.10-01.01", "R9113-4.3-01.01"} {
+	expectRule(t, h2, "R9113-6.3-01.01", "priority-zero", "pass")
+	expectRule(t, h2, "R9113-4.3-01.01", "hpack-index-zero", "pass")
+	expectRule(t, h2, "R9113-6.2-02.01", "headers-padding", "fail")
+	for _, id := range []string{"R9113-6.9-01.01", "R7541-4.2-01.01"} {
 		expectCoverageGap(t, h2, id, "unimplemented")
 	}
 	target, opt = http3Fixture(t, "http3", staticRepresentation)

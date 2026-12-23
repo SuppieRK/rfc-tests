@@ -585,3 +585,35 @@ func TestDateFormatsWithModifiedSinceOnly(t *testing.T) {
 		}
 	}
 }
+
+// RFC 9112 section 4. A non-HTTP reply cannot establish which precondition won.
+func TestInvalidPreconditionStatus(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.Header.Get("If-Match") == "*" && q.Header.Get("If-Unmodified-Since") != "" {
+			raw(t, w, "NOTHTTP 412 Bad\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+			return
+		}
+		staticRepresentation(w, q)
+	})
+	expectRule(t, r, "R9112-4-01.01", "if-match-precedence", "fail")
+	expectScenarioGap(t, r, "R9110-13.1.4-01.01", "if-match-precedence", "blocked")
+}
+
+// RFC 9110 section 5.6.7 applies to recipients that parse timestamps.
+// Exact string equality alone cannot establish that prerequisite.
+func TestDateStringEqualityOnly(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		q.Header.Del("If-Unmodified-Since")
+		if q.Header.Get("If-Modified-Since") != "Thu, 01 Jan 2026 00:00:00 GMT" {
+			q.Header.Del("If-Modified-Since")
+		}
+		staticRepresentation(w, q)
+	})
+	const id = "R9110-5.6.7-02.01"
+	expectScenarioGap(t, r, id, "date-imf", "unobservable")
+	for _, f := range r.Findings {
+		if f.Rule == id {
+			t.Errorf("no evidence of date parsing, got %v", f)
+		}
+	}
+}

@@ -10,17 +10,19 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/SuppieRK/rfc-tests/contracts"
 )
 
 const (
-	upgradeRequiredRule  = "R9110-15.5.22-01.01"
-	openingRule          = "R6455-4.2.1-01.01"
-	openingVersionRule   = "R6455-4.2.2-04.01"
-	supportedVersionRule = "R6455-4.2.2-04.02"
-	webSocketKey         = "Sec-WebSocket-Key"
-	webSocketVersion     = "Sec-WebSocket-Version"
+	upgradeConnectionRule = "R9110-7.8-01.01"
+	upgradeRequiredRule   = "R9110-15.5.22-01.01"
+	openingRule           = "R6455-4.2.1-01.01"
+	openingVersionRule    = "R6455-4.2.2-04.01"
+	supportedVersionRule  = "R6455-4.2.2-04.02"
+	webSocketKey          = "Sec-WebSocket-Key"
+	webSocketVersion      = "Sec-WebSocket-Version"
 )
 
 // RFC 6455 sections 4.2.1 and 4.2.2. Each request differs from the accepted
@@ -130,9 +132,14 @@ func (a audit) refusedOpening(id, want string, res *http.Response, err error) bo
 	}
 	seen := strconv.Itoa(res.StatusCode)
 	// RFC 9110 section 15.5.22 applies to every 426, even if a version is listed.
+	upgrades := res.Header.Values("Upgrade")
 	if res.StatusCode == http.StatusUpgradeRequired {
-		upgrades := list(res.Header, "Upgrade")
-		a.check(upgradeRequiredRule, "Upgrade identifying a required protocol", fmt.Sprint(upgrades), slices.ContainsFunc(upgrades, func(v string) bool { return v != "" }))
+		a.check(upgradeRequiredRule, "Upgrade identifying a required protocol", fmt.Sprint(upgrades), validProtocols(upgrades))
+	}
+	// RFC 9110 section 7.8 applies even when the opening was refused.
+	if len(upgrades) > 0 {
+		options := list(res.Header, "Connection")
+		a.check(upgradeConnectionRule, "Connection includes Upgrade", fmt.Sprint(options), slices.Contains(options, "upgrade"))
 	}
 	switch {
 	case res.StatusCode == http.StatusSwitchingProtocols:
@@ -144,4 +151,18 @@ func (a audit) refusedOpening(id, want string, res *http.Response, err error) bo
 		a.r.gap(a.i, id, "unobservable", a.scenario+" - Status "+seen+" does not show how the opening was handled")
 	}
 	return false
+}
+
+// RFC 9110 sections 5.6.1 and 7.8. A 426 must identify at least one
+// protocol. Each protocol is a token with an optional slash and version.
+func validProtocols(lines []string) bool {
+	for _, line := range lines {
+		for item := range strings.SplitSeq(line, ",") {
+			name, version, hasVersion := strings.Cut(strings.Trim(item, " \t"), "/")
+			if !token(name) || (hasVersion && !token(version)) {
+				return false
+			}
+		}
+	}
+	return len(lines) > 0
 }

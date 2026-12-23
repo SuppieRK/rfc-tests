@@ -13,6 +13,7 @@ import (
 )
 
 const (
+	dateFormatRule    = "R9110-5.6.7-02.01"
 	ifUnmodifiedSince = "if-unmodified-since"
 	ifNoneMatch       = "if-none-match"
 	ifRange           = "if-range"
@@ -67,7 +68,7 @@ func (a audit) fileRequest(ctx context.Context, o Options, j contracts.Job, meth
 		for _, f := range extra {
 			b.WriteString(http.CanonicalHeaderKey(f.name) + ": " + f.value + "\r\n")
 		}
-		return o.observe(ctx, j, requestLine(j, method, j.Fixture.Path, b.String()), false)
+		return a.checkedStatus(o.observe(ctx, j, requestLine(j, method, j.Fixture.Path, b.String()), false))
 	}
 	x, err := o.httpExchange(ctx, j, method, extra...)
 	a.responseFrames(x, err)
@@ -295,10 +296,30 @@ type dateControl struct {
 	before, equal int
 }
 
+// RFC 9110 sections 5.6.7 and 13.1.3. A later date distinguishes
+// chronological comparison from matching the Last-Modified string.
+func (f *fileChecks) comparesDates(ctx context.Context, modified time.Time) bool {
+	later := modified.Add(time.Second)
+	if later.Year() > 9999 {
+		return false
+	}
+	date := later.Format(http.TimeFormat)
+	a := f.audit("date-imf", "If-Modified-Since "+date)
+	x := f.get(ctx, a, wireField{ifModifiedSince, date})
+	if x.err != nil {
+		a.block(dateFormatRule, x.err.Error())
+		return false
+	}
+	if x.code != 304 || validatorsChanged(f.control, x) {
+		f.report.gap(f.scope, dateFormatRule, "unobservable", "date-imf - A later date did not confirm chronological comparison")
+		return false
+	}
+	return true
+}
+
 // RFC 9110 section 5.6.7. Compare each obsolete format on both sides
 // of the modification boundary. A local time-zone offset can go either way.
 func (f *fileChecks) dateFormats(ctx context.Context, modified, earlier string, control dateControl) bool {
-	const id = "R9110-5.6.7-02.01"
 	modifiedAt, _ := parseHTTPDate(modified)
 	// Go cannot format a leap second in the obsolete forms.
 	if modifiedAt.Format(http.TimeFormat) != modified {
@@ -309,25 +330,28 @@ func (f *fileChecks) dateFormats(ctx context.Context, modified, earlier string, 
 	// same field returns the known file on the other side of the boundary.
 	date := modified
 	if control.field == ifModifiedSince {
+		if !f.comparesDates(ctx, modifiedAt) {
+			return false
+		}
 		date = earlier
 	}
 	a := f.audit("date-imf", http.CanonicalHeaderKey(control.field)+" "+date)
 	full := f.get(ctx, a, wireField{control.field, date})
 	if full.err != nil {
-		a.block(id, full.err.Error())
+		a.block(dateFormatRule, full.err.Error())
 		return false
 	}
 	if !full.echoesIdentity(f.job) || validatorsChanged(f.control, full) {
 		return false
 	}
-	a.check(id, "Distinct responses at and before Last-Modified", fmt.Sprintf("%d at modification time, %d one second earlier", control.equal, control.before), true)
+	a.check(dateFormatRule, "Distinct responses at and before Last-Modified", fmt.Sprintf("%d at modification time, %d one second earlier", control.equal, control.before), true)
 	year := time.Now().UTC().Year()
 	for _, format := range []struct{ name, layout string }{
 		{"date-asctime", time.ANSIC}, {"date-rfc850", "Monday, 02-Jan-06 15:04:05 GMT"},
 	} {
 		// RFC 850 omits the century. Avoid a verdict if the year is ambiguous.
 		if format.name == "date-rfc850" && (before.Year() < year-49 || modifiedAt.Year() > year+49) {
-			f.report.gap(f.scope, id, "unobservable", "date-rfc850 - Two-digit year cannot reliably identify the modification century for either comparison")
+			f.report.gap(f.scope, dateFormatRule, "unobservable", "date-rfc850 - Two-digit year cannot reliably identify the modification century for either comparison")
 			continue
 		}
 		f.compareDate(ctx, control.field, format.name, before.Format(format.layout), control.before)
@@ -337,15 +361,14 @@ func (f *fileChecks) dateFormats(ctx context.Context, modified, earlier string, 
 }
 
 func (f *fileChecks) compareDate(ctx context.Context, field, name, value string, want int) {
-	const id = "R9110-5.6.7-02.01"
 	a := f.audit(name, http.CanonicalHeaderKey(field)+" "+value)
 	x := f.get(ctx, a, wireField{field, value})
 	switch {
 	case x.err != nil:
-		a.block(id, x.err.Error())
+		a.block(dateFormatRule, x.err.Error())
 	case validatorsChanged(f.control, x) || (x.code != 412 && x.code != 304 && x.code != 400 && !x.echoesIdentity(f.job)):
-		f.report.gap(f.scope, id, "unobservable", name+" - No comparable date response")
+		f.report.gap(f.scope, dateFormatRule, "unobservable", name+" - No comparable date response")
 	default:
-		a.check(id, strconv.Itoa(want)+" as for IMF-fixdate", strconv.Itoa(x.code), x.code == want)
+		a.check(dateFormatRule, strconv.Itoa(want)+" as for IMF-fixdate", strconv.Itoa(x.code), x.code == want)
 	}
 }

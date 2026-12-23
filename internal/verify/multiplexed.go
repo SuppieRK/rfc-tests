@@ -98,6 +98,9 @@ func (r *Report) multiplexed(ctx context.Context, o Options, i int, j contracts.
 	r.multiplexedHead(ctx, o, i, j, get)
 	r.checkFile(ctx, o, i, j, observation{version: get.protocol, code: get.status, fields: get.fields})
 	r.checkMalformed(ctx, o, i, j)
+	if j.Category == "http2" {
+		r.checkFrameErrors2(ctx, o, i, j)
+	}
 }
 
 // RFC 9113 section 8.1.1 and RFC 9114 section 4.1.2. The stream ends the

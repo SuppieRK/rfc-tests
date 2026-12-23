@@ -388,14 +388,17 @@ func TestTLSCloseAfterCancellation(t *testing.T) {
 	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
 		serveIdentity(w, q)
 		if gets.Add(1) == 2 { // The first GET established readiness.
+			// Wait for the client's observation deadline to close the socket.
+			// A flush alone does not mean the client has read any bytes.
 			w.(http.Flusher).Flush()
+			<-q.Context().Done()
 			cancel()
 		}
 	}))
 	defer s.Close()
 	target := fixture(t, s, "/file")
 	opt := trustServer(t, s, &target.Endpoints[0], "http/1.1")
-	opt.Timeout = 2 * time.Second
+	opt.Timeout = 250 * time.Millisecond
 	jobs, err := target.Select(nil)
 	if err != nil {
 		t.Fatal(err)

@@ -76,12 +76,21 @@ func (o Options) exchange3(ctx context.Context, j contracts.Job, r streamRequest
 // peer sent. A local cancellation or timeout has none.
 func peerError3(err error) string {
 	if e, ok := errors.AsType[*quic.StreamError](err); ok && e.Remote {
-		return http3.ErrCode(e.ErrorCode).String()
+		return rejectionCode3(http3.ErrCode(e.ErrorCode))
 	}
 	if e, ok := errors.AsType[*quic.ApplicationError](err); ok && e.Remote {
-		return http3.ErrCode(e.ErrorCode).String()
+		return rejectionCode3(http3.ErrCode(e.ErrorCode))
 	}
 	return ""
+}
+
+// RFC 9114 sections 8 and 8.1. Only the HTTP/3 codes defined for this
+// exchange can explain a rejection. Treat unknown codes as H3_NO_ERROR.
+func rejectionCode3(code http3.ErrCode) string {
+	if code < http3.ErrCodeNoError || code > http3.ErrCodeVersionFallback {
+		return http3.ErrCodeNoError.String()
+	}
+	return code.String()
 }
 
 func startHTTP3(ctx context.Context, conn *quic.Conn, connect bool) error {

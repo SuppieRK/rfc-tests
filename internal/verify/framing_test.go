@@ -373,7 +373,7 @@ func TestHostRequiresHTTPStatus(t *testing.T) {
 // RFC 9112 section 9.6. Both messages arrive in one TLS record before
 // the server can read a second request.
 func TestUnsolicitedReplyAfterClose(t *testing.T) {
-	for _, extra := range []string{"HTTP/1.1 200 OK", "NOTHTTP 200 OK"} {
+	for _, extra := range []string{"HTTP/1.1 200 OK", "NOTHTTP 200 OK", "HTTP/1.1 100 Continue"} {
 		s := httptest.NewTLSServer(closeCoded(func(w http.ResponseWriter, q *http.Request) {
 			if q.Method == "GET" && q.Close {
 				raw(t, w, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n"+identity+extra+"\r\nContent-Length: 0\r\n\r\n")
@@ -386,8 +386,62 @@ func TestUnsolicitedReplyAfterClose(t *testing.T) {
 		r := evaluate(t, target, opt)
 		s.Close()
 		expectScenarioGap(t, r, "R9112-9.6-02.02", "request-after-close", "unobservable")
+		for _, id := range []string{"R9112-9.6-02.01", "R9112-9.6-04.01"} {
+			if extra == "HTTP/1.1 200 OK" {
+				expectRule(t, r, id, "request-after-close", "fail")
+			} else {
+				expectScenarioGap(t, r, id, "request-after-close", "unobservable")
+			}
+		}
 		if strings.HasPrefix(extra, "NOTHTTP") {
 			expectRule(t, r, "R9112-4-01.01", "request-after-close", "fail")
 		}
 	}
+}
+
+// RFC 9112 sections 4 and 9.6. A malformed interim line cannot turn
+// received bytes into evidence that the peer closed without replying.
+func TestMalformedFollowupInterim(t *testing.T) {
+	r := followupOrigin(t, "NOTHTTP 100 Continue\r\n\r\nHTTP/1.1 200 OK")
+	expectRule(t, r, "R9112-4-01.01", "request-after-close", "fail")
+	for _, id := range []string{"R9112-9.6-02.01", "R9112-9.6-02.02"} {
+		expectScenarioGap(t, r, id, "request-after-close", "blocked")
+	}
+}
+
+func followupOrigin(t *testing.T, status string) Report {
+	t.Helper()
+	return publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		if q.Method != "GET" || !q.Close || q.ProtoMinor != 1 || q.RequestURI != "/file" || len(q.Header) > 2 {
+			serveIdentity(w, q)
+			return
+		}
+		c, rw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer closeFixture(t, c)
+		_ = c.SetDeadline(time.Now().Add(250 * time.Millisecond))
+		writeFixture(t, c, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n"+identity)
+		if _, err := tolerantHead(rw.Reader); err == nil {
+			writeFixture(t, c, status+"\r\nContent-Length: 0\r\n\r\n")
+		}
+	})
+}
+
+// RFC 9110 section 15 and RFC 9112 section 4 are independent.
+func TestInvalidFollowupStatus(t *testing.T) {
+	r := followupOrigin(t, "HTTP/1.1 600 Invalid")
+	expectRule(t, r, "R9110-15-01.01", "request-after-close", "fail")
+	r = followupOrigin(t, "HTTP/1.1 xyz Invalid")
+	expectRule(t, r, "R9112-4-01.01", "request-after-close", "fail")
+}
+
+// RFC 9112 section 4. The sender must include the final SP, even
+// when the recipient can identify the status without a reason phrase.
+func TestRejectionWithoutReasonSpace(t *testing.T) {
+	r := bareFramingOrigin(t, "Host: host:port", "HTTP/1.1 400")
+	expectRule(t, r, "R9112-4-01.01", "host-alpha-port", "fail")
+	expectRule(t, r, "R9112-3.2-04.03", "host-alpha-port", "pass")
 }
