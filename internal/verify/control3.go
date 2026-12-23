@@ -16,26 +16,27 @@ import (
 )
 
 type control3 struct {
-	fieldLimit               *uint64
-	connectSetting           *uint64
-	secondControl            bool
-	streamErr                error
-	typed                    bool
-	goAway                   []uint64
-	badGoAway, partialGoAway bool
-	tailErr                  error
-	data, headers            bool
-	serverTypes              serverFrames3
-	reserved                 []uint64
-	first                    uint64
-	hasFirst                 bool
-	duplicate                bool
-	invalidPair              bool
-	settingsFrames           int
-	partialSettings          bool
-	setting                  uint64
-	count                    int
-	err                      error
+	qpackCapacity, blockedStreams uint64
+	fieldLimit                    *uint64
+	connectSetting                *uint64
+	secondControl                 bool
+	streamErr                     error
+	typed                         bool
+	goAway                        []uint64
+	badGoAway, partialGoAway      bool
+	tailErr                       error
+	data, headers                 bool
+	serverTypes                   serverFrames3
+	reserved                      []uint64
+	first                         uint64
+	hasFirst                      bool
+	duplicate                     bool
+	invalidPair                   bool
+	settingsFrames                int
+	partialSettings               bool
+	setting                       uint64
+	count                         int
+	err                           error
 }
 
 // RFC 9114 section 6.2.1. The server may open QPACK streams first.
@@ -359,7 +360,12 @@ func (a audit) goAwayPayload3(c *control3) {
 
 // RFC 9114 section 7.2.4.1. SETTINGS_MAX_FIELD_SECTION_SIZE.
 func (c *control3) recordLimit(id, value uint64) {
-	if id == 6 {
+	switch id {
+	case 1:
+		c.qpackCapacity = value
+	case 6:
 		c.fieldLimit = &value
+	case 7:
+		c.blockedStreams = value
 	}
 }

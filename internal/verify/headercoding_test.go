@@ -36,6 +36,7 @@ func TestHeaderCasesCodingProtocols(t *testing.T) {
 				expectRule(t, r, "R9114-4.2-04.02", "te-trailers", "fail")
 				expectRule(t, r, "R9114-4.3.1-04.01", "host-only", "pass")
 				expectRule(t, r, "R9204-4.5.2-01.01", "qpack-static", "pass")
+				expectScenarioGap(t, r, "R9204-4.5.2-01.01", "qpack-dynamic", "inapplicable")
 				expectRule(t, r, "R9204-4.5.4-01.01", "qpack-name", "pass")
 				expectRule(t, r, "R9204-4.5.6-01.01", "qpack-literal", "pass")
 				expectRule(t, r, "R9204-4.5.6-01.01", "qpack-huffman", "pass")

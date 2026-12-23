@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -32,6 +33,11 @@ func (o Options) exchange3(ctx context.Context, j contracts.Job, r streamRequest
 	if err := startHTTP3(ctx, conn, r.use != nil); err != nil {
 		return exchange{}, err
 	}
+	if r.coding == dynamicQPACK {
+		if err := insertConditional3(ctx, conn, r.fields[len(r.fields)-1].value); err != nil {
+			return exchange{}, err
+		}
+	}
 	stream, err := conn.OpenStreamSync(ctx)
 	if err != nil {
 		return exchange{}, err
@@ -40,24 +46,8 @@ func (o Options) exchange3(ctx context.Context, j contracts.Job, r streamRequest
 	if err = stream.SetDeadline(deadline); err != nil {
 		return exchange{}, err
 	}
-	if r.coding != "" {
-		err = writeCoded3(stream, r)
-	} else {
-		err = writeRequest3(stream, r.fields)
-	}
-	if err != nil {
+	if err = writeStreamRequest3(stream, r); err != nil {
 		return exchange{}, err
-	}
-	for _, chunk := range r.body {
-		if _, err := writeData3(stream, chunk); err != nil {
-			return exchange{}, err
-		}
-	}
-	// RFC 9114 section 4.3. The second HEADERS frame carries trailers.
-	if len(r.trailers) > 0 {
-		if err := writeRequest3(stream, r.trailers); err != nil {
-			return exchange{}, err
-		}
 	}
 	reader := bufio.NewReader(stream)
 	if r.use != nil {
@@ -93,6 +83,8 @@ func rejectionCode3(code http3.ErrCode) string {
 	// CONNECT, framing, stream setup and SETTINGS errors cannot be
 	// attributed to those fields. Extended CONNECT takes a separate path.
 	switch code {
+	case http3.ErrCodeQPACKDecompressionFailed:
+		return "QPACK_DECOMPRESSION_FAILED"
 	case http3.ErrCodeMessageError, http3.ErrCodeGeneralProtocolError, http3.ErrCodeInternalError:
 		return code.String()
 	default:
@@ -427,4 +419,63 @@ func (s serverFrames3) check(a audit, complete bool) {
 	if complete || s.maxPush {
 		a.check("R9114-7.2.7-02.01", "No server MAX_PUSH_ID", fmt.Sprintf("MAX_PUSH_ID observed: %t", s.maxPush), !s.maxPush)
 	}
+}
+
+const dynamicQPACK = "qpack-dynamic"
+
+var errNoDynamicQPACK = errors.New("peer settings do not allow one pending dynamic entry of this size")
+
+// RFC 9204 sections 2.1.2, 4.3.1 and 4.3.2. Read this connection's
+// SETTINGS before inserting the tag. Leave the encoder stream open.
+func insertConditional3(ctx context.Context, conn *quic.Conn, tag string) error {
+	reader, _, err := nextControl3(ctx, conn)
+	if err != nil {
+		return err
+	}
+	settings := readControl3(reader)
+	if settings.err != nil {
+		return settings.err
+	}
+	size := uint64(32 + len(ifNoneMatch) + len(tag))
+	if settings.qpackCapacity < size || settings.blockedStreams == 0 {
+		return errNoDynamicQPACK
+	}
+	encoder, err := conn.OpenUniStreamSync(ctx)
+	if err != nil {
+		return err
+	}
+	deadline, _ := ctx.Deadline()
+	if err = encoder.SetWriteDeadline(deadline); err != nil {
+		return err
+	}
+	// Type 2, Set Dynamic Table Capacity (5-bit prefix), then insert
+	// using static name 9 (if-none-match). Every entry exceeds 31 bytes.
+	data := binary.AppendUvarint([]byte{2, 0x3f}, size-31)
+	_, err = encoder.Write(codedString(append(data, 0xc9), tag, false, false))
+	return err
+}
+
+func writeStreamRequest3(stream *quic.Stream, r streamRequest) error {
+	var err error
+	if r.coding != "" {
+		err = writeCoded3(stream, r)
+	} else {
+		err = writeRequest3(stream, r.fields)
+	}
+	if err != nil {
+		return err
+	}
+	for _, chunk := range r.body {
+		if _, err := writeData3(stream, chunk); err != nil {
+			return err
+		}
+	}
+	// RFC 9114 section 4.3. The second HEADERS frame carries trailers.
+	if len(r.trailers) > 0 {
+		if err := writeRequest3(stream, r.trailers); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }

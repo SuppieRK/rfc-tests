@@ -2,6 +2,7 @@ package verify
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strconv"
 )
@@ -70,6 +71,7 @@ func (f *fileChecks) conditionalCoding(ctx context.Context, tag string, ok bool)
 	if j.Category == "http3" {
 		cases = []codingCase{
 			{"qpack-static", "R9204-4.5.2-01.01"},
+			{dynamicQPACK, "R9204-4.5.2-01.01"},
 			{"qpack-name", "R9204-4.5.4-01.01"},
 			{"qpack-literal", "R9204-4.5.6-01.01"},
 			{"qpack-huffman", "R9204-4.5.6-01.01"},
@@ -82,12 +84,16 @@ func (f *fileChecks) conditionalCoding(ctx context.Context, tag string, ok bool)
 			continue
 		}
 		x, err := f.options.streamExchange(ctx, j, streamRequest{fields: fields, coding: tc.name, limit: len(j.Fixture.IdentityHex) / 2})
+		if errors.Is(err, errNoDynamicQPACK) {
+			f.report.gap(f.scope, tc.id, "inapplicable", tc.name+" - "+err.Error())
+			continue
+		}
 		a.responseFrames(x, err)
 		if a.limitedRequest(tc.id, x.status) {
 			continue
 		}
 		switch {
-		case x.peerError == "COMPRESSION_ERROR" || x.peerError == "PROTOCOL_ERROR" || x.peerError == "H3_MESSAGE_ERROR" || x.peerError == "QPACK_DECOMPRESSION_FAILED":
+		case headerCodingRefused(x.peerError):
 			a.check(tc.id, "Decode the conditional field", x.peerError, false)
 		case err != nil || validatorsChanged(f.control, observation{fields: x.fields}):
 			a.uncertain(tc.id, "No comparable conditional response")
@@ -97,4 +103,12 @@ func (f *fileChecks) conditionalCoding(ctx context.Context, tag string, ok bool)
 			a.uncertain(tc.id, "Unexpected response status "+strconv.Itoa(x.status))
 		}
 	}
+}
+
+func headerCodingRefused(code string) bool {
+	switch code {
+	case "COMPRESSION_ERROR", "PROTOCOL_ERROR", "H3_MESSAGE_ERROR", "QPACK_DECOMPRESSION_FAILED":
+		return true
+	}
+	return false
 }

@@ -31,11 +31,18 @@ func codedString(dst []byte, value string, qname, huffman bool) []byte {
 	return append(dst, raw...)
 }
 
-// RFC 9204 section 4.5 and Appendix A. No dynamic references. The
+// RFC 9204 section 4.5 and Appendix A. The
 // static table has the conditional field's name, but no entity tags.
 func writeCoded3(w io.Writer, r streamRequest) error {
 	block := []byte{0, 0}
+	if r.coding == dynamicQPACK {
+		block[0] = 2
+	} // Required Insert Count 1, Delta Base 0.
 	for _, v := range r.fields {
+		if v.name == ifNoneMatch && r.coding == dynamicQPACK {
+			block = append(block, 0x80)
+			continue
+		}
 		if v.name == ":method" && r.coding == "qpack-static" {
 			block = append(block, 0xc0|17) // :method GET
 			continue
