@@ -40,6 +40,7 @@ type followed struct {
 	observation                // The first complete response
 	next           observation // Anything received after it
 	framingRequest bool
+	unsolicited    bool
 }
 
 // Send one request after which the server has to close. Once its response is
@@ -57,20 +58,35 @@ func (o Options) follow(ctx context.Context, j contracts.Job, a audit, request s
 	// or transport end decides the outcome, even after a failed write.
 	_, _ = io.WriteString(c, request)
 	first, rest := readFirst(ctx, c, captureLimit(j))
-	// RFC 9112 section 4. A status-like token alone cannot establish rejection.
-	if first.err == nil && !first.validHTTPStatus() {
-		a.check(statusLine, "HTTP status line", strconv.QuoteToASCII(first.line), false)
-		first.err = errors.New("invalid HTTP status line")
-	}
+	first = a.checkedStatus(first)
 	if first.end != "" || first.err != nil {
 		return followed{observation: first}
+	}
+	// Extra bytes already received cannot answer a future request.
+	if len(rest) > 0 {
+		return followed{observation: first, next: a.checkedStatus(parseWire(rest)), unsolicited: true}
 	}
 	// The peer may have closed already. Its transport end decides the outcome.
 	_, _ = io.WriteString(c, requestLine(j, "GET", j.Fixture.Path, ""))
 	data, err := io.ReadAll(io.LimitReader(c, captureLimit(j)))
-	next := parseWire(append(rest, data...))
+	next := a.checkedStatus(parseWire(data))
 	next.end, _ = readEnd(ctx, err)
 	return followed{observation: first, next: next}
+}
+
+// RFC 9112 section 4. A numeric token alone cannot establish an HTTP verdict.
+func (a audit) checkedStatus(x observation) observation {
+	for _, m := range x.interim {
+		if !m.validHTTPStatus() {
+			a.check(statusLine, "HTTP interim status line", strconv.QuoteToASCII(m.line), false)
+			return observation{err: errors.New("invalid interim status line")}
+		}
+	}
+	if x.err == nil && !x.validHTTPStatus() {
+		a.check(statusLine, "HTTP status line", strconv.QuoteToASCII(x.line), false)
+		x.err = errors.New("invalid HTTP status line")
+	}
+	return x
 }
 
 func (m message) validHTTPStatus() bool {
@@ -129,7 +145,7 @@ func responseSize(data []byte) (int, bool) {
 func (f followed) closed() (closed, known bool) {
 	ended := []transportEnd{orderlyEOF, tcpReset, bareTLS}
 	switch {
-	case !f.answered():
+	case f.unsolicited || !f.answered():
 		return false, false
 	case f.end != "":
 		return slices.Contains(ended, f.end), slices.Contains(ended, f.end)
@@ -160,6 +176,8 @@ func (a audit) followedClosure(id string, f followed) {
 	const want = "Connection closes after the response"
 	closed, known := f.closed()
 	switch {
+	case f.unsolicited:
+		a.r.gap(a.i, id, "unobservable", a.scenario+" - Extra bytes arrived before the follow-up GET")
 	case !known:
 		a.incompleteResponse(id, f.observation, "Closure after the response not established")
 	case closed:
@@ -186,6 +204,10 @@ func (r *Report) checkClosedReuse(ctx context.Context, o Options, i int, j contr
 
 func (a audit) followedReuse(id string, f followed) {
 	closed, known := f.closed()
+	if f.unsolicited {
+		a.r.gap(a.i, id, "unobservable", a.scenario+" - Extra bytes arrived before the follow-up GET")
+		return
+	}
 	if !known {
 		a.incompleteResponse(id, f.observation, "Neither closure nor a later response was observed")
 		return

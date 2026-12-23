@@ -13,6 +13,7 @@ import (
 
 // The suffix names the protocol version.
 const (
+	emptyNameRule2       = "R9113-8.2.1-06.01"
 	keepAlive            = "keep-alive"
 	requiredPseudoRule2  = "R9113-8.3.1-02.01"
 	requiredPseudoRule3  = "R9114-4.3.1-01.01"
@@ -100,7 +101,13 @@ func connectionField(name, value string) malformedRequest {
 }
 
 func badFieldName(name, value string) malformedRequest {
-	return malformedRequest{name: name, id2: "R9113-8.2.1-05.01", id3: "R9114-10.3-03.01", evidence: "field name " + strconv.Quote(value), change: withField(value, "test")}
+	// RFC 9113 section 8.2.1 recommends full token validation beyond the
+	// required octet checks. RFC 9114 section 10.3 requires valid names.
+	id := "R9113-8.2.1-05.01"
+	if value == "" {
+		id = emptyNameRule2
+	}
+	return malformedRequest{name: name, id2: id, id3: "R9114-10.3-03.01", evidence: "field name " + strconv.Quote(value), change: withField(value, "test")}
 }
 
 func badFieldValue(name, value string) malformedRequest {
@@ -150,6 +157,7 @@ func (r *Report) checkMalformed(ctx context.Context, o Options, i int, j contrac
 			fields = tc.change(fields)
 		}
 		x, err := o.streamExchange(ctx, j, streamRequest{fields: fields, trailers: tc.trailers, limit: contentLimit(j, "GET", nil)})
+		a.responseFrames(x, err)
 		a.malformedReply(tc, j.Category, x, err)
 	}
 }
@@ -165,10 +173,12 @@ func (a audit) malformedReply(tc malformedRequest, category string, x exchange, 
 		errorRule, errorType = "R9114-4.1.2-03.01", "H3_MESSAGE_ERROR"
 	}
 	decide := a.check
-	if tc.undetected {
+	if tc.undetected || id == emptyNameRule2 {
 		decide = a.recommend
 	}
 	switch {
+	case x.resetStream > 1:
+		a.r.gap(a.i, id, "unobservable", a.scenario+" - Reset referred to an idle stream")
 	case x.peerError != "" && !slices.Contains(unrelatedErrors, x.peerError):
 		a.check(id, want, "Stream or connection error "+x.peerError, true)
 		a.check(errorRule, errorType, x.peerError, x.peerError == errorType)

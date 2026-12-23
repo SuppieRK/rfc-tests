@@ -101,3 +101,40 @@ func TestCloseEcho(t *testing.T) {
 	expectRule(t, r, "R6455-5.5.1-01.03", "close-invalid-reason", "fail")
 	expectRule(t, r, "R6455-8.1-01.01", "close-invalid-reason", "fail")
 }
+
+// RFC 6455 section 5.4. No extension allows interleaved data messages here.
+func TestServerFragmentSequence(t *testing.T) {
+	for _, wire := range []string{"\x80\x00", "\x01\x00\x82\x00"} {
+		r := frameOrigin(t, func(rw io.ReadWriter, _ ws.Frame) bool {
+			_, _ = io.WriteString(rw, wire)
+			return false
+		})
+		expectRule(t, r, "R6455-5.4-02.01", "ping", "fail")
+	}
+}
+
+// RFC 6455 section 5.2. The length itself is malformed even without any payload.
+func TestServerLengthHighBit(t *testing.T) {
+	r := frameOrigin(t, func(rw io.ReadWriter, _ ws.Frame) bool {
+		_, _ = io.WriteString(rw, "\x81\x7f\x80\x00\x00\x00\x00\x00\x00\x00")
+		return false
+	})
+	expectRule(t, r, "R6455-5.2-04.02", "ping", "fail")
+}
+
+// RFC 6455 section 7.4.1 reserves 1004 without an explicit MUST NOT.
+func TestReservedClose1004(t *testing.T) {
+	r := frameOrigin(t, func(rw io.ReadWriter, _ ws.Frame) bool {
+		_ = ws.WriteFrame(rw, ws.NewCloseFrame(ws.NewCloseFrameBody(1004, "")))
+		return false
+	})
+	expectRule(t, r, "R6455-7.4.1-03.01", "ping", "warning")
+}
+
+func TestEmptyCloseAfter1005(t *testing.T) {
+	r := frameOrigin(t, func(rw io.ReadWriter, _ ws.Frame) bool {
+		_ = ws.WriteFrame(rw, ws.NewCloseFrame(nil))
+		return false
+	})
+	expectRule(t, r, "R6455-7.4.1-03.02", "close-1005", "pass")
+}

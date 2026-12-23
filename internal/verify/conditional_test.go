@@ -539,3 +539,26 @@ func TestObsoleteDatesIgnored(t *testing.T) {
 		expectRule(t, r, "R9110-5.6.7-02.01", scenario, "fail")
 	}
 }
+
+// RFC 9110 section 13.1.4. A wildcard rejection alone cannot implicate the date.
+func TestWildcardRejectedIndependently(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		q.Header.Del("If-Unmodified-Since")
+		if q.Header.Get("If-Match") == "*" {
+			w.WriteHeader(412)
+			return
+		}
+		staticRepresentation(w, q)
+	})
+	expectScenarioGap(t, r, "R9110-13.1.4-01.01", "if-match-precedence", "unobservable")
+}
+
+// RFC 9110 section 5.6.7. A two-digit year can refer to a different century.
+func TestAmbiguousRFC850Year(t *testing.T) {
+	r := publicOrigin(t, func(w http.ResponseWriter, q *http.Request) {
+		selectByteRange(q)
+		http.ServeContent(w, q, "f.txt", time.Date(1901, 2, 1, 0, 0, 0, 0, time.UTC), strings.NewReader(identity))
+	})
+	expectRule(t, r, "R9110-5.6.7-02.01", "date-asctime", "pass")
+	expectScenarioGap(t, r, "R9110-5.6.7-02.01", "date-rfc850", "unobservable")
+}

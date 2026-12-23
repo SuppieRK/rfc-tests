@@ -177,6 +177,11 @@ func scriptedOrigin(t *testing.T) Report {
 
 func codingOrigin(t *testing.T, refusal int) Report {
 	t.Helper()
+	return scriptedReplies(t, refusal, "")
+}
+
+func scriptedReplies(t *testing.T, refusal int, nulReply string) Report {
+	t.Helper()
 	s := httptest.NewUnstartedServer(http.HandlerFunc(serveIdentity))
 	done := make(chan struct{})
 	go func() {
@@ -186,7 +191,7 @@ func codingOrigin(t *testing.T, refusal int) Report {
 			if err != nil {
 				return
 			}
-			serveScript(t, c, refusal)
+			serveScript(t, c, refusal, nulReply)
 		}
 	}()
 	defer func() { closeFixture(t, s.Listener); <-done }()
@@ -196,27 +201,22 @@ func codingOrigin(t *testing.T, refusal int) Report {
 	return evaluate(t, target, Options{})
 }
 
-func serveScript(t *testing.T, c net.Conn, refusal int) {
+func serveScript(t *testing.T, c net.Conn, refusal int, nulReply string) {
 	defer closeFixture(t, c)
 	if err := c.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
 		t.Error(err)
 		return
 	}
 	in := bufio.NewReader(c)
-	var b strings.Builder
-	for {
-		line, err := in.ReadString('\n')
-		if err != nil {
-			return
-		}
-		b.WriteString(line)
-		if line == "\r\n" {
-			break
-		}
+	request, err := tolerantHead(in)
+	if err != nil {
+		return
 	}
-	request := b.String()
 	body := identity
 	switch {
+	case nulReply != "" && strings.Contains(request, "X-Example: a\x00b"):
+		writeFixture(t, c, nulReply)
+		return
 	case strings.HasPrefix(request, "GET /field "):
 		body = "lost"
 		if strings.Contains(request, "\r\n X-Example:") {
@@ -410,4 +410,13 @@ func TestRefusedCompression(t *testing.T) {
 			}
 		})
 	}
+}
+
+// RFC 9110 section 5.5. The echo must actually demonstrate normalization.
+func TestNULFieldEvidence(t *testing.T) {
+	const id = "R9110-5.5-01.01"
+	r := scriptedReplies(t, 0, "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\na")
+	expectScenarioGap(t, r, id, "nul-field", "blocked")
+	r = scriptedReplies(t, 0, "HTTP/1.0 200 OK\r\nContent-Length: 3\r\n\r\na b")
+	expectRule(t, r, id, "nul-field", "pass")
 }

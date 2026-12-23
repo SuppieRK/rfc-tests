@@ -32,15 +32,19 @@ var invalidFrames = []invalidFrame{
 func (r *Report) checkInvalidFrames(ctx context.Context, o Options, i int, j contracts.Job) {
 	for _, tc := range invalidFrames {
 		a := audit{r, i, tc.name, j.Binding.Protocol + " " + j.Fixture.Path + " " + tc.name}
-		err := o.withSocket(ctx, j, func(c socket) error {
-			if !a.opening(c) {
-				return errors.New("opening failed")
-			}
-			return a.invalidFrame(c, tc)
-		})
-		if err != nil {
-			a.block(tc.id, err.Error())
+		a.probeFrame(ctx, o, j, tc.id, func(c socket) error { return a.invalidFrame(c, tc) })
+	}
+}
+
+func (a audit) probeFrame(ctx context.Context, o Options, j contracts.Job, id string, probe func(socket) error) {
+	err := o.withSocket(ctx, j, func(c socket) error {
+		if !a.opening(c) {
+			return errors.New("opening failed")
 		}
+		return probe(c)
+	})
+	if err != nil {
+		a.block(id, err.Error())
 	}
 }
 
@@ -82,15 +86,7 @@ func (r *Report) checkCloseReplies(ctx context.Context, o Options, i int, j cont
 		{"close-invalid-reason", rejectInvalidUTF8, []byte{3, 232, 0xff}},
 	} {
 		a := audit{r, i, tc.name, j.Binding.Protocol + " " + tc.name}
-		err := o.withSocket(ctx, j, func(c socket) error {
-			if !a.opening(c) {
-				return errors.New("opening failed")
-			}
-			return a.closeReply(c, tc.id, tc.payload)
-		})
-		if err != nil {
-			a.block(tc.id, err.Error())
-		}
+		a.probeFrame(ctx, o, j, tc.id, func(c socket) error { return a.closeReply(c, tc.id, tc.payload) })
 	}
 }
 
@@ -105,6 +101,14 @@ func (a audit) closeReply(c socket, id string, payload []byte) error {
 	}
 	if err != nil {
 		return err
+	}
+	// An empty Close demonstrably omits 1005. A one-byte payload is malformed.
+	if id == "R6455-7.4.1-03.02" && op == ws.OpClose && len(reply) < 2 {
+		if len(reply) == 0 {
+			a.check(id, "Do not transmit 1005", "Empty Close", true)
+		} else {
+			a.r.gap(a.i, id, "unobservable", a.scenario+" - Incomplete Close code")
+		}
 	}
 	if id == rejectInvalidUTF8 && op == ws.OpClose {
 		if bytes.Equal(reply, payload) {

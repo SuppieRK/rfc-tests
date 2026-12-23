@@ -209,7 +209,7 @@ func (r *Report) checkFields(ctx context.Context, o Options, i int, j contracts.
 		{"bare-cr-field", "R9112-2.2-04.01", "X-Example: a\rb", "a b", true},
 	} {
 		a := audit{r, i, c.name, "GET " + j.Fixture.Path + " with one controlled field value"}
-		x := o.observe(ctx, j, requestLine(j, "GET", j.Fixture.Path, c.line+"\r\n"), false)
+		x := a.checkedStatus(o.observe(ctx, j, requestLine(j, "GET", j.Fixture.Path, c.line+"\r\n"), false))
 		if x.err != nil {
 			a.block(c.id, x.err.Error())
 			continue
@@ -222,10 +222,14 @@ func (r *Report) checkFields(ctx context.Context, o Options, i int, j contracts.
 			a.block(c.id, fmt.Sprintf("No public field value, status %d", x.code))
 			continue
 		}
-		match := x.echoes(c.want)
+		v, err := x.content(4096)
+		if err != nil || !x.delimited("GET") {
+			a.incompleteResponse(c.id, x, "No complete field echo")
+			continue
+		}
+		match := string(v) == c.want
 		if c.name == "folded-field" && !match {
-			v, err := x.content(4096)
-			match = err == nil && len(v) >= 3 && v[0] == 'a' && v[len(v)-1] == 'b' && strings.Trim(string(v[1:len(v)-1]), " ") == ""
+			match = len(v) >= 3 && v[0] == 'a' && v[len(v)-1] == 'b' && strings.Trim(string(v[1:len(v)-1]), " ") == ""
 		}
 		a.check(c.id, "Preserve the specified field value after parsing", fmt.Sprintf("Matching echo %t", match), match)
 	}
@@ -433,7 +437,7 @@ func (r *Report) legacyExpect(ctx context.Context, o Options, i int, j contracts
 	const id = "R9110-15.2-01.01"
 	a := audit{r, i, "http10-expect", "HTTP/1.0 POST with Expect: 100-continue"}
 	req := "POST " + j.Fixture.Path + " HTTP/1.0\r\nHost: " + j.Binding.Authority + "\r\nExpect: 100-continue\r\nContent-Length: 4\r\n\r\ntest"
-	x := o.observe(ctx, j, req, false)
+	x := a.checkedStatus(o.observe(ctx, j, req, false))
 	if len(x.interim) == 0 && x.err != nil {
 		a.block(id, x.err.Error())
 		return
@@ -446,7 +450,7 @@ func (r *Report) checkTrailerField(ctx context.Context, o Options, i int, j cont
 	const id = "R9112-7.1.2-01.01"
 	a := audit{r, i, "trailer-as-header", "X-Example sent only as a trailer on a zero-length chunked GET"}
 	req := requestLine(j, "GET", j.Fixture.Path, "Transfer-Encoding: chunked\r\nTrailer: X-Example\r\n") + "0\r\nX-Example: trailer-only\r\n\r\n"
-	x := o.observe(ctx, j, req, false)
+	x := a.checkedStatus(o.observe(ctx, j, req, false))
 	switch {
 	case x.err != nil:
 		a.block(id, x.err.Error())

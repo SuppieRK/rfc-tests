@@ -312,7 +312,7 @@ func (r *Report) emptyURIHost(ctx context.Context, o Options, i int, j contracts
 	const id = "R9110-4.2.1-01.01"
 	target := scheme + "://" + j.Fixture.Path
 	a := audit{r, i, "absolute-empty-host", "GET " + target + " with a valid Host field"}
-	x := o.observe(ctx, j, requestLine(j, "GET", target, ""), false)
+	x := a.checkedStatus(o.observe(ctx, j, requestLine(j, "GET", target, ""), false))
 	switch {
 	case x.err != nil:
 		a.block(id, x.err.Error())
@@ -341,7 +341,7 @@ func (r *Report) checkHost(ctx context.Context, o Options, i int, j contracts.Jo
 	}
 	for _, c := range cases {
 		a := audit{r, i, c.name, "GET on a fresh HTTP/1.1 connection, " + c.name}
-		x := o.observe(ctx, j, "GET "+c.target+requestLineEnd+c.fields+"Connection: close\r\n\r\n", false)
+		x := a.checkedStatus(o.observe(ctx, j, "GET "+c.target+requestLineEnd+c.fields+"Connection: close\r\n\r\n", false))
 		if x.err != nil {
 			a.block(c.id, x.err.Error())
 			continue
@@ -354,7 +354,7 @@ func (r *Report) checkMalformedFields(ctx context.Context, o Options, i int, j c
 	path := j.Fixture.Path
 	// RFC 9112 section 2.2. No field-specific error rule covers this line.
 	malformed := audit{r, i, "missing-colon", "Isolated field line without a colon"}
-	bad := o.observe(ctx, j, "GET "+path+requestLineEnd+host+"X-Example\r\n\r\n", false)
+	bad := malformed.checkedStatus(o.observe(ctx, j, "GET "+path+requestLineEnd+host+"X-Example\r\n\r\n", false))
 	if bad.err != nil {
 		malformed.block("R9112-2.2-08.01", bad.err.Error())
 	} else {

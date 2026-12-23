@@ -77,8 +77,13 @@ func writeFailedCases() error {
 	}
 	for _, id := range []string{"6.2.3", "6.3.1"} {
 		summary := `{"id":"` + id + `","agent":"origin","behavior":"FAILED","behaviorClose":"FAILED","isServer":false}`
+		if id == "6.2.3" && os.Getenv("RFC_TESTS_BAD_REPORT") == "blocked" {
+			summary = strings.Replace(summary, "FAILED", "OK", 1)
+		}
 		if id == "6.3.1" {
 			switch os.Getenv("RFC_TESTS_BAD_REPORT") {
+			case "flags":
+				summary = strings.Replace(summary, "}", `,"wasClean":null,"failedByMe":false}`, 1)
 			case "role":
 				summary = strings.Replace(summary, `,"isServer":false`, "", 1)
 			case "behavior":
@@ -309,4 +314,28 @@ func TestMalformedClientFragment(t *testing.T) {
 			t.Error("attributed a malformed client fragment to the server")
 		}
 	}
+}
+
+func TestBlockedAutobahnEvidence(t *testing.T) {
+	t.Setenv("RFC_TESTS_BAD_REPORT", "blocked")
+	r := runDisconnectedClient(t)
+	reason := expectScenarioGap(t, r, "Autobahn", "6.2.3", "blocked")
+	if !strings.Contains(reason, `"Behavior":"OK"`) || !strings.Contains(reason, `"BehaviorClose":"FAILED"`) {
+		t.Fatalf("missing case report: %s", reason)
+	}
+}
+
+func TestOptionalAutobahnFlags(t *testing.T) {
+	t.Setenv("RFC_TESTS_BAD_REPORT", "flags")
+	r := runDisconnectedClient(t)
+	for _, f := range r.Findings {
+		if f.Scenario == "6.3.1" && f.Rule == "R6455-8.1-01.01" {
+			evidence := strings.Join(f.Evidence, " ")
+			if strings.Contains(evidence, `"WasClean":false`) || !strings.Contains(evidence, `"FailedByMe":false`) {
+				t.Fatalf("unexpected case flags: %s", evidence)
+			}
+			return
+		}
+	}
+	t.Fatal("missing invalid echo finding")
 }

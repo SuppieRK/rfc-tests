@@ -198,6 +198,11 @@ func (x *response2) consume(frame http2.Frame) (bool, error) {
 	case *http2.DataFrame:
 		return x.content(v)
 	case *http2.RSTStreamFrame:
+		// RFC 9113 section 6.4. No other stream is open and push is disabled.
+		x.resetStream = v.StreamID
+		if v.StreamID != 1 {
+			return false, errors.New("reset on idle stream")
+		}
 		x.peerError = v.ErrCode.String()
 		return false, fmt.Errorf("response stream reset: %s", v.ErrCode)
 	case *http2.GoAwayFrame:

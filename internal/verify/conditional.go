@@ -241,9 +241,21 @@ func (f *fileChecks) ignoredUnmodified(ctx context.Context) {
 	if !ok {
 		return
 	}
+	const id = "R9110-13.1.4-01.01"
+	wildcard := wireField{"if-match", "*"}
+	control := f.audit("if-match-wildcard", "GET with If-Match * alone")
+	base := f.get(ctx, control, wildcard)
+	if base.err != nil {
+		control.block(id, base.err.Error())
+		return
+	}
+	if !base.echoesIdentity(f.job) || validatorsChanged(f.control, base) {
+		f.report.gap(f.scope, id, "unobservable", "if-match-precedence - If-Match * alone did not establish the unchanged file")
+		return
+	}
 	b := f.audit("if-match-precedence", "If-Match * and If-Unmodified-Since "+earlier)
-	y := f.get(ctx, b, wireField{"if-match", "*"}, wireField{ifUnmodifiedSince, earlier})
-	b.ignoredGET("R9110-13.1.4-01.01", f.job, f.control, y, 304, 412)
+	y := f.get(ctx, b, wildcard, wireField{ifUnmodifiedSince, earlier})
+	b.ignoredGET(id, f.job, base, y, 304, 412)
 }
 
 // RFC 9110 section 5.6.1. Confirm the list matches before inserting one empty element.
@@ -298,6 +310,7 @@ func (f *fileChecks) dateFormats(ctx context.Context, modified, earlier string) 
 	} {
 		// RFC 850 omits the century. Avoid a verdict if the year is ambiguous.
 		if format.name == "date-rfc850" && (before.Year() < year-49 || modifiedAt.Year() > year+49) {
+			f.report.gap(f.scope, id, "unobservable", "date-rfc850 - Two-digit year cannot reliably identify the modification century for either comparison")
 			continue
 		}
 		f.compareDate(ctx, format.name, before.Format(format.layout), 412)
