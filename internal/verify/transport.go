@@ -29,6 +29,7 @@ type exchange struct {
 	control                                         *control3
 	qpackPrefix, needsInsert, streamFIN             bool
 	responseSettings, afterTrailers, responseGoAway bool
+	responseCancelPush                              bool
 	serverTypes                                     serverFrames3
 	ping                                            *pingReply
 	firstFrame                                      string

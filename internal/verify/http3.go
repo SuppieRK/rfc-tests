@@ -199,6 +199,9 @@ func (x *exchange) frame3(r io.Reader, kind, size uint64, limit int) error {
 		return err
 	case 1:
 		return x.headers3(r, size)
+	case 3: // RFC 9114 section 7.2.3. CANCEL_PUSH is control-only.
+		x.responseCancelPush = true
+		return skipFrame3(r, size)
 	case 7: // RFC 9114 section 7.2.6.
 		x.responseGoAway = true
 		return skipFrame3(r, size)
@@ -330,6 +333,9 @@ func (a audit) errorCode3(id, want, seen string) {
 
 func (a audit) streamLimits3(x exchange) {
 	x.serverTypes.check(a, x.streamFIN)
+	if x.streamFIN || x.responseCancelPush {
+		a.check("R9114-7.2.3-02.01", "No CANCEL_PUSH on the response stream", fmt.Sprintf("CANCEL_PUSH observed: %t", x.responseCancelPush), !x.responseCancelPush)
+	}
 	if x.streamFIN || x.responseGoAway {
 		a.check("R9114-7.2.6-01.03", "No GOAWAY on the response stream", fmt.Sprintf("GOAWAY observed: %t", x.responseGoAway), !x.responseGoAway)
 	}

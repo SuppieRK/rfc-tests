@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/SuppieRK/rfc-tests/contracts"
 )
@@ -108,14 +109,17 @@ func (a audit) recognizeStatus(m message) bool {
 }
 
 func (m message) missingFinalSpace() bool {
-	return m.statusCRLF && (m.version == http11 || m.version == "HTTP/1.0") && m.line == m.version+" "+strconv.Itoa(m.code)
+	return m.statusCRLF && http1Version(m.version) && m.line == m.version+" "+strconv.Itoa(m.code)
+}
+
+// RFC 9112 section 2.3 and RFC 9110 section 6.2. A higher minor
+// version does not change the grammar of an HTTP/1.x response.
+func http1Version(version string) bool {
+	return len(version) == len(http11) && strings.HasPrefix(version, "HTTP/1.") && digits(version[7:])
 }
 
 func (m message) validHTTPStatus() bool {
-	if !m.statusCRLF || (m.version != http11 && m.version != "HTTP/1.0") {
-		return false
-	}
-	return validStatus([]byte(http11+m.line[len(http11):]+"\r\n"), m.code)
+	return m.statusCRLF && validStatus([]byte(m.line+"\r\n"), m.code)
 }
 
 // Read until the first final response is complete or the transport ends.

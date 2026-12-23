@@ -250,6 +250,10 @@ func (a audit) frameVerdict2(f *http2.Framer, frame http2.Frame, tc frameCase2, 
 		if v.IsAck() && v.Data == nonce {
 			if tc.mode == extension {
 				a.check(tc.rule, "Ignore the extension", "Matching PING ACK", true)
+			} else if retired && tc.allowReset() {
+				// RFC 9113 sections 6.7 and 8.1.1. A prioritized ACK
+				// can arrive between END_STREAM and the reset.
+				a.awaitStreamError2(f, tc, used, 0)
 			} else if retired {
 				a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - END_STREAM before the confirming PING reply")
 			} else if tc.allowReset() {
@@ -425,11 +429,20 @@ func (a audit) resumeStream2(f *http2.Framer, tc frameCase2, used uint64) {
 	if settings := tc.settings(); len(settings) > 0 {
 		credit = uint64(settings[0].Val)
 	}
-	before := used
 	_ = f.WriteWindowUpdate(tc.stream, 65535)
+	// RFC 9113 section 6.9.1. Both windows must allow delivery
+	// beyond the original stream credit.
+	_ = f.WriteWindowUpdate(0, 65535)
+	a.awaitStreamError2(f, tc, used, credit)
+}
+
+func (a audit) awaitStreamError2(f *http2.Framer, tc frameCase2, used, credit uint64) {
+	before := used
+	var stopped error
 	for range 128 {
 		frame, err := readFrame(f)
 		if err != nil {
+			stopped = err
 			break
 		}
 		switch v := frame.(type) {
@@ -444,7 +457,10 @@ func (a audit) resumeStream2(f *http2.Framer, tc frameCase2, used uint64) {
 		// RFC 9113 section 8.1.1 permits a response before a reset.
 		used += streamData2(frame, tc.stream)
 	}
-	if used > credit && used > before {
+	// RFC 9113 section 8.1.1. The next frame could be a valid reset
+	// when a local deadline or the frame budget ends observation.
+	peerEnded := errors.Is(stopped, io.EOF) || connectionReset(stopped) || errors.Is(stopped, errTCPOnly)
+	if credit != 0 && peerEnded && used > credit && used > before {
 		a.check(tc.rule, "Reset the stream or close the connection", fmt.Sprintf("%d DATA octets used beyond the initial %d after WINDOW_UPDATE", used-credit, credit), false)
 		return
 	}

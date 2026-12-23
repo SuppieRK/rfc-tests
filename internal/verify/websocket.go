@@ -463,6 +463,7 @@ func (r *Report) ping(ctx context.Context, o Options, i int, j contracts.Job) {
 
 // RFC 6455 section 4.2.2 versus RFC 8441 section 5.
 func (a audit) opening(c socket) bool {
+	negotiated := a.negotiation(c.fields)
 	if c.key != "" {
 		if !a.classicOpening(c.status, c.fields, c.key) || c.Writer == nil {
 			return false
@@ -474,7 +475,7 @@ func (a audit) opening(c socket) bool {
 		}
 		a.check("R8441-5-02.03", "Omit Sec-WebSocket-Accept", "Checked response field presence", c.fields.Values(webSocketAccept) == nil)
 	}
-	return a.negotiation(c.fields)
+	return negotiated
 }
 
 // RFC 6455 section 4.2.2. The client offered no protocols or extensions.

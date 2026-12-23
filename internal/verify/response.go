@@ -16,13 +16,25 @@ import (
 var entityTag = regexp.MustCompile(`^(W/)?"[^\x00-\x20\x22\x7f]*"$`)
 
 func (a audit) headers(m message, hasClock *bool) {
-	line := strconv.QuoteToASCII(m.line)
 	a.check("R9110-15-01.01", "Three digits in 100-599", strconv.Itoa(m.code), m.code >= 100 && m.code <= 599)
+	a.headerSyntax(m)
+	a.metadata(m, hasClock)
+	a.framingFields(m)
+	a.connectionFields(m)
+}
+
+// RFC 9112 sections 2, 4 and 5. Header syntax needs no status semantics.
+func (a audit) headerSyntax(m message) {
+	line := strconv.QuoteToASCII(m.line)
 	a.check("R9112-2.1-01.01", "All response head lines terminated with CRLF", fmt.Sprintf("CRLF %t", m.crlf), m.crlf)
 	a.check("R9112-2.2-03.01", "No bare CR outside content", fmt.Sprintf("Bare CR %t", m.bareCR), !m.bareCR)
 	a.check("R9112-2.2-06.01", "No whitespace before first field", fmt.Sprintf("Leading space %t", m.firstSpace), !m.firstSpace)
-	a.versionSyntax(m)
-	if m.version == http11 || m.version == "HTTP/1.0" {
+	if m.version != "" {
+		a.versionSyntax(m)
+	}
+	if !http1Version(m.version) {
+		a.recognizeStatus(m)
+	} else {
 		a.check(statusLine, "Version SP status SP optional phrase and CRLF", line, m.validHTTPStatus())
 		if len(m.line) == 12 || len(m.line) == 13 && m.line[12] == ' ' {
 			a.check("R9112-4-02.01", "Space after code when reason is absent", line, len(m.line) == 13)
@@ -30,9 +42,6 @@ func (a audit) headers(m message, hasClock *bool) {
 	}
 	a.check("R9112-5-01.01", "Token field names, colon and permitted value octets", fmt.Sprintf("Field grammar valid %t", m.goodFields), m.goodFields)
 	a.check("R9112-5.2-01.01", "No obsolete folding", fmt.Sprintf("Folded %t", m.folded), !m.folded)
-	a.metadata(m, hasClock)
-	a.framingFields(m)
-	a.connectionFields(m)
 }
 
 func (a audit) interimResponses(x observation) {

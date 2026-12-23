@@ -552,3 +552,51 @@ func TestHeadMissingStatusSpace(t *testing.T) {
 		t.Errorf("status verdicts: %d", n)
 	}
 }
+
+// RFC 9112 sections 2.3 and 4. A higher minor version still uses the
+// HTTP/1.x status line grammar (RFC 9110 section 6.2).
+func TestHeadHigherMinorVersion(t *testing.T) {
+	r := responseForMethod(t, "HEAD", "HTTP/1.2 200 OK\r\nContent-Length: 10\r\n\r\n")
+	expectRule(t, r, "R9112-2.3-01.01", "head", "pass")
+	expectRule(t, r, statusLine, "head", "pass")
+	expectRule(t, r, "R9110-9.1-06.01", "head", "pass")
+}
+
+// RFC 9112 section 4. A timeout after a complete status line cannot
+// erase the invalid digits already received.
+func TestMalformedHeadTimeout(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		if q.Method != http.MethodHead {
+			serveIdentity(w, q)
+			return
+		}
+		c, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer closeFixture(t, c)
+		writeFixture(t, c, "HTTP/1.1 40X Nope\r\n\r\n")
+		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, _ = io.Copy(io.Discard, c)
+	}))
+	defer s.Close()
+	r := evaluate(t, fixture(t, s, "/"), Options{Timeout: 250 * time.Millisecond})
+	expectRule(t, r, statusLine, "head", "fail")
+	expectScenarioGap(t, r, "R9110-9.1-06.01", "head", "blocked")
+}
+
+// RFC 9112 sections 2.1, 4 and 5.2. Header syntax is independent of
+// conclusions about the method or the status code.
+func TestMalformedHeadFieldSyntax(t *testing.T) {
+	r := responseForMethod(t, "HEAD", "HTTP/1.1  405 Nope\r\nX: yes\r\n folded\n\r\n")
+	expectRule(t, r, statusLine, "head", "fail")
+	expectRule(t, r, "R9112-5.2-01.01", "head", "fail")
+	expectRule(t, r, "R9112-2.1-01.01", "head", "fail")
+}
+
+func TestHeadFieldSyntaxAfterBadDigits(t *testing.T) {
+	r := responseForMethod(t, "HEAD", "HTTP/1.1 40X Bad\r\nX: yes\r\n folded\r\n\r\n")
+	expectRule(t, r, statusLine, "head", "fail")
+	expectRule(t, r, "R9112-5.2-01.01", "head", "fail")
+}

@@ -299,3 +299,14 @@ func TestUnsolicitedNegotiationOnBadKey(t *testing.T) {
 	}
 	expectScenarioGap(t, r, openingRule, "invalid-base64-key", "unobservable")
 }
+
+// RFC 6455 section 4.2.2. A wrong accept value does not hide
+// unsolicited negotiation in an ordinary switching response.
+func TestNegotiationWithBadAccept(t *testing.T) {
+	r := openingOrigin(t, func(w http.ResponseWriter, _ *http.Request) {
+		raw(t, w, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: bad\r\nSec-WebSocket-Protocol: chat\r\nSec-WebSocket-Extensions: xyz\r\n\r\n")
+	})
+	for _, id := range []string{"R6455-4.2.2-09.04", "R6455-4.2.2-06.02", "R6455-4.2.2-07.02"} {
+		expectRule(t, r, id, "upgrade", "fail")
+	}
+}

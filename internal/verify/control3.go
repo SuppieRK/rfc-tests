@@ -15,34 +15,56 @@ import (
 )
 
 type control3 struct {
-	typed            bool
-	goAway           []uint64
-	badGoAway        bool
-	tailErr          error
-	data, headers    bool
-	serverTypes      serverFrames3
-	reserved         []uint64
-	first            uint64
-	hasFirst         bool
-	duplicate        bool
-	invalidPair      bool
-	repeatedSettings bool
-	setting          uint64
-	count            int
-	err              error
+	secondControl              bool
+	streamErr                  error
+	typed                      bool
+	goAway                     []uint64
+	badGoAway, partialGoAway   bool
+	tailErr                    error
+	data, headers, pushPromise bool
+	serverTypes                serverFrames3
+	reserved                   []uint64
+	first                      uint64
+	hasFirst                   bool
+	duplicate                  bool
+	invalidPair                bool
+	settingsFrames             int
+	partialSettings            bool
+	setting                    uint64
+	count                      int
+	err                        error
 }
 
 // RFC 9114 section 6.2.1. The server may open QPACK streams first.
 // Identify the control stream by its type, independently of its stream ID.
 func observeControl3(ctx context.Context, conn *quic.Conn) *control3 {
+	r, stream, err := nextControl3(ctx, conn)
+	if err != nil {
+		return &control3{err: err}
+	}
+	deadline, _ := ctx.Deadline()
+	c := observeSettings3(r, stream, deadline)
+	// RFC 9114 section 6.2.1. Observe additional streams only during
+	// this exchange. An idle observation window is a partial pass.
+	window, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	_, second, err := nextControl3(window, conn)
+	c.secondControl = second != nil
+	if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		c.streamErr = err
+	}
+	return c
+}
+
+func nextControl3(ctx context.Context, conn *quic.Conn) (*bufio.Reader, *quic.ReceiveStream, error) {
 	deadline, _ := ctx.Deadline()
 	for range 16 {
 		stream, err := conn.AcceptUniStream(ctx)
 		if err != nil {
-			return &control3{err: err}
+			return nil, nil, err
 		}
 		if err = stream.SetReadDeadline(deadline); err != nil {
-			return &control3{err: err}
+			return nil, nil, err
 		}
 		r := bufio.NewReader(stream)
 		kind, err := quicvarint.Read(r)
@@ -51,13 +73,13 @@ func observeControl3(ctx context.Context, conn *quic.Conn) *control3 {
 			continue
 		}
 		if err != nil {
-			return &control3{err: err}
+			return nil, nil, err
 		}
 		if kind == 0 {
-			return observeSettings3(r, stream, deadline)
+			return r, stream, nil
 		}
 	}
-	return &control3{err: errors.New("control stream not identified within 16 streams")}
+	return nil, nil, errors.New("control stream not identified within 16 streams")
 }
 
 // RFC 9114 sections 6.2.1 and 7.1. A different type contradicts the
@@ -66,7 +88,12 @@ func readControl3(r *bufio.Reader) *control3 {
 	first, err := quicvarint.Read(r)
 	c := &control3{typed: true, first: first, err: err}
 	if err == nil && first == 4 {
-		c.err = c.settings(r)
+		var size uint64
+		size, c.err = quicvarint.Read(r)
+		if c.err == nil {
+			c.err = c.settings(r, size)
+		}
+		c.hasFirst = c.err == nil
 	} else {
 		c.hasFirst = err == nil
 		if err == nil {
@@ -78,18 +105,20 @@ func readControl3(r *bufio.Reader) *control3 {
 
 // RFC 9114 section 7.2.4. Compare decoded identifiers, including
 // unknown settings. A partial list cannot establish uniqueness.
-func (c *control3) settings(r *bufio.Reader) error {
-	size, err := quicvarint.Read(r)
-	if err != nil {
-		return err
-	}
+func (c *control3) settings(r *bufio.Reader, size uint64) error {
+	c.settingsFrames++
 	if size > 64<<10 {
+		c.partialSettings = true
 		return errFrameLimit
 	}
 	data := make([]byte, size)
 	n, err := io.ReadFull(r, data)
-	c.hasFirst = err == nil
-	c.invalidPair = !c.settingPairs(data[:n])
+	valid := c.settingPairs(data[:n])
+	if err != nil {
+		c.partialSettings = true
+	} else if !valid {
+		c.invalidPair = true
+	}
 	return err
 }
 
@@ -124,27 +153,34 @@ func (a audit) controlStream(c *control3) {
 	const unique = "R9114-7.2.4-03.01"
 	a.scenario = "control-stream"
 	a.evidence = "HTTP/3 server control stream on the HEAD connection"
+	if c.streamErr != nil {
+		a.r.gap(a.i, "R9114-6.2.1-01.01", "unobservable", a.scenario+" - "+c.streamErr.Error())
+	} else if c.typed {
+		a.check("R9114-6.2.1-01.01", "One server control stream", fmt.Sprintf("Second control stream observed: %t", c.secondControl), !c.secondControl)
+	}
 	a.controlLifetime3(c)
 	a.controlTypes3(c)
 	if !c.hasFirst {
 		a.block(first, c.err.Error())
 	} else {
 		a.check(first, "SETTINGS as the first frame", fmt.Sprintf("First frame type 0x%x", c.first), c.first == 4)
-		if c.first != 4 {
+		if c.settingsFrames == 0 {
 			return
 		}
-		a.check("R9114-7.2.4-05.03", "Complete SETTINGS identifier/value pairs", fmt.Sprintf("Incomplete pair: %t", c.invalidPair), !c.invalidPair)
-		a.controlFrame3("R9114-7.2.4-05.01", "Repeated SETTINGS", c.repeatedSettings, c.tailErr)
+		a.controlFrame3("R9114-7.2.4-05.01", "Repeated SETTINGS", c.settingsFrames > 1, c.tailErr)
+		if c.invalidPair || !c.partialSettings {
+			a.check("R9114-7.2.4-05.03", "Complete SETTINGS identifier/value pairs", fmt.Sprintf("Incomplete pair: %t", c.invalidPair), !c.invalidPair)
+		}
 	}
-	complete := c.hasFirst && !c.invalidPair
+	complete := c.hasFirst && !c.invalidPair && !c.partialSettings
 	if complete || len(c.reserved) > 0 {
 		a.check("R9114-7.2.4.1-02.01", "Omit reserved HTTP/2 settings", fmt.Sprintf("Reserved IDs %v", c.reserved), len(c.reserved) == 0)
 	}
 	if !complete && !c.duplicate {
-		a.block(unique, "No complete initial SETTINGS available")
+		a.block(unique, "SETTINGS list incomplete")
 		return
 	}
-	observed := fmt.Sprintf("%d distinct setting IDs", c.count)
+	observed := fmt.Sprintf("%d setting IDs across observed frames", c.count)
 	if c.duplicate {
 		observed = fmt.Sprintf("Repeated setting ID 0x%x", c.setting)
 	}
@@ -177,7 +213,9 @@ func (c *control3) consumeControlFrame(r *bufio.Reader, kind, size uint64) error
 	case 1:
 		c.headers = true
 	case 4:
-		c.repeatedSettings = true
+		return c.settings(r, size)
+	case 5: // RFC 9114 section 7.2.5.
+		c.pushPromise = true
 	case 7:
 		return c.readGoAway(r, size)
 	}
@@ -236,12 +274,18 @@ func (a audit) checkGoAway3(ids []uint64) {
 
 // RFC 9114 sections 7.1 and 7.2.6. Discard only the declared payload.
 func (c *control3) readGoAway(r io.Reader, size uint64) error {
-	if size == 0 || size > 8 {
+	// RFC 9000 section 16. Even a non-minimal encoding must have
+	// one of the four widths signalled by the two high bits.
+	if size != 1 && size != 2 && size != 4 && size != 8 {
 		c.badGoAway = true
 		return skipFrame3(r, size)
 	}
 	var buf [8]byte
-	if _, err := io.ReadFull(r, buf[:size]); err != nil {
+	if n, err := io.ReadFull(r, buf[:size]); err != nil {
+		if n > 0 && 1<<(buf[0]>>6) != size {
+			c.badGoAway = true
+		}
+		c.partialGoAway = true
 		return err
 	}
 	id, n, err := quicvarint.Parse(buf[:size])
@@ -272,19 +316,33 @@ func (a audit) controlLifetime3(c *control3) {
 	}
 }
 
-// RFC 9114 sections 7.2.1, 7.2.2 and 7.2.6.
+// RFC 9114 sections 7.2.1, 7.2.2 and 7.2.5.
 func (a audit) controlTypes3(c *control3) {
-	if c.hasFirst {
-		c.serverTypes.check(a, c.first == 4 && c.tailErr == nil)
+	if !c.hasFirst {
+		return
 	}
-	if c.hasFirst && (c.first == 4 || c.first == 0 || c.data) {
-		a.controlFrame3("R9114-7.2.1-02.01", "DATA", c.data || c.first == 0, c.tailErr)
+	c.serverTypes.check(a, c.first == 4 && c.tailErr == nil)
+	for _, frame := range []struct {
+		id, name string
+		seen     bool
+	}{
+		{"R9114-7.2.1-02.01", "DATA", c.data || c.first == 0},
+		{"R9114-7.2.2-02.01", "HEADERS", c.headers || c.first == 1},
+		{"R9114-7.2.5-02.01", "PUSH_PROMISE", c.pushPromise || c.first == 5},
+	} {
+		if c.first == 4 || frame.seen {
+			a.controlFrame3(frame.id, frame.name, frame.seen, c.tailErr)
+		}
 	}
-	if c.hasFirst && (c.first == 4 || c.first == 1 || c.headers) {
-		a.controlFrame3("R9114-7.2.2-02.01", "HEADERS", c.headers || c.first == 1, c.tailErr)
-	}
+	a.goAwayPayload3(c)
+}
+
+// RFC 9114 section 7.2.6. A partial payload cannot confirm valid syntax.
+func (a audit) goAwayPayload3(c *control3) {
 	a.checkGoAway3(c.goAway)
-	if c.badGoAway || len(c.goAway) > 0 {
+	if c.partialGoAway && !c.badGoAway {
+		a.r.gap(a.i, "R9114-7.2.6-01.02", "unobservable", a.scenario+" - Incomplete GOAWAY payload")
+	} else if c.badGoAway || len(c.goAway) > 0 {
 		a.check("R9114-7.2.6-01.02", "One identifier per GOAWAY", fmt.Sprintf("Malformed GOAWAY payload: %t", c.badGoAway), !c.badGoAway)
 	}
 }

@@ -137,7 +137,11 @@ func comparableFields(get, head http.Header) bool {
 // Check the sender grammar over octets so obs-text in the reason phrase
 // stays legal even when it is not valid UTF-8.
 func validStatus(line []byte, code int) bool {
-	prefix := []byte(fmt.Sprintf("HTTP/1.1 %03d ", code))
+	if len(line) < len(http11) || !http1Version(string(line[:len(http11)])) {
+		return false
+	}
+	line = line[len(http11):]
+	prefix := []byte(fmt.Sprintf(" %03d ", code))
 	if !bytes.HasPrefix(line, prefix) || !bytes.HasSuffix(line, []byte("\r\n")) {
 		return false
 	}

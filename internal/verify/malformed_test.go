@@ -75,6 +75,19 @@ func expectRejectedFields(t *testing.T, r Report, protocol string) {
 
 // Refuse requests other than the control with an error of the wrong type.
 func TestMalformedRequestErrorType(t *testing.T) {
+	r := malformedRejection(t, false)
+	expectRule(t, r, "R9113-8.2.2-02.01", "connection-field", "pass")
+	expectRule(t, r, "R9113-8.1.1-02.01", "connection-field", "warning")
+}
+
+// RFC 9113 section 8.1.1. A response does not replace the error code.
+func TestMalformedResponseBeforeReset(t *testing.T) {
+	r := malformedRejection(t, true)
+	expectRule(t, r, "R9113-8.1.1-02.01", "connection-field", "warning")
+}
+
+func malformedRejection(t *testing.T, respond bool) Report {
+	t.Helper()
 	var control atomic.Int64
 	s := wireServer(t, func(f *http2.Framer, _ net.Conn) error {
 		frame, err := f.ReadFrame()
@@ -89,12 +102,15 @@ func TestMalformedRequestErrorType(t *testing.T) {
 		if err := f.WriteSettings(); err != nil {
 			return err
 		}
+		if respond {
+			if err := f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndStream: true, EndHeaders: true, BlockFragment: []byte{0x8c}}); err != nil {
+				return err
+			}
+		}
 		return f.WriteRSTStream(1, http2.ErrCodeFlowControl)
 	})
 	defer s.Close()
-	r := evaluate(t, protocolTarget(t, s, "http2", "HTTP/2"), Options{})
-	expectRule(t, r, "R9113-8.2.2-02.01", "connection-field", "pass")
-	expectRule(t, r, "R9113-8.1.1-02.01", "connection-field", "warning")
+	return evaluate(t, protocolTarget(t, s, "http2", "HTTP/2"), Options{})
 }
 
 func (m malformedRequest) served(category string) string {

@@ -66,10 +66,15 @@ func token(s string) bool {
 func digits(s string) bool { return s != "" && strings.Trim(s, "0123456789") == "" }
 func lines(raw []byte) (message, []byte, error) {
 	m := message{crlf: true, goodFields: true, fields: http.Header{}}
+	var statusErr error
 	start := len(raw)
 	for n := 0; ; n++ {
 		b, rest, ok := bytes.Cut(raw, []byte{'\n'})
 		if !ok || start-len(rest) > 64<<10 {
+			if statusErr != nil {
+				m.fields = nil
+				return m, nil, statusErr
+			}
 			return m, nil, errors.New("response header incomplete or over 64 KiB")
 		}
 		raw = rest
@@ -77,13 +82,12 @@ func lines(raw []byte) (message, []byte, error) {
 		b = bytes.TrimSuffix(b, []byte{'\r'})
 		m.bareCR = m.bareCR || bytes.IndexByte(b, '\r') >= 0
 		if n == 0 {
-			if err := m.readStatus(b); err != nil {
-				return m, nil, err
-			}
+			// Preserve independent field syntax even when the status is invalid.
+			statusErr = m.readStatus(b)
 			continue
 		}
 		if len(b) == 0 {
-			return m, raw, nil
+			return m, raw, statusErr
 		}
 		m.addField(b, n == 1)
 	}
@@ -176,7 +180,8 @@ func (o Options) capture(ctx context.Context, j contracts.Job, request string, h
 	} else {
 		x.end, err = readEnd(ctx, err)
 	}
-	if x.err != nil && err != nil {
+	// RFC 9112 section 4. Preserve a parsed status error independently of the connection end.
+	if x.err != nil && err != nil && !errors.Is(x.err, errInvalidStatus) {
 		x.err = err
 	}
 	return x

@@ -57,7 +57,7 @@ func (o Options) exchange2(ctx context.Context, j contracts.Job, r streamRequest
 	err = response.read()
 	if err == nil && r.connection {
 		response.ping = response.ping2(false)
-	} else if err == nil && len(r.trailers) > 0 && response.status >= 200 && response.status < 300 {
+	} else if err == nil && r.malformed {
 		// RFC 9113 section 8.1.1 permits an early response before the
 		// error. Observe through the matching ACK, bounded by the same deadline.
 		response.ping2(true)
@@ -72,10 +72,10 @@ type pingReply struct {
 	err            error
 }
 
-func (x *response2) ping2(afterTrailers bool) *pingReply {
+func (x *response2) ping2(afterMalformed bool) *pingReply {
 	p := new(pingReply)
 	rand.Read(p.sent[:])
-	if p.err = x.frames.WritePing(false, p.sent); p.err != nil {
+	if p.err = x.frames.WritePing(false, p.sent); p.err != nil && !afterMalformed {
 		return p
 	}
 	for range 128 {
@@ -84,7 +84,7 @@ func (x *response2) ping2(afterTrailers bool) *pingReply {
 			p.err = err
 			return p
 		}
-		if x.pingFrame(p, frame, afterTrailers) {
+		if x.pingFrame(p, frame, afterMalformed) {
 			return p
 		}
 	}
@@ -92,18 +92,21 @@ func (x *response2) ping2(afterTrailers bool) *pingReply {
 	return p
 }
 
-// The HEAD check reports an incorrect ACK. The trailer check waits for
+// The HEAD check reports an incorrect ACK. The malformed request check waits for
 // its own ACK and retains any intervening stream or connection error.
-func (x *response2) pingFrame(p *pingReply, frame http2.Frame, afterTrailers bool) bool {
+func (x *response2) pingFrame(p *pingReply, frame http2.Frame, afterMalformed bool) bool {
 	switch v := frame.(type) {
 	case *http2.PingFrame:
-		if v.IsAck() && (!afterTrailers || v.Data == p.sent) {
+		if v.IsAck() && (!afterMalformed || v.Data == p.sent) {
 			p.received = v.Data
 			return true
 		}
 	case *http2.RSTStreamFrame, *http2.GoAwayFrame:
-		// Record resets during both HEAD and trailer checks.
+		// RFC 9113 section 8.1.1. Preserve a reset even after END_STREAM.
 		_, _ = x.consume(v)
+		if afterMalformed && x.requestReset {
+			return true
+		}
 		if v.Header().Type == http2.FrameGoAway {
 			p.err = errors.New("GOAWAY before PING acknowledgement")
 			return true
