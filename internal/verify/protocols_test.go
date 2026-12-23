@@ -398,6 +398,10 @@ func TestHTTP3AndSSE(t *testing.T) {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
+		if q.Method == "OPTIONS" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		w.Header().Set("Content-Length", "10")
 		if q.Method == "GET" {
 			writeFixture(t, w, identity)
