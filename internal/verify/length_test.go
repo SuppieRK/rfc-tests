@@ -62,7 +62,8 @@ func TestHTTP2LargeFile(t *testing.T) {
 	opt.Timeout = 10 * time.Second
 	r := evaluate(t, target, opt)
 	expectRule(t, r, "R9113-6.2-02.01", "headers-padding", "fail")
-	if !r.Complete || r.Violations["RFC"] != 1 {
+	expectRule(t, r, requiredPseudoRule2, "path-fragment", "fail")
+	if !r.Complete || r.Violations["RFC"] != 2 {
 		t.Fatalf("complete %v, violations %v, scope %+v", r.Complete, r.Violations, r.Scopes[0])
 	}
 }

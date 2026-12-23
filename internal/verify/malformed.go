@@ -64,9 +64,22 @@ var malformedRequests = []malformedRequest{
 	duplicatePseudoField(":path"),
 	{name: "missing-method", id2: requiredPseudoRule2, id3: requiredPseudoRule3, evidence: "no :method", change: withoutField(":method")},
 	{name: "missing-scheme", id2: requiredPseudoRule2, id3: requiredPseudoRule3, evidence: "no :scheme", change: withoutField(":scheme")},
-	{name: "empty-path", id2: requiredPseudoRule2, id3: requiredPseudoRule3, evidence: "empty :path", change: func(fields []wireField) []wireField {
-		return append([]wireField{{":path", ""}}, withoutField(":path")(fields)...)
-	}},
+	badPseudo("empty-path", ":path", ""),
+	badPseudo("empty-method", ":method", ""),
+	badPseudo("invalid-method", ":method", "G ET"),
+	badPseudo("empty-scheme", ":scheme", ""),
+	badPseudo("invalid-scheme", ":scheme", "1http"),
+	badPseudo("authority-space", ":authority", "bad host"),
+	{name: "authority-userinfo", id2: requiredPseudoRule2, id3: requiredPseudoRule3, evidence: "userinfo in :authority",
+		change: changePseudo(":authority", func(host string) string { return "example@" + host })},
+	{name: "path-fragment", id2: requiredPseudoRule2, id3: requiredPseudoRule3, evidence: "fragment in :path",
+		change: changePseudo(":path", func(path string) string { return path + "#x" })},
+	badPseudo("path-relative", ":path", "relative"),
+	badPseudo("path-space", ":path", "/a b"),
+	badPseudo("path-control", ":path", "/a\x01b"),
+	// RFC 9113 section 8.5 and RFC 9114 section 4.4. Plain CONNECT omits both fields.
+	{name: "connect-scheme-path", id2: "R9113-8.5-01.01", id3: "R9114-4.4-01.01", evidence: "CONNECT with :scheme and :path",
+		change: changePseudo(":method", func(string) string { return "CONNECT" })},
 	{name: "unknown-pseudo", id2: pseudoFieldRule2, id3: pseudoFieldRule3, evidence: "undefined :unknown", change: func(fields []wireField) []wireField {
 		return append([]wireField{{":unknown", "value"}}, fields...)
 	}},
@@ -97,6 +110,21 @@ func duplicatePseudoField(name string) malformedRequest {
 			i := slices.IndexFunc(fields, func(f wireField) bool { return f.name == name })
 			return slices.Insert(fields, i, fields[i])
 		}}
+}
+
+// RFC 9113 section 8.3.1 and RFC 9114 section 4.3.1. Preserve field order
+// and cardinality so that only the value under test changes.
+func changePseudo(field string, change func(string) string) func([]wireField) []wireField {
+	return func(fields []wireField) []wireField {
+		i := slices.IndexFunc(fields, func(f wireField) bool { return f.name == field })
+		fields[i].value = change(fields[i].value)
+		return fields
+	}
+}
+
+func badPseudo(name, field, value string) malformedRequest {
+	return malformedRequest{name: name, id2: requiredPseudoRule2, id3: requiredPseudoRule3, evidence: field + " set to " + strconv.Quote(value),
+		change: changePseudo(field, func(string) string { return value })}
 }
 
 func connectionField(name, value string) malformedRequest {
@@ -138,18 +166,21 @@ func lateField(name string) func([]wireField) []wireField {
 // section 4.3.1 requires :authority or Host for an HTTPS request.
 func malformedFor(category string) []malformedRequest {
 	if category == "http3" {
-		return append([]malformedRequest{{name: "missing-authority", id3: requiredPseudoRule3, evidence: "neither :authority nor Host", change: withoutField(":authority")}}, malformedRequests...)
+		return append([]malformedRequest{
+			{name: "missing-authority", id3: requiredPseudoRule3, evidence: "neither :authority nor Host", change: withoutField(":authority")},
+			badPseudo("empty-authority", ":authority", ""),
+		}, malformedRequests...)
 	}
 	duplicate := duplicatePseudoField(":authority")
 	duplicate.id2 = pseudoFieldRule2
 	return append([]malformedRequest{duplicate}, malformedRequests...)
 }
 
-// Each malformed GET uses a fresh connection after an ordinary GET for the
+// Each malformed request uses a fresh connection after an ordinary GET for the
 // same file has succeeded.
 func (r *Report) checkMalformed(ctx context.Context, o Options, i int, j contracts.Job) {
 	for _, tc := range malformedFor(j.Category) {
-		a := audit{r, i, tc.name, j.Binding.Protocol + " GET " + j.Fixture.Path + " with " + tc.evidence}
+		a := audit{r, i, tc.name, j.Binding.Protocol + " request with " + tc.evidence}
 		req, err := request(ctx, j.Binding, "GET", j.Fixture.Path)
 		if err != nil {
 			a.block(tc.rule(j.Category), err.Error())
@@ -163,6 +194,13 @@ func (r *Report) checkMalformed(ctx context.Context, o Options, i int, j contrac
 		// keep one extra octet when they stop before the end of the body.
 		limit := max(contentLimit(j, "GET", nil), 64<<10)
 		x, err := o.streamExchange(ctx, j, streamRequest{malformed: true, fields: fields, trailers: tc.trailers, limit: limit})
+		// RFC 9110 section 15.5.6. A matching path alone cannot establish
+		// GET support for another origin or for a plain CONNECT target.
+		if !slices.Contains(fields, wireField{":scheme", req.URL.Scheme}) ||
+			!slices.Contains(fields, wireField{":authority", req.Host}) ||
+			slices.Contains(fields, wireField{":method", "CONNECT"}) {
+			x.target = ""
+		}
 		a.responseFrames(x, err, j.Fixture.HasClock)
 		a.malformedReply(tc, j.Category, x, err)
 	}
