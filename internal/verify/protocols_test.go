@@ -753,7 +753,7 @@ func wireRuleServer(t *testing.T, name string) *httptest.Server {
 	t.Helper()
 	var attempts atomic.Int32
 	return wireServer(t, func(f *http2.Framer, _ net.Conn) error {
-		if _, err := f.ReadFrame(); err != nil {
+		if _, err := fixtureBlock2(f); err != nil {
 			return err
 		}
 		if name == "first-size" {
@@ -1835,5 +1835,28 @@ func TestGoAwayOrder(t *testing.T) {
 		})
 		r := evaluate(t, target, opt)
 		expectRule(t, r, "R9114-5.2-06.02", "control-stream", tc.outcome)
+	}
+}
+
+// RFC 9113 section 4.3. All CONTINUATION frames belong to the same
+// field block. The framer owns the fragment bytes until the next read.
+func fixtureBlock2(f *http2.Framer) ([]byte, error) {
+	var block []byte
+	for {
+		fr, err := f.ReadFrame()
+		if err != nil {
+			return nil, err
+		}
+		part, ok := fr.(interface {
+			HeaderBlockFragment() []byte
+			HeadersEnded() bool
+		})
+		if !ok {
+			return nil, fmt.Errorf("expected a header block, got %T", fr)
+		}
+		block = append(block, part.HeaderBlockFragment()...)
+		if part.HeadersEnded() {
+			return block, nil
+		}
 	}
 }

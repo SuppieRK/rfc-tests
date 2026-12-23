@@ -308,9 +308,6 @@ func (r *Report) verifyScope(ctx context.Context, opt Options, i int, j contract
 				return
 			}
 		}
-		if j.Fixture.Mode == "" {
-			r.fieldSizes(ctx, opt, i, j, nil)
-		}
 		r.checkHTTP1(ctx, opt, i, j)
 	}
 }

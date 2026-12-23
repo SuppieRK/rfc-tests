@@ -65,6 +65,7 @@ func (r *Report) checkRequests(ctx context.Context, o Options, i int, j contract
 		r.checkAbsoluteForm(ctx, o, i, j, absolute)
 		r.checkHead(ctx, o, i, j, get)
 		r.checkFile(ctx, o, i, j, get)
+		r.fieldSizes(ctx, o, i, j, nil)
 	}
 	// RFC 9112 section 9.6. A complete GET followed by a TCP write shutdown.
 	if j.Binding.Transport == "tcp" {

@@ -258,11 +258,11 @@ func malformedReply3(t *testing.T, reply func(*quic.Stream)) Report {
 func keepAliveReply(t *testing.T, reply func(*http2.Framer) error) Report {
 	t.Helper()
 	s := wireServer(t, func(f *http2.Framer, _ net.Conn) error {
-		fr, err := f.ReadFrame()
+		block, err := fixtureBlock2(f)
 		if err != nil {
 			return err
 		}
-		fields, err := hpack.NewDecoder(4096, nil).DecodeFull(fr.(*http2.HeadersFrame).HeaderBlockFragment())
+		fields, err := hpack.NewDecoder(4096, nil).DecodeFull(block)
 		if err != nil {
 			return err
 		}
