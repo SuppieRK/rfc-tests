@@ -8,7 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"os"
 	"slices"
+	"time"
 
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/hpack"
@@ -116,6 +119,11 @@ var frameCases2 = []frameCase2{
 
 func (tc frameCase2) allowReset() bool { return tc.mode == streamError || tc.mode == endedStream }
 
+// A settings overflow keeps its own stream evidence. An extension must be ignored.
+func (tc frameCase2) needsGoAway() bool {
+	return !tc.allowReset() && tc.mode != settingsOverflow && tc.mode != extension
+}
+
 // RFC 9113 section 6.9. Hold the response open. A stream overflow
 // probe needs the normal window so one DATA byte cannot drain it.
 func (tc frameCase2) settings() []http2.Setting {
@@ -185,7 +193,7 @@ func (a audit) checkFrameError2(ctx context.Context, o Options, j contracts.Job,
 	a.submitFrame2(ctx, j, c, f, tc)
 }
 
-func (a audit) submitFrame2(ctx context.Context, j contracts.Job, c io.Writer, f *http2.Framer, tc frameCase2) {
+func (a audit) submitFrame2(ctx context.Context, j contracts.Job, c net.Conn, f *http2.Framer, tc frameCase2) {
 	// Keep the setup and probe in a single write. A peer can reject
 	// the frame header while the rest of the payload is still in flight.
 	var nonce [8]byte
@@ -206,12 +214,28 @@ func (a audit) submitFrame2(ctx context.Context, j contracts.Job, c io.Writer, f
 		// The peer may have already closed. Read any queued error first.
 		_ = f.WritePing(false, nonce)
 	}
-	a.frameReply2(f, tc, nonce)
+	deadline, _ := ctx.Deadline()
+	a.frameReply2(frameLink2{f, c, deadline, goAwayWait2(deadline)}, tc, nonce)
+}
+
+// frameLink2 bounds how long a check waits for a late connection error.
+type frameLink2 struct {
+	*http2.Framer
+	conn     net.Conn
+	deadline time.Time     // end of the whole exchange
+	wait     time.Duration // for GOAWAY once the evidence is complete
+}
+
+// RFC 9113 sections 5.4.1 and 6.7. A server can queue GOAWAY behind the
+// cleanup of its open streams, so even successive PING ACKs can overtake it.
+// Scale the wait with --timeout, which is 250 ms by default.
+func goAwayWait2(deadline time.Time) time.Duration {
+	return max(50*time.Millisecond, time.Until(deadline)/20)
 }
 
 // RFC 9113 sections 5.4.1 and 5.4.2. Connection errors can stand in for
 // stream errors, but only a reset on the affected stream is attributable.
-func (a audit) frameReply2(f *http2.Framer, tc frameCase2, nonce [8]byte) {
+func (a audit) frameReply2(f frameLink2, tc frameCase2, nonce [8]byte) {
 	var progress streamProgress2
 	if tc.allowReset() {
 		f.ReadMetaHeaders = hpack.NewDecoder(4096, nil)
@@ -219,7 +243,7 @@ func (a audit) frameReply2(f *http2.Framer, tc frameCase2, nonce [8]byte) {
 	}
 	second := false
 	for range 128 {
-		frame, err := readFrame(f)
+		frame, err := readFrame(f.Framer)
 		if err != nil {
 			a.frameReadError2(tc.rule, err)
 			return
@@ -241,7 +265,10 @@ func (a audit) frameReply2(f *http2.Framer, tc frameCase2, nonce [8]byte) {
 	a.block(tc.rule, errFrameLimit.Error())
 }
 
-func (a audit) frameVerdict2(f *http2.Framer, frame http2.Frame, tc frameCase2, nonce [8]byte, progress streamProgress2) bool {
+func (a audit) frameVerdict2(f frameLink2, frame http2.Frame, tc frameCase2, nonce [8]byte, progress streamProgress2) bool {
+	if v, ok := frame.(*http2.RSTStreamFrame); ok && tc.needsGoAway() {
+		return a.resetBeforeGoAway2(f, tc, v)
+	}
 	if a.frameRejection2(tc, frame) {
 		return true
 	}
@@ -251,17 +278,61 @@ func (a audit) frameVerdict2(f *http2.Framer, frame http2.Frame, tc frameCase2, 
 		} else if progress.ended && tc.allowReset() {
 			// RFC 9113 sections 6.7 and 8.1.1. A prioritized ACK
 			// can arrive between END_STREAM and the reset.
-			a.awaitStreamError2(f, tc, progress, 0)
+			a.awaitStreamError2(f.Framer, tc, progress, 0)
 		} else if progress.ended {
 			a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - END_STREAM before the confirming PING reply")
 		} else if tc.allowReset() {
-			a.resumeStream2(f, tc, progress)
+			a.resumeStream2(f.Framer, tc, progress)
 		} else {
-			a.check(tc.rule, "GOAWAY "+expectedError2(tc.want), "Acknowledged two successive PINGs after the frame", false)
+			a.awaitGoAway2(f, tc, "Acknowledged two successive PINGs after the frame")
 		}
 		return true
 	}
 	return false
+}
+
+// RFC 9113 section 5.4.1. A server can reset the streams it abandons before
+// it sends GOAWAY. CANCEL and NO_ERROR only retire the stream.
+func (a audit) resetBeforeGoAway2(f frameLink2, tc frameCase2, v *http2.RSTStreamFrame) bool {
+	if v.StreamID != tc.stream || v.ErrCode == http2.ErrCodeCancel || v.ErrCode == http2.ErrCodeNo {
+		return false
+	}
+	if slices.Contains(unrelatedErrors, v.ErrCode.String()) {
+		return a.frameRejection2(tc, v)
+	}
+	a.awaitGoAway2(f, tc, "RST_STREAM "+v.ErrCode.String())
+	return true
+}
+
+// Report the evidence as a violation only if the connection stays open for
+// the whole wait. RFC 9113 section 5.4.1 also permits closure without GOAWAY.
+func (a audit) awaitGoAway2(f frameLink2, tc frameCase2, seen string) {
+	until := time.Now().Add(f.wait)
+	if until.After(f.deadline) {
+		a.r.gap(a.i, tc.rule, "unobservable", a.scenario+" - Too little time left to rule out a late GOAWAY")
+		return
+	}
+	if err := f.conn.SetReadDeadline(until); err != nil {
+		a.block(tc.rule, err.Error())
+		return
+	}
+	for range 128 {
+		frame, err := readFrame(f.Framer)
+		// An interrupted run expires the read deadline early.
+		if errors.Is(err, os.ErrDeadlineExceeded) && !time.Now().Before(until) {
+			a.check(tc.rule, "GOAWAY "+expectedError2(tc.want), seen, false)
+			return
+		}
+		if err != nil {
+			a.frameReadError2(tc.rule, err)
+			return
+		}
+		if v, ok := frame.(*http2.GoAwayFrame); ok {
+			a.frameCode2(tc, "GOAWAY", v.ErrCode, true)
+			return
+		}
+	}
+	a.block(tc.rule, errFrameLimit.Error())
 }
 
 func (a audit) frameRejection2(tc frameCase2, frame http2.Frame) bool {

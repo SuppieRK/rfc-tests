@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strconv"
 	"testing"
 	"time"
 
@@ -85,7 +86,13 @@ func readProbe2(t *testing.T, f *http2.Framer, r io.Reader, limit uint32, reply 
 // RFC 9113 sections 4.3 and 6.3. A peer that rejects missing request
 // pseudo-fields still has to reject every malformed HPACK block.
 func TestIgnoredFrameErrors2(t *testing.T) {
-	r := frameErrorOrigin(t, replyToPings)
+	r := frameErrorOrigin(t, func(f *http2.Framer, p [8]byte) error {
+		err := replyToPings(f, p)
+		stayOpen(f)
+		return err
+	})
+	expectRule(t, r, "R9113-8.4-01.01", "client-push", "fail")
+	expectRule(t, r, "R9113-5.1.1-01.01", "decreasing-stream", "fail")
 	expectRule(t, r, "R9113-6.3-01.01", "priority-zero", "fail")
 	expectRule(t, r, "R9113-4.3-01.01", "hpack-index-zero", "fail")
 	expectRule(t, r, "R7541-2.3.3-01.01", "hpack-beyond-table", "fail")
@@ -114,6 +121,7 @@ func TestFrameErrorScope(t *testing.T) {
 		{"closed", "", func(*http2.Framer, [8]byte) error { return nil }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel() // Each case waits on its own server.
 			r := frameErrorOrigin(t, tc.reply)
 			if tc.outcome == "" {
 				expectScenarioGap(t, r, id, "priority-length", "unobservable")
@@ -403,6 +411,100 @@ func TestGoAwayAfterPingAck(t *testing.T) {
 	expectRule(t, r, "R9113-5.1.1-01.01", "even-stream", "pass")
 }
 
+// RFC 9113 sections 5.4.1 and 6.7. Both ACKs may precede GOAWAY, and a
+// server may retire its open streams first. Closure alone hides the reason.
+func TestGoAwayAfterBothPingAcks(t *testing.T) {
+	for _, tc := range []struct {
+		name, outcome string
+		reset         http2.ErrCode // sent first unless zero
+		answer        func(*http2.Framer, [8]byte) error
+		finish        func(*http2.Framer)
+	}{
+		{"late GOAWAY", "pass", 0, replyToPings, lateGoAway},
+		{"canceled stream", "pass", http2.ErrCodeCancel, replyToPings, lateGoAway},
+		{"stream error first", "pass", http2.ErrCodeProtocol, replyToOnePing, lateGoAway},
+		{"stream error only", "fail", http2.ErrCodeProtocol, replyToOnePing, stayOpen},
+		{"ignored", "fail", 0, replyToPings, stayOpen},
+		{"refused", "", http2.ErrCodeRefusedStream, replyToOnePing, stayOpen},
+		{"closed", "", 0, replyToPings, func(*http2.Framer) { time.Sleep(goAwayDelay) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := goAwayPeer(t, time.Minute, func(link frameLink2, a audit, c frameCase2) {
+				a.frameReply2(link, c, [8]byte{1})
+			}, func(f *http2.Framer) {
+				if tc.reset != 0 {
+					_ = f.WriteRSTStream(1, tc.reset)
+				}
+				// A check that settles for the reset hangs up early.
+				_ = tc.answer(f, [8]byte{1})
+				tc.finish(f)
+			})
+			if tc.outcome == "" {
+				expectScenarioGap(t, r, "R9113-8.4-01.01", "client-push", "unobservable")
+				return
+			}
+			expectRule(t, r, "R9113-8.4-01.01", "client-push", tc.outcome)
+		})
+	}
+}
+
+// RFC 9113 section 5.4.1. A timeout shorter than the wait or an
+// interrupted run leaves the missing GOAWAY unproven.
+func TestGoAwayWaitNeedsTime(t *testing.T) {
+	await := func(link frameLink2, a audit, c frameCase2) { a.awaitGoAway2(link, c, "test") }
+	r := goAwayPeer(t, goAwayDelay, await, stayOpen)
+	expectScenarioGap(t, r, "R9113-8.4-01.01", "client-push", "unobservable")
+	r = goAwayPeer(t, time.Minute, func(link frameLink2, a audit, c frameCase2) {
+		timer := time.AfterFunc(goAwayDelay, func() { _ = link.conn.SetDeadline(time.Now()) })
+		defer timer.Stop()
+		await(link, a, c)
+	}, stayOpen)
+	expectScenarioGap(t, r, "R9113-8.4-01.01", "client-push", "blocked")
+	if len(r.Findings) != 0 {
+		t.Errorf("unexpected verdict %+v", r.Findings)
+	}
+}
+
+// RFC 9113 section 5.4.1. The default --timeout allows 250 ms.
+func TestGoAwayWait(t *testing.T) {
+	if got := goAwayWait2(time.Now().Add(5 * time.Second)).Round(10 * time.Millisecond); got != 250*time.Millisecond {
+		t.Errorf("default wait %s", got)
+	}
+	if got := goAwayWait2(time.Now().Add(100 * time.Millisecond)); got != 50*time.Millisecond {
+		t.Errorf("shortest wait %s", got)
+	}
+}
+
+const goAwayDelay = 20 * time.Millisecond
+
+func goAwayPeer(t *testing.T, timeout time.Duration, check func(frameLink2, audit, frameCase2), peer func(*http2.Framer)) Report {
+	t.Helper()
+	client, server := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		peer(http2.NewFramer(server, server))
+		_ = server.Close()
+	}()
+	r := Report{}
+	link := frameLink2{http2.NewFramer(client, client), client, time.Now().Add(timeout), 200 * time.Millisecond}
+	check(link, audit{r: &r, scenario: "client-push"}, frameCase2{rule: "R9113-8.4-01.01", stream: 1, want: http2.ErrCodeProtocol})
+	_ = client.Close()
+	<-done
+	return r
+}
+
+// No second PING follows once the peer has reported a stream error.
+func replyToOnePing(f *http2.Framer, p [8]byte) error { return f.WritePing(true, p) }
+
+func lateGoAway(f *http2.Framer) {
+	time.Sleep(goAwayDelay)
+	_ = f.WriteGoAway(1, http2.ErrCodeProtocol, nil)
+}
+
+// Keep the connection open for longer than the client waits for GOAWAY.
+func stayOpen(*http2.Framer) { time.Sleep(400 * time.Millisecond) }
+
 // RFC 9113 section 6.9.2. An ACK alone cannot establish that the
 // stream was active when the change took effect.
 func TestWindowEndsBeforePing(t *testing.T) {
@@ -520,12 +622,15 @@ func TestTrailersRejectedAfterResponse(t *testing.T) {
 // including padding. Response headers alone consume no flow credit.
 func TestStreamCreditEvidence(t *testing.T) {
 	for _, sendData := range []bool{false, true} {
-		r := frameErrorOrigin(t, func(f *http2.Framer, p [8]byte) error { return creditReply2(f, p, sendData) })
-		if sendData {
-			expectRule(t, r, "R9113-5.1-03.01", "data-after-end", "fail")
-		} else {
-			expectScenarioGap(t, r, "R9113-5.1-03.01", "data-after-end", "unobservable")
-		}
+		t.Run(strconv.FormatBool(sendData), func(t *testing.T) {
+			t.Parallel()
+			r := frameErrorOrigin(t, func(f *http2.Framer, p [8]byte) error { return creditReply2(f, p, sendData) })
+			if sendData {
+				expectRule(t, r, "R9113-5.1-03.01", "data-after-end", "fail")
+			} else {
+				expectScenarioGap(t, r, "R9113-5.1-03.01", "data-after-end", "unobservable")
+			}
+		})
 	}
 }
 
@@ -686,11 +791,13 @@ func TestResumedResponseOnOpenConnection(t *testing.T) {
 
 func TestErrorResponseBeforeStreamReset2(t *testing.T) {
 	for _, ackFirst := range []bool{false, true} {
-		r := frameErrorOrigin(t, func(f *http2.Framer, p [8]byte) error {
-			return writeDelayedReset2(f, p, ackFirst)
+		t.Run(strconv.FormatBool(ackFirst), func(t *testing.T) {
+			t.Parallel()
+			r := frameErrorOrigin(t, func(f *http2.Framer, p [8]byte) error {
+				return writeDelayedReset2(f, p, ackFirst)
+			})
+			expectRule(t, r, "R9113-8.1-03.01", "trailers-without-end", "pass")
 		})
-
-		expectRule(t, r, "R9113-8.1-03.01", "trailers-without-end", "pass")
 	}
 }
 
