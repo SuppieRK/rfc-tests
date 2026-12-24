@@ -444,7 +444,7 @@ Keep the file stable across repeated requests and unrelated query parameters. Th
 
 ### Connection outcomes
 
-The startup window applies to all scopes together. The CLI defaults to `--wait 0s` and `--timeout 5s` per exchange. Only readiness is retried during startup. A timeout alone cannot prove a [connection closure violation](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.6).
+The startup window applies to all scopes together. The CLI defaults to `--wait 0s` and `--timeout 5s` per exchange. Only readiness is retried during startup. A timeout alone cannot prove a [connection closure violation](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.6). HTTP/2 frame checks report a missing [GOAWAY](https://www.rfc-editor.org/rfc/rfc9113.html#section-5.4.1) only if the connection then stays open for another 5% of `--timeout`, and at least 50 ms. With too little time left, the result is `unobservable`.
 
 </details>
 
