@@ -422,6 +422,10 @@ func TestGoAwayAfterBothPingAcks(t *testing.T) {
 	}{
 		{"late GOAWAY", "pass", 0, replyToPings, lateGoAway},
 		{"canceled stream", "pass", http2.ErrCodeCancel, replyToPings, lateGoAway},
+		{"retired stream", "pass", 0, func(f *http2.Framer, p [8]byte) error {
+			_ = f.WriteRSTStream(1, http2.ErrCodeNo)
+			return replyToPings(f, p)
+		}, lateGoAway},
 		{"stream error first", "pass", http2.ErrCodeProtocol, replyToOnePing, lateGoAway},
 		{"stream error only", "fail", http2.ErrCodeProtocol, replyToOnePing, stayOpen},
 		{"ignored", "fail", 0, replyToPings, stayOpen},
