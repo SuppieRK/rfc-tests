@@ -51,7 +51,7 @@ docker compose -f check.yaml down
 
 Compose starts your image on a private network, allows 15 seconds for startup and prints a text report. **By default, even a run with violations exits 0.** [Set an exit policy](#selection-and-outcomes) for CI.
 
-The commands above use this checkout. To skip the build, replace the `VALIDATOR_IMAGE` and `docker build` lines with `export VALIDATOR_IMAGE=ghcr.io/suppierk/rfc-tests:0.1.3`. That release has [earlier checks](https://github.com/SuppieRK/rfc-tests/blob/0.1.3/RULES.md) and [report revision 3](https://github.com/SuppieRK/rfc-tests/blob/0.1.3/contracts/report.schema.json). Compose defaults to `:latest` if you omit `VALIDATOR_IMAGE`. ARM hosts need [amd64 emulation](https://docs.docker.com/build/building/multi-platform/).
+The commands above use this checkout. To skip the build, replace the `VALIDATOR_IMAGE` and `docker build` lines with `export VALIDATOR_IMAGE=ghcr.io/suppierk/rfc-tests:0.2.0`. That release has [earlier checks](https://github.com/SuppieRK/rfc-tests/blob/0.2.0/RULES.md) and [report revision 3](https://github.com/SuppieRK/rfc-tests/blob/0.2.0/contracts/report.schema.json). Compose defaults to `:latest` if you omit `VALIDATOR_IMAGE`. ARM hosts need [amd64 emulation](https://docs.docker.com/build/building/multi-platform/).
 
 ## Try a sample server
 
@@ -88,7 +88,7 @@ docker build --platform linux/amd64 --target nginx -f testdata/servers/Dockerfil
 The published `static-files` image contains only the read-only file. Replace the server image and document root below with yours.
 
 ```dockerfile
-FROM ghcr.io/suppierk/rfc-tests:static-files-0.1.3 AS files
+FROM ghcr.io/suppierk/rfc-tests:static-files-0.2.0 AS files
 FROM your-server:tag
 COPY --from=files /static/file /srv/www/static/file
 ```
@@ -456,7 +456,7 @@ After checkout, build your server as `my-server:ci`. This step uses the HTTP/1.1
 - name: Check HTTP/1.1 conformance
   env:
     SERVER_IMAGE: my-server:ci
-    VALIDATOR_IMAGE: ghcr.io/suppierk/rfc-tests:0.1.3
+    VALIDATOR_IMAGE: ghcr.io/suppierk/rfc-tests:0.2.0
     RFC_TESTS_FAIL_ON: incomplete
   run: |
     trap 'docker compose -f check.yaml down -v' EXIT
