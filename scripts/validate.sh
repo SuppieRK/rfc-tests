@@ -26,7 +26,50 @@ go vet "${packages[@]}"
 go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run "${packages[@]}"
 
 echo "Run the race detector and measure statement coverage"
-RFC_TESTS_REQUIRE_NEGATIVES=1 go test -race -timeout 18m -count=1 -covermode=atomic -coverpkg=./...,./testdata/origin -coverprofile=coverage.out "${packages[@]}"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cover=(-race -covermode=atomic -coverpkg=./...,./testdata/origin)
+verify=$(go list ./internal/verify)
+others=()
+while IFS= read -r pkg; do
+  [[ "$pkg" == "$verify" ]] || others+=("$pkg")
+done < <(go list "${packages[@]}")
+go test "${cover[@]}" -timeout 18m -count=1 -coverprofile=coverage.out "${others[@]}"
+
+# The verifier tests mostly wait on timers, so share them between processes.
+# Each process still runs one test at a time. RFC_TESTS_SHARDS=1 restores one process.
+go test "${cover[@]}" -coverpkg=./... -c -o "$work/verify.test" ./internal/verify
+(cd internal/verify && GOCOVERDIR="$work" "$work/verify.test" -test.list '^(Test|Fuzz|Example)') > "$work/tests"
+shards=${RFC_TESTS_SHARDS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}
+shards=$((shards > 4 ? 4 : shards < 1 ? 1 : shards))
+pids=()
+for ((i = 0; i < shards; i++)); do
+  names=$(awk -v n="$shards" -v i="$i" 'NR % n == i' "$work/tests" | paste -sd '|' -)
+  (cd internal/verify && RFC_TESTS_MISSING_NEGATIVES="$work/missing.$i" exec "$work/verify.test" \
+    -test.paniconexit0 -test.timeout 18m -test.run "^($names)\$" -test.coverprofile "$work/cover.$i") > "$work/log.$i" 2>&1 &
+  pids+=($!)
+done
+failed=0
+for ((i = 0; i < shards; i++)); do
+  if wait "${pids[$i]}"; then
+    echo "Verifier tests $((i + 1))/$shards passed"
+  else
+    failed=1
+    echo "Verifier tests $((i + 1))/$shards failed"
+    cat "$work/log.$i"
+  fi
+done
+((failed == 0)) || exit 1
+
+# A rule needs a failure or warning in at least one process.
+missing=$(sort "$work"/missing.* | uniq -c | awk -v n="$shards" '$1 == n { print $2 }')
+if [[ -n "$missing" ]]; then
+  printf 'Missing failure or warning example for\n%s\n' "$missing" >&2
+  exit 1
+fi
+for ((i = 0; i < shards; i++)); do
+  tail -n +2 "$work/cover.$i" >> coverage.out
+done
 
 # Reuse the Sonar profile. Every internal package must reach 80%.
 awk -v prefix="$(go list -m)/internal/" '

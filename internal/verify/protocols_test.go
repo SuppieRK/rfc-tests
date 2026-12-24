@@ -877,8 +877,9 @@ func prefaceOrigin(t *testing.T, serve func(*http2.Framer, net.Conn, *bufio.Read
 			}
 			return
 		}
+		// The verifier hangs up once it has a verdict, even mid-reply.
 		err = serve(f, c, b.Reader)
-		if err != nil {
+		if err != nil && !peerStoppedReading(err) {
 			t.Error(err)
 		}
 	}))

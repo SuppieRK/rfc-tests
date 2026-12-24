@@ -18,7 +18,7 @@ Run the following command from the repository root with Bash, Git, Go 1.27.5 or 
 bash scripts/validate.sh
 ```
 
-The [script](scripts/validate.sh) checks formatting, modules, Go vet and [lint rules](.golangci.yml). It runs race tests, requires at least 80% statement coverage per internal package and checks that every Live or Partial rule produced a failure or warning in the verifier tests. The complexity limit is 15. The coverage profile is `coverage.out`.
+The [script](scripts/validate.sh) checks formatting, modules, Go vet and [lint rules](.golangci.yml). It runs race tests, requires at least 80% statement coverage per internal package and checks that every Live or Partial rule produced a failure or warning in the verifier tests. The complexity limit is 15. The coverage profile is `coverage.out`. The verifier tests are shared between up to four processes, one per CPU core. Set `RFC_TESTS_SHARDS` to use fewer.
 
 ## Run the Go CLI
 
