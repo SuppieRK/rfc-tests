@@ -37,26 +37,27 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	code := m.Run()
-	if code == 0 && os.Getenv("RFC_TESTS_REQUIRE_NEGATIVES") == "1" {
-		code = checkNegativeExamples()
+	if path := os.Getenv("RFC_TESTS_MISSING_NEGATIVES"); code == 0 && path != "" {
+		if err := os.WriteFile(path, missingNegativeExamples(), 0o600); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			code = 1
+		}
 	}
 	os.Exit(code)
 }
 
-func checkNegativeExamples() int {
-	missing := 0
+// One rule ID per line. scripts/validate.sh runs the tests in several
+// processes and rejects a rule only if every process lacks an example.
+func missingNegativeExamples() []byte {
+	var missing []byte
 	for _, id := range rfctests.RuleIDs() {
 		coverage := rfctests.LookupRule(id).Coverage
 		if coverage != "live" && coverage != "partial" {
 			continue
 		}
 		if _, ok := negativeExamples.Load(id); !ok {
-			fmt.Fprintln(os.Stderr, "Missing failure or warning example for", id)
-			missing++
+			missing = append(missing, id+"\n"...)
 		}
 	}
-	if missing > 0 {
-		return 1
-	}
-	return 0
+	return missing
 }
