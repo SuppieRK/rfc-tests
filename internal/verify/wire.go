@@ -312,6 +312,11 @@ func (x observation) transportEOF() bool {
 	return x.end == orderlyEOF || x.end == bareTLS
 }
 
+// The peer closed without sending anything.
+func (x observation) silent() bool {
+	return len(x.raw) == 0 && (x.transportEOF() || x.end == tcpReset)
+}
+
 func (x observation) ended(method string) bool {
 	return (x.transportEOF() || x.end == tcpReset) && x.delimited(method)
 }

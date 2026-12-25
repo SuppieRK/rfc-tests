@@ -102,6 +102,7 @@ func (r *Report) checkRequests(ctx context.Context, o Options, i int, j contract
 	}
 	r.checkMalformedFields(ctx, o, i, j, host)
 	r.checkFraming(ctx, o, i, j, host)
+	r.checkContentRead(ctx, o, i, j, host)
 	r.checkClosedReuse(ctx, o, i, j, host)
 }
 
@@ -278,7 +279,7 @@ func (r *Report) checkAbsoluteForm(ctx context.Context, o Options, i int, j cont
 // A complete reply or a silent peer close is evidence, even when it
 // cannot establish why the origin chose that response.
 func (a audit) inconclusiveGET(id string, x observation, reason string) {
-	if x.delimited("GET") || (len(x.raw) == 0 && (x.transportEOF() || x.end == tcpReset)) {
+	if x.delimited("GET") || x.silent() {
 		a.r.gap(a.i, id, "unobservable", a.scenario+" - "+reason)
 		return
 	}
@@ -360,7 +361,8 @@ func (r *Report) checkHost(ctx context.Context, o Options, i int, j contracts.Jo
 		{"host-userinfo", invalidHostRule, path, "Host: user@host\r\n"},
 		{"host-slash", invalidHostRule, path, "Host: host/x\r\n"},
 		{"invalid-host", invalidHostRule, path, "Host: bad host\r\n"},
-		{"space-before-colon", "R9112-5.1-02.01", path, host + "X-Example : value\r\n"},
+		{"host-list", invalidHostRule, path, "Host: " + j.Binding.Authority + ", other.example\r\n"},
+		{"space-before-colon", fieldNameSpaceRule, path, host + "X-Example : value\r\n"},
 	}
 	for _, c := range cases {
 		a := audit{r, i, c.name, "GET on a fresh HTTP/1.1 connection, " + c.name}
@@ -369,26 +371,37 @@ func (r *Report) checkHost(ctx context.Context, o Options, i int, j contracts.Jo
 			a.block(c.id, x.err.Error())
 			continue
 		}
+		if a.limitedRequest(c.id, x.code) {
+			continue
+		}
 		a.check(c.id, "400", strconv.Itoa(x.code), x.code == 400)
 	}
 }
 
+// RFC 9112 section 2.2. No field-specific error rule covers these lines.
 func (r *Report) checkMalformedFields(ctx context.Context, o Options, i int, j contracts.Job, host string) {
-	path := j.Fixture.Path
-	// RFC 9112 section 2.2. No field-specific error rule covers this line.
-	malformed := audit{r, i, "missing-colon", "Isolated field line without a colon"}
-	bad := o.observe(ctx, j, malformed, "GET "+path+requestLineEnd+host+"X-Example\r\n\r\n", false)
-	if bad.err != nil {
-		malformed.block("R9112-2.2-08.01", bad.err.Error())
+	head := "GET " + j.Fixture.Path + requestLineEnd
+	for _, tc := range []struct{ name, evidence, line string }{
+		{"missing-colon", "Isolated field line without a colon", "X-Example\r\n"},
+		{"request-line-in-fields", "The request line repeated after the Host field", head},
+	} {
+		a := audit{r, i, tc.name, tc.evidence}
+		a.malformedField(o.observe(ctx, j, a, head+host+tc.line+"\r\n", false))
+	}
+}
+
+func (a audit) malformedField(x observation) {
+	if x.err != nil {
+		a.block("R9112-2.2-08.01", x.err.Error())
 	} else {
-		malformed.recommend("R9112-2.2-08.01", "Return 400", strconv.Itoa(bad.code), bad.code == 400)
+		a.recommend("R9112-2.2-08.01", "Return 400", strconv.Itoa(x.code), x.code == 400)
 	}
 	// The closure recommendation has no RFC deadline. A complete reply
 	// with no observed close by our deadline warrants only a warning.
-	if bad.end == readTimeout && bad.delimited("GET") {
-		malformed.recommend("R9112-2.2-08.02", "Close after the response", "No closure observed before the client timeout", false)
+	if x.end == readTimeout && x.delimited("GET") {
+		a.recommend("R9112-2.2-08.02", "Close after the response", "No closure observed before the client timeout", false)
 	} else {
-		malformed.closure("R9112-2.2-08.02", bad, "GET")
+		a.closure("R9112-2.2-08.02", x, "GET")
 	}
 }
 

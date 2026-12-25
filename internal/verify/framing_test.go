@@ -38,7 +38,9 @@ func TestRequestFraming(t *testing.T) {
 	expectCoverageGap(t, r, "R9112-6.3-05.01", "unobservable")
 	// Go rejects the padded extension independently of these framing decisions.
 	expectRule(t, r, "R9110-5.6.3-01.01", "chunk-extension-bws", "fail")
-	if !r.Complete || r.InventoryComplete || r.ExitCode() != 1 || r.Violations["RFC"] != 1 {
+	// It also refuses an empty member in the list of codings.
+	expectRule(t, r, "R9110-5.6.1-01.01", "coding-trailing-comma", "fail")
+	if !r.Complete || r.InventoryComplete || r.ExitCode() != 1 || r.Violations["RFC"] != 2 {
 		t.Fatalf("complete %v, inventory complete %v, exit %d: %v", r.Complete, r.InventoryComplete, r.ExitCode(), r.Gaps)
 	}
 }
@@ -85,6 +87,7 @@ func TestToleratedFraming(t *testing.T) {
 
 // RFC 9112 section 9.6. Closure without a response says nothing about the
 // status or the order of events, so no framing rule receives a verdict.
+// The echo route of this origin does answer, so its scenarios are left out.
 func TestUnansweredFraming(t *testing.T) {
 	r := tolerantOrigin(t, 0)
 	rules := []string{
@@ -95,7 +98,7 @@ func TestUnansweredFraming(t *testing.T) {
 		expectCoverageGap(t, r, id, "blocked")
 	}
 	for _, f := range r.Findings {
-		if slices.Contains(rules, f.Rule) {
+		if r.Scopes[f.Scope].Mode == "http" && slices.Contains(rules, f.Rule) {
 			t.Errorf("verdict without a response: %v", f)
 		}
 	}

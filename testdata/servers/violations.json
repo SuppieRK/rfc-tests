@@ -48,8 +48,12 @@
     "R9204-3.1-01.01 invalid-static-index"
   ],
   "nginx": [
+    "R9110-10.2.1-01.01 expect-content",
     "R9110-10.2.1-01.01 options",
+    "R9110-10.2.1-01.01 options-content",
     "R9110-10.2.1-01.01 options-control",
+    "R9110-10.2.1-01.01 post-content",
+    "R9110-10.2.1-01.01 upgrade-content",
     "R9110-13.1.3-01.01 if-none-match-precedence",
     "R9110-13.1.4-01.01 if-match-precedence",
     "R9110-13.1.4-01.02 invalid-if-unmodified-since",
@@ -77,11 +81,14 @@
     "R9112-3.2-04.02 duplicate-host",
     "R9112-3.2-04.03 absolute-invalid-host",
     "R9112-3.2-04.03 host-alpha-port",
+    "R9112-3.2-04.03 host-list",
     "R9112-3.2-04.03 host-open-literal",
     "R9112-3.2-04.03 host-slash",
     "R9112-3.2-04.03 host-userinfo",
     "R9112-3.2-04.03 invalid-host",
     "R9112-6.1-09.02 http10-coding",
+    "R9112-6.3-05.01 coding-identity",
+    "R9112-6.3-05.01 coding-unknown",
     "R9112-6.3-05.01 coding-without-chunked"
   ],
   "jetty": [
