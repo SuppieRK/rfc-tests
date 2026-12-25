@@ -17,7 +17,8 @@ const (
 	trailerMergeRule    = "R9112-7.1.2-01.01"
 	lengthFramingRule   = "R9112-6.3-08.01"
 
-	lastChunk   = "0\r\n\r\n"
+	sectionEnd  = "\r\n\r\n" // Ends the last field line and its section
+	lastChunk   = "0" + sectionEnd
 	silentClose = "Closed without a response"
 )
 
@@ -55,7 +56,7 @@ func (r *Report) checkBothFramings(ctx context.Context, o Options, i int, j cont
 	head := "GET " + j.Fixture.Path + requestLineEnd + host
 	for _, tc := range codingSpellings {
 		a := audit{r, i, tc.name + "-and-length", "Content-Length: 5 and " + strconv.Quote(tc.lines) + ", both describing the same bytes"}
-		a.closesFraming(bothFramingCloseRule, o.followFraming(ctx, j, a, head+length+tc.lines+"\r\n\r\n"+lastChunk))
+		a.closesFraming(bothFramingCloseRule, o.followFraming(ctx, j, a, head+length+tc.lines+sectionEnd+lastChunk))
 	}
 	old := "GET " + j.Fixture.Path + " HTTP/1.0\r\n" + host + "Connection: keep-alive\r\n"
 	for _, tc := range []struct{ name, id, evidence, request string }{
@@ -89,7 +90,7 @@ func (r *Report) checkUnusualCodings(ctx context.Context, o Options, i int, j co
 			continue
 		}
 		a := audit{r, i, tc.name, "Request with " + strconv.Quote(tc.lines)}
-		x := o.followFraming(ctx, j, a, head+tc.lines+"\r\n\r\n"+lastChunk)
+		x := o.followFraming(ctx, j, a, head+tc.lines+sectionEnd+lastChunk)
 		if x.silent() {
 			a.uncertain(unfinishedCodingRule, silentClose)
 			a.uncertain(unfinishedCloseRule, silentClose)
@@ -111,7 +112,7 @@ func (r *Report) checkUnusualLengths(ctx context.Context, o Options, i int, j co
 		{"minus-zero-length", "-0", ""},
 	} {
 		a := audit{r, i, tc.name, "Request with Content-Length: " + strconv.Quote(tc.value)}
-		x := o.followFraming(ctx, j, a, head+"Content-Length: "+tc.value+"\r\n\r\n"+tc.body)
+		x := o.followFraming(ctx, j, a, head+"Content-Length: "+tc.value+sectionEnd+tc.body)
 		if x.silent() {
 			for _, id := range []string{invalidLengthRule, lengthStatusRule, lengthCloseRule} {
 				a.uncertain(id, silentClose)
@@ -227,7 +228,7 @@ func (r *Report) checkHostTrailer(ctx context.Context, o Options, i int, j contr
 	const other = "trailer.invalid"
 	_, path := uriTarget(j)
 	a := audit{r, i, "host-trailer", "Chunked GET for the self link with \"Host: " + other + "\" in the trailer section"}
-	x := o.observe(ctx, j, a, requestLine(j, http.MethodGet, path, "Transfer-Encoding: chunked\r\nTrailer: Host\r\n")+"0\r\nHost: "+other+"\r\n\r\n", false)
+	x := o.observe(ctx, j, a, requestLine(j, http.MethodGet, path, "Transfer-Encoding: chunked\r\nTrailer: Host\r\n")+"0\r\nHost: "+other+sectionEnd, false)
 	switch u, ok := x.selfLink(); {
 	case ok && strings.EqualFold(u.Host, other):
 		a.check(trailerMergeRule, want, "Self link uses the trailer", false)
