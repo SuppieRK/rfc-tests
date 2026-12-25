@@ -19,7 +19,11 @@ import (
 // malformed pseudo-fields that the standard server passes to its handler.
 func TestMalformedRequestsRefused(t *testing.T) {
 	for _, secure := range []bool{false, true} {
-		target, opt := http2Fixture(t, "http2", secure, staticRepresentation)
+		target, opt := http2Fixture(t, "http2", secure, func(w http.ResponseWriter, q *http.Request) {
+			// Otherwise a fast response makes the server stop before the trailers.
+			_, _ = io.Copy(io.Discard, q.Body)
+			staticRepresentation(w, q)
+		})
 		r := evaluate(t, target, opt)
 		for _, tc := range malformedFor("http2") {
 			want := "pass"
