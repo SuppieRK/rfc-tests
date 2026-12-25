@@ -18,6 +18,7 @@ import (
 
 const (
 	exactEcho                = "Exact echo"
+	exactDecoding            = "Exact decoded content"
 	fixedRequest             = "fixed-request"
 	plainChunked             = "chunked-plain"
 	equalLengthRule          = "R9112-6.3-07.02"
@@ -36,18 +37,7 @@ func (r *Report) checkEcho(ctx context.Context, o Options, i int, j contracts.Jo
 	if j.Binding.Transport == "tcp" {
 		r.checkTruncated(ctx, o, i, j, false)
 	}
-	// RFC 9112 section 6.3 item 5 permits rejecting even an identical
-	// decimal list. Only an accepted list triggers the single-length rule.
-	listCase := audit{r, i, "equal-lengths", "One field containing two identical decimal values"}
-	equal := o.observe(ctx, j, listCase, requestLine(j, "POST", j.Fixture.Path, "Content-Length: 4, 4\r\n")+"test", false)
-	switch {
-	case equal.echoes("test"):
-		listCase.check(equalLengthRule, "One four-byte content length", exactEcho, true)
-	case equal.err == nil && equal.code == 400:
-		r.gap(i, equalLengthRule, "inapplicable", "Identical length list rejected as permitted by RFC 9110 section 8.6")
-	default:
-		listCase.block(equalLengthRule, "Single length not established")
-	}
+	r.checkEqualLengths(ctx, o, i, j)
 	// RFC 9112 section 6. The ordinary POST already carried these
 	// four bytes. Only score an OPTIONS route which also echoes content.
 	opt := audit{r, i, "options-body", "Four bytes with the same declared length on POST and OPTIONS"}
@@ -177,7 +167,7 @@ func (r *Report) checkCompression(ctx context.Context, o Options, i int, j contr
 			}
 			continue
 		}
-		a.check(transferCodingRule, "Remove the transfer coding", "Exact decoded content", true)
+		a.check(transferCodingRule, "Remove the transfer coding", exactDecoding, true)
 		y := send(coding + ";example=1")
 		if y.err != nil {
 			a.block(compressionParameterRule, y.err.Error())
@@ -202,13 +192,13 @@ func (r *Report) checkFields(ctx context.Context, o Options, i int, j contracts.
 		name, id, line, want string
 		allow400             bool
 	}{
-		{"field-ows", "R9112-5.1-01.02", "X-Example:\t alpha \t", "alpha", false},
+		{"field-ows", fieldWhitespaceRule, "X-Example:\t alpha \t", "alpha", false},
 		{"field-case", "R9110-5.1-01.01", "x-EXAMPLE: alpha", "alpha", false},
 		{"opaque-field", "R9112-1.2-02.01", "X-Example: a\x80z", "a\x80z", false},
-		{"folded-field", "R9112-5.2-02.01", "X-Example: a\r\n b", "a b", true},
+		{"folded-field", foldedFieldRule, "X-Example: a\r\n b", "a b", true},
 		// RFC 9110 section 5.5.
-		{"nul-field", "R9110-5.5-01.01", "X-Example: a\x00b", "a b", true},
-		{"bare-cr-field", "R9112-2.2-04.01", "X-Example: a\rb", "a b", true},
+		{"nul-field", nulFieldRule, "X-Example: a\x00b", "a b", true},
+		{"bare-cr-field", bareCRRule, "X-Example: a\rb", "a b", true},
 	} {
 		a := audit{r, i, c.name, "GET " + j.Fixture.Path + " with one controlled field value"}
 		x := o.observe(ctx, j, a, requestLine(j, "GET", j.Fixture.Path, c.line+"\r\n"), false)
@@ -317,7 +307,7 @@ func (r *Report) checkTransferEcho(ctx context.Context, o Options, i int, j cont
 	const text = "0123456789ab"
 	const chunks = "a\r\n0123456789\r\n2\r\nab\r\n0\r\n\r\n"
 	cases := []struct{ name, id, field, body string }{
-		{fixedRequest, "R9112-6.3-08.01", "Content-Length: 12", text},
+		{fixedRequest, lengthFramingRule, "Content-Length: 12", text},
 		{plainChunked, "R9112-7.1-03.01", "Transfer-Encoding: chunked", chunks},
 		{"transfer-lower", caseNameRule, "transfer-encoding: chunked", chunks},
 		{"transfer-upper", caseNameRule, "TRANSFER-ENCODING: chunked", chunks},
@@ -345,7 +335,7 @@ func (r *Report) checkTransferEcho(ctx context.Context, o Options, i int, j cont
 				r.chunkWhitespace(ctx, o, i, j, chunks, text)
 			}
 			control = true
-			a.check("R9112-9.3-04.02", "Read the entire request or close", "Full request content echoed", true)
+			a.check(contentReadRule, "Read the entire request or close", "Full request content echoed", true)
 			a.check(c.id, "Decode and preserve the 12 content octets", exactEcho, true)
 			continue
 		}
@@ -365,7 +355,7 @@ func (r *Report) chunkWhitespace(ctx context.Context, o Options, i int, j contra
 	req := requestLine(j, "POST", j.Fixture.Path, "Transfer-Encoding: chunked\r\n") + "a ; example = ok" + chunks[1:]
 	x := o.observe(ctx, j, a, req, false)
 	switch {
-	case len(x.raw) == 0 && (x.transportEOF() || x.end == tcpReset):
+	case x.silent():
 		r.gap(i, id, "unobservable", a.scenario+" - Closed without a response to the padded extension")
 	case x.err != nil:
 		a.block(id, x.err.Error())
@@ -382,7 +372,7 @@ func (r *Report) chunkWhitespace(ctx context.Context, o Options, i int, j contra
 
 func (r *Report) blockTransferChecks(i int, j contracts.Job) {
 	// The unfinished upload and transfer coding checks require a plain chunked echo.
-	for _, id := range []string{"R9112-8-01.01", "R9112-6.1-08.01", "R9112-7.1-04.01", codingPrecedenceRule, chunkSizeRule, chunkOverflowRule, transferCodingRule, compressionParameterRule} {
+	for _, id := range []string{"R9112-8-01.01", "R9112-6.1-08.01", "R9112-7.1-04.01", codingPrecedenceRule, chunkSizeRule, chunkOverflowRule, transferCodingRule, compressionParameterRule, emptyMemberRule, foldedFieldRule, nulFieldRule, unfinishedCodingRule, chunkExtensionRule, bareCRRule} {
 		if selectedRule(j, id) {
 			r.gap(i, id, "blocked", "Plain chunked echo control did not succeed")
 		}
@@ -453,6 +443,7 @@ func (r *Report) checkSupportedChunking(ctx context.Context, o Options, i int, j
 	rejectedUnknown := r.checkCodingErrors(ctx, o, i, j, chunks)
 	r.checkCodingPrecedence(ctx, o, i, j)
 	r.checkChunkSizes(ctx, o, i, j)
+	r.checkSpelledCodings(ctx, o, i, j)
 	r.checkCompression(ctx, o, i, j, rejectedUnknown)
 }
 
@@ -480,7 +471,7 @@ func (r *Report) legacyExpect(ctx context.Context, o Options, i int, j contracts
 
 // RFC 9112 section 7.1.2. X-Example has no definition permitting a merge.
 func (r *Report) checkTrailerField(ctx context.Context, o Options, i int, j contracts.Job) {
-	const id = "R9112-7.1.2-01.01"
+	const id = trailerMergeRule
 	a := audit{r, i, "trailer-as-header", "X-Example sent only as a trailer on a zero-length chunked GET"}
 	req := requestLine(j, "GET", j.Fixture.Path, "Transfer-Encoding: chunked\r\nTrailer: X-Example\r\n") + "0\r\nX-Example: trailer-only\r\n\r\n"
 	x := o.observe(ctx, j, a, req, false)
@@ -496,14 +487,19 @@ func (r *Report) checkTrailerField(ctx context.Context, o Options, i int, j cont
 	}
 }
 
-// Compare the same four-byte POST with the successful echo control.
+// Compare a small POST with the successful echo control. RFC 9112 section 6.3
+// reads the length as decimal, and section 5.1 excludes the whitespace around it.
 func (r *Report) checkEchoHeaders(ctx context.Context, o Options, i int, j contracts.Job) {
 	const length = "Content-Length: 4"
 	for _, tc := range []struct{ name, id, line, body string }{
 		{"post-range", "R9110-14.2-04.02", length + "\r\nRange: bytes=0-0", "test"},
 		{"post-content-location", "R9110-8.7-09.01", length + "\r\nContent-Location: /other", "test"},
 		{"post-content-range", "R9110-14.4-04.01", length + "\r\nContent-Range: bytes 0-1/10", "test"},
-		{"length-leading-zeros", "R9112-6.3-08.01", "Content-Length: 0004", "test"},
+		{"length-leading-zeros", lengthFramingRule, "Content-Length: 0004", "test"},
+		{"length-not-octal", lengthFramingRule, "Content-Length: 010", "0123456789"},
+		{"length-double-zero", lengthFramingRule, "Content-Length: 00", ""},
+		{"length-tight", fieldWhitespaceRule, "Content-Length:4", "test"},
+		{"length-padded", fieldWhitespaceRule, "Content-Length: \t4 \t", "test"},
 		{"length-lower", caseNameRule, "content-length: 4", "test"},
 		{"length-upper", caseNameRule, "CONTENT-LENGTH: 4", "test"},
 		{"expect-lower", caseNameRule, length + "\r\nexpect: 100-continue", "test"},
@@ -518,6 +514,31 @@ func (r *Report) checkEchoHeaders(ctx context.Context, o Options, i int, j contr
 			a.uncertain(tc.id, "No comparable POST response")
 			continue
 		}
-		a.check(tc.id, exactEcho, fmt.Sprintf("Status %d, matching content %t", x.code, x.echoes("test")), x.echoes("test"))
+		a.check(tc.id, exactEcho, fmt.Sprintf("Status %d, matching content %t", x.code, x.echoes(tc.body)), x.echoes(tc.body))
+	}
+}
+
+// RFC 9112 section 6.3 item 5 permits rejecting even an identical
+// decimal list. Only an accepted list triggers the single-length rule.
+func (r *Report) checkEqualLengths(ctx context.Context, o Options, i int, j contracts.Job) {
+	const want = "One four-byte content length"
+	const line = "Content-Length: 4\r\n"
+	for _, tc := range []struct{ name, evidence, fields string }{
+		{"equal-lengths", "One field containing two identical decimal values", "Content-Length: 4, 4\r\n"},
+		{"equal-lengths-three", "One field containing three identical decimal values", "Content-Length: 4, 4, 4\r\n"},
+		{"equal-length-lines", "Two field lines with the same decimal value", line + line},
+	} {
+		a := audit{r, i, tc.name, tc.evidence}
+		x := o.observe(ctx, j, a, requestLine(j, "POST", j.Fixture.Path, tc.fields)+"test", false)
+		switch {
+		case x.echoes("test"):
+			a.check(equalLengthRule, want, exactEcho, true)
+		case x.err == nil && x.code == 400:
+			r.gap(i, equalLengthRule, "inapplicable", tc.name+" - Identical lengths rejected as permitted by RFC 9110 section 8.6")
+		case x.code == 200 && x.delimited("POST"):
+			a.check(equalLengthRule, want, "200 with "+strconv.Itoa(len(x.body))+" content octets", false)
+		default:
+			a.block(equalLengthRule, "Single length not established")
+		}
 	}
 }

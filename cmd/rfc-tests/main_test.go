@@ -410,6 +410,8 @@ func checkPackagedViolations(t *testing.T, r verify.Report) {
 	const reset = "Only a stream reset with QPACK_DECOMPRESSION_FAILED"
 	type check struct{ rule, scenario string }
 	want := map[check]string{
+		{"R9110-5.6.1-01.01", "coding-leading-comma"}:   "501",
+		{"R9110-5.6.1-01.01", "coding-trailing-comma"}:  "501",
 		{"R9110-5.6.3-01.01", "chunk-extension-bws"}:    "400",
 		{"R9113-6.2-02.01", "headers-padding"}:          "RST_STREAM PROTOCOL_ERROR",
 		{"R9113-8.3.1-02.01", "path-space"}:             "200",
@@ -428,6 +430,10 @@ func checkPackagedViolations(t *testing.T, r verify.Report) {
 		"host-slash", "invalid-host", "space-before-colon", "missing-colon",
 		"plus-length", "negative-length", "underscore-length", "invalid-length",
 		"differing-lengths", "differing-length-list",
+		"hex-length", "octal-length", "spaced-length", "formfeed-length", "minus-zero-length",
+		"coding-and-signed-length", "coding-and-invalid-length", "coding-vtab-and-length",
+		"coding-formfeed-and-length", "coding-nul-and-length", "coding-space-before-colon",
+		"host-list", "request-line-in-fields", "rejected-content",
 	} {
 		want[check{"R9110-6.6.1-01.01", scenario}] = "Status 400, Date present false"
 	}
@@ -623,7 +629,7 @@ func TestMissingSettings(t *testing.T) {
 	t.Setenv("RFC_TESTS_FAIL_ON", "")
 	const note = "Rules not checked without these target settings · "
 	for _, tc := range []struct{ target, want string }{
-		{"http1-only", note + "uploadPath 23 · echoPath 26 · fieldPath 6 · uriPath 5 · alternateAuthority 2 · messagePath 1 · busyPath 1 · longestMethodBytes 1 · targetLimitBytes 1 · hasClock 3\n"},
+		{"http1-only", note + "uploadPath 23 · echoPath 28 · fieldPath 6 · uriPath 6 · alternateAuthority 2 · messagePath 1 · busyPath 1 · longestMethodBytes 1 · targetLimitBytes 1 · hasClock 3\n"},
 		{"sse-only", note + "a capacity sample 1\n"},
 		{"websocket-only", ""},
 	} {

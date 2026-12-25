@@ -25,6 +25,8 @@ const (
 	lengthCloseRule      = "R9112-6.3-07.04"
 	chunkSizeRule        = "R9112-7.1-01.01"
 	chunkOverflowRule    = "R9112-7.1-03.02"
+	chunkExtensionRule   = "R9112-7.1.1-01.01"
+	bareCRRule           = "R9112-2.2-04.01"
 	requestCloseRule     = "R9112-9.6-02.01"
 	requestReuseRule     = "R9112-9.6-02.02"
 	responseCloseRule    = "R9112-9.6-04.01"
@@ -45,7 +47,8 @@ type followed struct {
 
 // Send one request after which the server has to close. Once its response is
 // complete, send an ordinary GET for the same public file on the same connection.
-// Neither request contains bytes intended to be parsed as another request.
+// A request can carry data that a wrong reader takes for another request, but it
+// only names the same public file and stays on this connection.
 func (o Options) follow(ctx context.Context, j contracts.Job, a audit, request string) followed {
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
@@ -285,15 +288,15 @@ func (o Options) followFraming(ctx context.Context, j contracts.Job, a audit, re
 	return x
 }
 
-// RFC 9112 sections 6.1 and 6.3. Each case uses a fresh connection. Where two
-// framing fields disagree in kind, both describe the same five bytes, so
-// neither reading leaves a remainder on the connection.
+// RFC 9112 sections 6.1 and 6.3. Each case uses a fresh connection. In the
+// first case both framing fields describe the same five bytes, so neither
+// reading leaves a remainder on the connection.
 func (r *Report) checkFraming(ctx context.Context, o Options, i int, j contracts.Job, host string) {
-	const lastChunk = "0\r\n\r\n"
 	get := "GET " + j.Fixture.Path
 	both := audit{r, i, "coding-and-length", "Transfer-Encoding: chunked and Content-Length: 5, both describing the same bytes"}
 	x := o.followFraming(ctx, j, both, get+requestLineEnd+host+"Content-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n"+lastChunk)
 	both.followedClosure(bothFramingCloseRule, x)
+	r.checkBothFramings(ctx, o, i, j, host)
 
 	// Request persistence, so an ordinary HTTP/1.0 closure cannot satisfy the rule.
 	old := audit{r, i, "http10-coding", "HTTP/1.0 request with Transfer-Encoding: chunked and Connection: keep-alive"}
@@ -310,7 +313,10 @@ func (r *Report) checkFraming(ctx context.Context, o Options, i int, j contracts
 	}
 
 	r.checkUnfinishedCoding(ctx, o, i, j, get+requestLineEnd+host)
+	r.checkUnusualCodings(ctx, o, i, j, get+requestLineEnd+host)
 	r.checkLengths(ctx, o, i, j, get+requestLineEnd+host)
+	r.checkUnusualLengths(ctx, o, i, j, get+requestLineEnd+host)
+	r.checkCodingName(ctx, o, i, j)
 }
 
 // RFC 9112 section 6.3, item 4. The request has no content, since its
@@ -322,24 +328,32 @@ func (r *Report) checkUnfinishedCoding(ctx context.Context, o Options, i int, j 
 	} {
 		a := audit{r, i, tc.name, "Request with Transfer-Encoding: " + tc.coding}
 		x := o.followFraming(ctx, j, a, head+"Transfer-Encoding: "+tc.coding+"\r\n\r\n")
-		// A final status is observable independently of the body boundary.
-		if x.err != nil || x.code < 200 {
-			a.incompleteResponse(unfinishedCodingRule, x.observation, noCompleteResponse)
-			a.incompleteResponse(unfinishedCloseRule, x.observation, noCompleteResponse)
-			continue
-		}
-		// Section 6.1 recommends 501 for an unknown coding and section 6.3
-		// permits 411. Another server error can be unrelated to the framing.
-		if x.code == http.StatusLengthRequired || x.code >= 500 {
-			reason := a.scenario + " - Status " + strconv.Itoa(x.code) + " does not establish how the final coding was treated"
-			r.gap(i, unfinishedCodingRule, "unobservable", reason)
-			r.gap(i, unfinishedCloseRule, "unobservable", reason)
-			continue
-		}
-		a.check(unfinishedCodingRule, "400", strconv.Itoa(x.code), x.code == http.StatusBadRequest)
-		if x.code == http.StatusBadRequest {
-			a.followedClosure(unfinishedCloseRule, x)
-		}
+		a.unfinishedCoding(x)
+	}
+}
+
+func (a audit) unfinishedCoding(x followed) {
+	if a.limitedRequest(unfinishedCodingRule, x.code) {
+		a.limitedRequest(unfinishedCloseRule, x.code)
+		return
+	}
+	// A final status is observable independently of the body boundary.
+	if x.err != nil || x.code < 200 {
+		a.incompleteResponse(unfinishedCodingRule, x.observation, noCompleteResponse)
+		a.incompleteResponse(unfinishedCloseRule, x.observation, noCompleteResponse)
+		return
+	}
+	// Section 6.1 recommends 501 for an unknown coding and section 6.3
+	// permits 411. Another server error can be unrelated to the framing.
+	if x.code == http.StatusLengthRequired || x.code >= 500 {
+		reason := "Status " + strconv.Itoa(x.code) + " does not establish how the final coding was treated"
+		a.uncertain(unfinishedCodingRule, reason)
+		a.uncertain(unfinishedCloseRule, reason)
+		return
+	}
+	a.check(unfinishedCodingRule, "400", strconv.Itoa(x.code), x.code == http.StatusBadRequest)
+	if x.code == http.StatusBadRequest {
+		a.followedClosure(unfinishedCloseRule, x)
 	}
 }
 
@@ -358,22 +372,31 @@ func (r *Report) checkLengths(ctx context.Context, o Options, i int, j contracts
 	} {
 		a := audit{r, i, tc.name, tc.evidence}
 		x := o.followFraming(ctx, j, a, head+tc.request)
-		if x.err != nil {
-			a.block(lengthStatusRule, x.err.Error())
-			continue
-		}
-		a.check(lengthStatusRule, "400", strconv.Itoa(x.code), x.code == http.StatusBadRequest)
+		a.invalidLength(x)
+	}
+}
+
+func (a audit) invalidLength(x followed) {
+	if a.limitedRequest(lengthStatusRule, x.code) {
+		a.limitedRequest(invalidLengthRule, x.code)
 		a.followedClosure(lengthCloseRule, x)
-		const want = "Reject unrecoverable framing"
-		closed, known := x.closed()
-		switch {
-		case x.code >= 200 && x.code < 300:
-			a.check(invalidLengthRule, want, strconv.Itoa(x.code), false)
-		case known && x.code >= 400 && x.code < 500:
-			a.check(invalidLengthRule, want, strconv.Itoa(x.code)+", connection closed "+strconv.FormatBool(closed), closed)
-		default:
-			a.incompleteResponse(invalidLengthRule, x.observation, "Cannot establish rejection and closure")
-		}
+		return
+	}
+	if x.err != nil {
+		a.block(lengthStatusRule, x.err.Error())
+		return
+	}
+	a.check(lengthStatusRule, "400", strconv.Itoa(x.code), x.code == http.StatusBadRequest)
+	a.followedClosure(lengthCloseRule, x)
+	const want = "Reject unrecoverable framing"
+	closed, known := x.closed()
+	switch {
+	case x.code >= 200 && x.code < 300:
+		a.check(invalidLengthRule, want, strconv.Itoa(x.code), false)
+	case known && x.code >= 400 && x.code < 500:
+		a.check(invalidLengthRule, want, strconv.Itoa(x.code)+", connection closed "+strconv.FormatBool(closed), closed)
+	default:
+		a.incompleteResponse(invalidLengthRule, x.observation, "Cannot establish rejection and closure")
 	}
 }
 
@@ -387,7 +410,7 @@ func (r *Report) checkCodingPrecedence(ctx context.Context, o Options, i int, j 
 	x := o.observe(ctx, j, a, requestLine(j, "POST", j.Fixture.Path, "Content-Length: "+strconv.Itoa(len(coded))+"\r\nTransfer-Encoding: chunked\r\n")+coded, false)
 	switch {
 	case x.echoes(text):
-		a.check(codingPrecedenceRule, want, "Exact decoded content", true)
+		a.check(codingPrecedenceRule, want, exactDecoding, true)
 	case x.echoes(coded):
 		a.check(codingPrecedenceRule, want, "Chunked framing returned as content", false)
 	case x.err == nil && x.code == http.StatusBadRequest:
@@ -397,32 +420,75 @@ func (r *Report) checkCodingPrecedence(ctx context.Context, o Options, i int, j 
 	}
 }
 
-// RFC 9112 section 7.1. Accepting a size outside the grammar is tolerance,
-// which section 2.2 discourages. Truncating a large size breaks a requirement.
+const (
+	wantValidSize  = "Reject a size outside the grammar"
+	wantValidExt   = "Reject an extension outside the grammar"
+	wantChunkEnd   = "End the chunk data with CRLF after the declared octets"
+	wantNoCarriage = "Do not end a line at a bare CR"
+
+	chunkEnd = "\r\n" + lastChunk
+	// Valid content for two readers. One that ends the size line at the LF or CR
+	// finds chunks of four and three octets. One that keeps it inside the
+	// extension finds the four octets after "b" CRLF, and the end one line on.
+	splitExtension = "b\r\nZ\r\n3\r\n" + lastChunk + lastChunk
+	splitContent   = "b\r\nZ0\r\n"
+)
+
+// Where misread is set, only that content proves a broken requirement and other
+// accepted content proves nothing. Elsewhere, acceptance is tolerance of syntax
+// outside the grammar.
+var malformedChunks = []struct{ name, id, body, want, misread string }{
+	{"prefixed-chunk-size", chunkSizeRule, "0x4\r\ntest" + chunkEnd, wantValidSize, ""},
+	{"signed-chunk-size", chunkSizeRule, "+4\r\ntest" + chunkEnd, wantValidSize, ""},
+	{"underscore-chunk-size", chunkSizeRule, "0_4\r\ntest" + chunkEnd, wantValidSize, ""},
+	{"negative-chunk-size", chunkSizeRule, "-4\r\ntest" + chunkEnd, wantValidSize, ""},
+	{"space-before-chunk-size", chunkSizeRule, " 4\r\ntest" + chunkEnd, wantValidSize, ""},
+	{"space-after-chunk-size", chunkSizeRule, "4 \r\ntest" + chunkEnd, wantValidSize, ""},
+	{"chunk-size-lf", chunkSizeRule, "4\ntest" + chunkEnd, "End the chunk size line with CRLF", ""},
+	{"large-chunk-size", chunkOverflowRule, "10000000000000004\r\ntest" + chunkEnd, "Do not read this size as four octets", "test"},
+	{"empty-chunk-extension", chunkExtensionRule, "4;\r\ntest" + chunkEnd, wantValidExt, ""},
+	{"unnamed-chunk-extension", chunkExtensionRule, "4;=x\r\ntest" + chunkEnd, wantValidExt, ""},
+	{"control-chunk-extension", chunkExtensionRule, "4;a\x00b\r\ntest" + chunkEnd, wantValidExt, ""},
+	{"chunk-extension-lf", chunkExtensionRule, "4;a\n" + splitExtension, wantValidExt, ""},
+	{"chunk-data-lf", chunkSizeRule, "4\r\ntest\n" + lastChunk, wantChunkEnd, ""},
+	{"chunk-data-unterminated", chunkSizeRule, "4\r\ntest" + lastChunk, wantChunkEnd, ""},
+	{"chunk-data-other-end", chunkSizeRule, "4\r\ntestxx" + lastChunk, wantChunkEnd, ""},
+	{"chunk-data-overrun", chunkSizeRule, "4\r\ntestxx" + chunkEnd, wantChunkEnd, ""},
+	{"chunk-size-cr", bareCRRule, "4\rtest" + chunkEnd, wantNoCarriage, "test"},
+	{"chunk-extension-cr", bareCRRule, "4;a\r" + splitExtension, wantNoCarriage, splitContent},
+}
+
+// RFC 9112 section 7.1. Accepting a chunk outside the grammar is tolerance,
+// which section 2.2 discourages. Truncating a large size, returning more than
+// the declared octets and ending a line at a bare CR each break a requirement.
 func (r *Report) checkChunkSizes(ctx context.Context, o Options, i int, j contracts.Job) {
-	for _, tc := range []struct{ name, id, size, want string }{
-		{"prefixed-chunk-size", chunkSizeRule, "0x4", "Reject a size outside the grammar"},
-		{"signed-chunk-size", chunkSizeRule, "+4", "Reject a size outside the grammar"},
-		{"large-chunk-size", chunkOverflowRule, "10000000000000004", "Do not read this size as four octets"},
-	} {
-		a := audit{r, i, tc.name, "POST with four content bytes and chunk size " + tc.size}
+	for _, tc := range malformedChunks {
+		a := audit{r, i, tc.name, "POST with chunked content " + strconv.Quote(tc.body)}
 		// End the upload where possible. A server may wait for a large chunk.
-		x := o.observe(ctx, j, a, requestLine(j, "POST", j.Fixture.Path, "Transfer-Encoding: chunked\r\n")+tc.size+"\r\ntest\r\n0\r\n\r\n", j.Binding.Transport == "tcp")
-		decide, accepted := a.recommend, x.delimited("POST") && x.code < 300
-		if tc.id == chunkOverflowRule {
-			// Other content can also result from an accepted partial upload.
-			decide, accepted = a.check, x.echoes("test")
-		}
+		x := o.observe(ctx, j, a, requestLine(j, "POST", j.Fixture.Path, "Transfer-Encoding: chunked\r\n")+tc.body, j.Binding.Transport == "tcp")
+		seen := strconv.Itoa(x.code) + " with " + strconv.Itoa(len(x.body)) + " content octets"
+		accepted := x.delimited("POST") && x.code < 300
 		switch {
-		case accepted:
+		case tc.misread != "" && x.echoes(tc.misread), tc.want == wantChunkEnd && x.overreads("test"):
+			a.check(tc.id, tc.want, seen, false)
+		case accepted && tc.misread == "":
 			// A size read as zero leaves the remaining bytes on the connection.
-			decide(tc.id, tc.want, strconv.Itoa(x.code)+" with "+strconv.Itoa(len(x.body))+" content octets", false)
+			a.recommend(tc.id, tc.want, seen, false)
 		case x.end == orderlyEOF && len(x.raw) == 0:
-			decide(tc.id, tc.want, "EOF without a response", true)
+			a.check(tc.id, tc.want, "EOF without a response", true)
 		case x.err == nil && (x.code >= 400 && x.code < 500 || x.code == http.StatusNotImplemented):
-			decide(tc.id, tc.want, strconv.Itoa(x.code), true)
+			a.check(tc.id, tc.want, strconv.Itoa(x.code), true)
 		default:
-			r.gap(i, tc.id, "unobservable", a.scenario+" - No acceptance or rejection")
+			// Other content can also result from an accepted partial upload,
+			// or from a CR replaced with SP inside an extension.
+			a.uncertain(tc.id, "No acceptance or rejection")
 		}
 	}
+}
+
+// RFC 9112 section 7.1. The size limits the data even if the CRLF after it is
+// missing.
+func (x observation) overreads(data string) bool {
+	content, err := x.content(4096)
+	return err == nil && x.code == http.StatusOK && len(content) > len(data) && strings.HasPrefix(string(content), data)
 }

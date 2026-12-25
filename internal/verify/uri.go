@@ -44,6 +44,7 @@ func (r *Report) checkURI(ctx context.Context, o Options, i int, j contracts.Job
 			a.block(id, "Requested self link unavailable")
 		}
 	}
+	r.checkHostTrailer(ctx, o, i, j)
 	empty := audit{r, i, "empty-authority", "Empty Host on the same direct connection profile"}
 	blank := j
 	blank.Binding.Authority = ""

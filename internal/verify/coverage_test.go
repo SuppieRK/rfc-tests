@@ -1105,8 +1105,10 @@ func TestSilentUploadClose(t *testing.T) {
 	expectRule(t, r, "R9112-6.3-09.02", "short-upload", "pass")
 	expectRule(t, r, "R9112-9.6-05.01", "short-upload", "pass")
 	expectRule(t, r, "R9112-8-01.01", "unfinished-chunks", "pass")
+	// The standard server refuses an empty member before the handler runs.
+	expectRule(t, r, "R9110-5.6.1-01.01", "coding-trailing-comma", "fail")
 	expectScenarioGap(t, r, "R9110-5.6.3-01.01", "chunk-extension-bws", "unobservable")
-	if r.ExitCode() != 0 {
+	if !r.Complete || r.Violations["RFC"] != 1 {
 		t.Fatal(r.Gaps)
 	}
 }
@@ -1236,7 +1238,8 @@ func TestIncompleteUploadReply(t *testing.T) {
 		}
 	}
 	expectRule(t, r, "R9110-5.6.3-01.01", "chunk-extension-bws", "fail")
-	if r.Complete || r.ExitCode() != 1 || r.Violations["RFC"] != 1 {
+	expectRule(t, r, "R9110-5.6.1-01.01", "coding-trailing-comma", "fail")
+	if r.Complete || r.ExitCode() != 1 || r.Violations["RFC"] != 2 {
 		t.Fatal(r.ExitCode())
 	}
 }

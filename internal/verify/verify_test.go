@@ -92,7 +92,8 @@ func headHandler(t *testing.T, fields string, interim bool) http.HandlerFunc {
 			writeFixture(t, w, identity)
 			return
 		}
-		if r.Host != "app.example.test" || r.Header.Get("Accept-Encoding") != "identity" || !r.Close {
+		// Requests with content belong to other checks and use other fields.
+		if r.ContentLength == 0 && (r.Host != "app.example.test" || r.Header.Get("Accept-Encoding") != "identity" || !r.Close) {
 			t.Error("wrong request", r)
 		}
 		raw(t, w, reply)

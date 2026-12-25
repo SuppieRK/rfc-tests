@@ -108,7 +108,7 @@ func (f *fileChecks) tagSpellings(ctx context.Context, tag, n string, ok bool) {
 			{"if-none-match-tight", "If-None-Match:" + tag},
 			{"if-none-match-tabs", "If-None-Match:\t " + tag + " \t"},
 		} {
-			f.exactCondition(ctx, tc.name, "R9112-5.1-01.02", tc.line, 304)
+			f.exactCondition(ctx, tc.name, fieldWhitespaceRule, tc.line, 304)
 		}
 	}
 	if f.matchControl {

@@ -433,6 +433,8 @@ Keep the file stable across repeated requests and unrelated query parameters. Th
 | `uriPath` | `GET /self?part=one&part=two` | Return 200 with `http://app.example.test:8080/self?part=one&part=two`. Use the requested scheme, host, port and query order. |
 | `busyPath` | `GET /busy` | Always return 503 on this route alone. Keep the other routes available. |
 
+The HTTP/1.1 checks cover request smuggling, where the server and a peer in front of it disagree on where a request ends. The client sends unusual spellings of `Content-Length`, `Transfer-Encoding` and chunks, and requests whose content looks like another request. Each probe uses its own connection to the configured endpoint and requests only the configured routes. Without `echoPath`, the client can check rejection and [connection closure](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.1) but not how the server decoded the content.
+
 <details>
 <summary>Optional server settings and timeout behavior</summary>
 
