@@ -400,6 +400,7 @@ func TestFieldNormalization(t *testing.T) {
 	expectRule(t, r, "R9112-5.2-02.01", "folded-field", "pass")
 	expectRule(t, r, "R9112-2.2-04.01", "bare-cr-field", "pass")
 	expectRule(t, r, "R9110-5.5-01.01", "nul-field", "pass")
+	expectRule(t, r, "R9110-5.5-01.01", "lf-field", "pass")
 	expectRule(t, r, "R9112-5.1-01.02", "field-ows", "pass")
 }
 

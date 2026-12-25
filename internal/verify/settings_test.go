@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/SuppieRK/rfc-tests/contracts"
 )
 
 // A rule outside the target configuration still has to appear in the report.
@@ -30,6 +32,23 @@ func TestEveryPlannedRuleReported(t *testing.T) {
 	}
 	if !r.Complete {
 		t.Fatal(r.Gaps)
+	}
+}
+
+// The HTTP/1.1 file checks cover the trailer rule. The other versions need the
+// field route for it, so their reports have to name the missing setting.
+func TestTrailerRuleWithoutFieldRoute(t *testing.T) {
+	for category, want := range map[string]bool{"http1": false, "http2": true, "http3": true} {
+		var r Report
+		r.Scopes = make([]Scope, 1)
+		r.missingRoute(0, contracts.Job{Category: category}, "framed-field", "fieldPath", nil)
+		found := false
+		for _, g := range r.Gaps {
+			found = found || g.Rule == trailerMergeRule && g.Setting == "fieldPath"
+		}
+		if found != want {
+			t.Errorf("%s: gap reported %t", category, found)
+		}
 	}
 }
 

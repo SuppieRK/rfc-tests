@@ -198,6 +198,7 @@ func (r *Report) checkFields(ctx context.Context, o Options, i int, j contracts.
 		{"folded-field", foldedFieldRule, "X-Example: a\r\n b", "a b", true},
 		// RFC 9110 section 5.5.
 		{"nul-field", nulFieldRule, "X-Example: a\x00b", "a b", true},
+		{"lf-field", nulFieldRule, "X-Example: a\nX-Other: b", "a X-Other: b", true},
 		{"bare-cr-field", bareCRRule, "X-Example: a\rb", "a b", true},
 	} {
 		a := audit{r, i, c.name, "GET " + j.Fixture.Path + " with one controlled field value"}
@@ -219,12 +220,21 @@ func (r *Report) checkFields(ctx context.Context, o Options, i int, j contracts.
 			a.incompleteResponse(c.id, x, "No complete field echo")
 			continue
 		}
-		match := string(v) == c.want
-		if c.name == "folded-field" && !match {
-			match = len(v) >= 3 && v[0] == 'a' && v[len(v)-1] == 'b' && strings.Trim(string(v[1:len(v)-1]), " ") == ""
-		}
+		match := string(v) == c.want || otherFieldValue(c.name, string(v))
 		a.check(c.id, "Preserve the specified field value after parsing", fmt.Sprintf("Matching echo %t", match), match)
 	}
+}
+
+// Accept the other values that the RFCs allow for a field line.
+func otherFieldValue(name, v string) bool {
+	switch name {
+	case "folded-field":
+		return len(v) >= 3 && v[0] == 'a' && v[len(v)-1] == 'b' && strings.Trim(v[1:len(v)-1], " ") == ""
+	case "lf-field":
+		// RFC 9112 section 2.2 lets a recipient end the line at the LF.
+		return v == "a"
+	}
+	return false
 }
 
 // RFC 9110 section 10.1.1. Withhold the four content bytes until the

@@ -39,9 +39,10 @@ func (r *Report) routeGaps(jobs []contracts.Job, covered map[scopeRule]bool) {
 }
 
 func (r *Report) missingRoute(i int, j contracts.Job, mode, setting string, covered map[scopeRule]bool) {
+	planned := plannedRules[planName(j)]
 	for _, id := range plannedRules[mode] {
-		// The file checks already account for a rule that both plans contain.
-		if covered[scopeRule{i, id}] || slices.Contains(plannedRules["http"], id) {
+		// This scope already accounts for a rule that both plans contain.
+		if covered[scopeRule{i, id}] || slices.Contains(planned, id) {
 			continue
 		}
 		g, excluded := ruleExclusion(j, id, nil)

@@ -430,7 +430,7 @@ func checkPackagedViolations(t *testing.T, r verify.Report) {
 		"host-slash", "invalid-host", "space-before-colon", "missing-colon",
 		"plus-length", "negative-length", "underscore-length", "invalid-length",
 		"differing-lengths", "differing-length-list",
-		"hex-length", "octal-length", "spaced-length", "formfeed-length", "minus-zero-length",
+		"hex-length", "octal-length", "spaced-length", "formfeed-length", "minus-zero-length", "empty-length", "length-64-next",
 		"coding-and-signed-length", "coding-and-invalid-length", "coding-vtab-and-length",
 		"coding-formfeed-and-length", "coding-nul-and-length", "coding-space-before-colon",
 		"host-list", "request-line-in-fields", "rejected-content",
@@ -629,7 +629,7 @@ func TestMissingSettings(t *testing.T) {
 	t.Setenv("RFC_TESTS_FAIL_ON", "")
 	const note = "Rules not checked without these target settings · "
 	for _, tc := range []struct{ target, want string }{
-		{"http1-only", note + "uploadPath 23 · echoPath 28 · fieldPath 6 · uriPath 6 · alternateAuthority 2 · messagePath 1 · busyPath 1 · longestMethodBytes 1 · targetLimitBytes 1 · hasClock 3\n"},
+		{"http1-only", note + "uploadPath 23 · echoPath 28 · fieldPath 5 · uriPath 5 · alternateAuthority 2 · messagePath 1 · busyPath 1 · longestMethodBytes 1 · targetLimitBytes 1 · hasClock 3\n"},
 		{"sse-only", note + "a capacity sample 1\n"},
 		{"websocket-only", ""},
 	} {

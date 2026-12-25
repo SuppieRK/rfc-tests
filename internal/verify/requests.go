@@ -103,6 +103,8 @@ func (r *Report) checkRequests(ctx context.Context, o Options, i int, j contract
 	r.checkMalformedFields(ctx, o, i, j, host)
 	r.checkFraming(ctx, o, i, j, host)
 	r.checkContentRead(ctx, o, i, j, host)
+	r.checkContentEnd(ctx, o, i, j, host)
+	r.checkUnendedContent(ctx, o, i, j, host)
 	r.checkClosedReuse(ctx, o, i, j, host)
 }
 

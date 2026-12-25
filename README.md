@@ -51,7 +51,7 @@ docker compose -f check.yaml down
 
 Compose starts your image on a private network, allows 15 seconds for startup and prints a text report. **By default, even a run with violations exits 0.** [Set an exit policy](#selection-and-outcomes) for CI.
 
-The commands above use this checkout. To skip the build, replace the `VALIDATOR_IMAGE` and `docker build` lines with `export VALIDATOR_IMAGE=ghcr.io/suppierk/rfc-tests:0.2.2`. See the [checks](https://github.com/SuppieRK/rfc-tests/blob/0.2.2/RULES.md) and [report revision 4](https://github.com/SuppieRK/rfc-tests/blob/0.2.2/contracts/report.schema.json) in that release. Compose defaults to `:latest` if you omit `VALIDATOR_IMAGE`. ARM hosts need [amd64 emulation](https://docs.docker.com/build/building/multi-platform/).
+The commands above use this checkout. To skip the build, replace the `VALIDATOR_IMAGE` and `docker build` lines with `export VALIDATOR_IMAGE=ghcr.io/suppierk/rfc-tests:0.2.3`. See the [checks](https://github.com/SuppieRK/rfc-tests/blob/0.2.3/RULES.md) and [report revision 4](https://github.com/SuppieRK/rfc-tests/blob/0.2.3/contracts/report.schema.json) in that release. Compose defaults to `:latest` if you omit `VALIDATOR_IMAGE`. ARM hosts need [amd64 emulation](https://docs.docker.com/build/building/multi-platform/).
 
 ## Try a sample server
 
@@ -88,7 +88,7 @@ docker build --platform linux/amd64 --target nginx -f testdata/servers/Dockerfil
 The published `static-files` image contains only the read-only file. Replace the server image and document root below with yours.
 
 ```dockerfile
-FROM ghcr.io/suppierk/rfc-tests:static-files-0.2.2 AS files
+FROM ghcr.io/suppierk/rfc-tests:static-files-0.2.3 AS files
 FROM your-server:tag
 COPY --from=files /static/file /srv/www/static/file
 ```
@@ -433,7 +433,7 @@ Keep the file stable across repeated requests and unrelated query parameters. Th
 | `uriPath` | `GET /self?part=one&part=two` | Return 200 with `http://app.example.test:8080/self?part=one&part=two`. Use the requested scheme, host, port and query order. |
 | `busyPath` | `GET /busy` | Always return 503 on this route alone. Keep the other routes available. |
 
-The HTTP/1.1 checks cover request smuggling, where the server and a peer in front of it disagree on where a request ends. The client sends unusual spellings of `Content-Length`, `Transfer-Encoding` and chunks, and requests whose content looks like another request. Each probe uses its own connection to the configured endpoint and requests only the configured routes. Without `echoPath`, the client can check rejection and [connection closure](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.1) but not how the server decoded the content.
+The HTTP/1.1 checks cover request smuggling, where the server and a peer in front of it disagree on where a request ends. The client sends unusual spellings of `Content-Length`, `Transfer-Encoding` and chunks, and requests whose content looks like another request. It also places a request directly after the content, or before unfinished content ends. Each probe uses its own connection to the configured endpoint and requests only the configured routes. Without `echoPath`, the client can check rejection and [connection closure](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.1) but not how the server decoded the content.
 
 <details>
 <summary>Optional server settings and timeout behavior</summary>
@@ -458,7 +458,7 @@ After checkout, build your server as `my-server:ci`. This step uses the HTTP/1.1
 - name: Check HTTP/1.1 conformance
   env:
     SERVER_IMAGE: my-server:ci
-    VALIDATOR_IMAGE: ghcr.io/suppierk/rfc-tests:0.2.2
+    VALIDATOR_IMAGE: ghcr.io/suppierk/rfc-tests:0.2.3
     RFC_TESTS_FAIL_ON: incomplete
   run: |
     trap 'docker compose -f check.yaml down -v' EXIT

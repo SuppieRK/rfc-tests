@@ -273,13 +273,14 @@ func tolerantBody(head string, in *bufio.Reader) string {
 	if _, value, ok := strings.Cut(head, "Content-Length: "); ok {
 		value, _, _ = strings.Cut(value, "\r\n")
 		value, _, _ = strings.Cut(value, ",")
-		n, err := strconv.Atoi(value)
+		n, err := strconv.ParseInt(value, 10, 64)
 		if err != nil || n < 0 {
 			return ""
 		}
-		data := make([]byte, n)
-		n, _ = io.ReadFull(in, data)
-		return string(data[:n])
+		// The declared length can be far larger than the content.
+		var b strings.Builder
+		_, _ = io.CopyN(&b, in, n)
+		return b.String()
 	}
 	if !strings.Contains(strings.ToLower(head), "chunked\r\n") {
 		return ""
