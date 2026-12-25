@@ -16,6 +16,7 @@ import (
 
 const (
 	contentReadRule = "R9112-9.3-04.02"
+	lengthField     = "Content-Length: "
 	unclearEnd      = "The later response does not show where the content ended"
 
 	// Long enough for a server on the same network to answer a header
@@ -37,7 +38,7 @@ type contentCase struct {
 func (r *Report) checkContentRead(ctx context.Context, o Options, i int, j contracts.Job, host string) {
 	path := j.Fixture.Path
 	content := "HEAD " + path + requestLineEnd + "\r\n"
-	length := "Content-Length: " + strconv.Itoa(len(content)) + "\r\n"
+	length := lengthField + strconv.Itoa(len(content)) + "\r\n"
 	head := func(method, fields string) string {
 		return method + " " + path + requestLineEnd + host + fields + "\r\n"
 	}
@@ -139,7 +140,7 @@ func (r *Report) checkContentEnd(ctx context.Context, o Options, i int, j contra
 	path := j.Fixture.Path
 	next := "HEAD " + path + requestLineEnd + "\r\n"
 	head := "GET " + path + requestLineEnd + host
-	trailer := "Content-Length: " + strconv.Itoa(len(next)) + "\r\n"
+	trailer := lengthField + strconv.Itoa(len(next)) + "\r\n"
 	for _, tc := range []struct{ name, id, evidence, want, request string }{
 		{"zero-length-next", lengthFramingRule, "GET with Content-Length: 0", "Read no content", head + "Content-Length: 0\r\n\r\n"},
 		{"length-trailer", trailerMergeRule, "Chunked GET with Content-Length in its trailer section", "Do not frame content by a trailer", head + "Transfer-Encoding: chunked\r\n\r\n0\r\n" + trailer + "\r\n"},
@@ -171,15 +172,14 @@ func (r *Report) checkUnendedContent(ctx context.Context, o Options, i int, j co
 	head := "GET " + j.Fixture.Path + requestLineEnd + host
 	later := head + "\r\n" + requestLine(j, "GET", j.Fixture.Path, "")
 	const coding = "Transfer-Encoding: chunked\r\n\r\n"
-	const length = "Content-Length: "
 	for _, tc := range []struct{ name, evidence, framing string }{
 		{"invalid-chunk-next", "Chunk size without hexadecimal digits", coding + "ZZ\r\n"},
 		{"empty-chunk-next", "Empty chunk size line", coding + "\r\n"},
 		{"chunk-overrun-next", "Six octets in a chunk of size 4", coding + "4\r\ntestxx\r\n"},
 		{"chunk-size-64-next", "Chunk size of 2^64", coding + "10000000000000000\r\n"},
 		{"chunk-size-32-next", "Chunk size of 2^32", coding + "100000000\r\n"},
-		{"length-64-next", "Content-Length of 2^64 + 5 with five octets", length + "18446744073709551621\r\n\r\nabc\r\n"},
-		{"length-32-next", "Content-Length of 2^32 + 5 with five octets", length + "4294967301\r\n\r\nabc\r\n"},
+		{"length-64-next", "Content-Length of 2^64 + 5 with five octets", lengthField + "18446744073709551621\r\n\r\nabc\r\n"},
+		{"length-32-next", "Content-Length of 2^32 + 5 with five octets", lengthField + "4294967301\r\n\r\nabc\r\n"},
 	} {
 		a := audit{r, i, tc.name, tc.evidence + ", then two ordinary GET requests before the content ends"}
 		x := o.sendParts(ctx, j, []string{head + tc.framing + later})
