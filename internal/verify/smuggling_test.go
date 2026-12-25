@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -73,7 +74,7 @@ func TestUnusualFinalCoding(t *testing.T) {
 func TestUnusualLengths(t *testing.T) {
 	closing := publicOrigin(t, serveIdentity)
 	accepting, silent := tolerantOrigin(t, 200), tolerantOrigin(t, 0)
-	for _, name := range []string{"hex-length", "octal-length", "spaced-length", "formfeed-length", "minus-zero-length"} {
+	for _, name := range []string{"hex-length", "octal-length", "spaced-length", "formfeed-length", "minus-zero-length", "empty-length"} {
 		for _, id := range []string{"R9112-6.3-07.01", "R9112-6.3-07.03", "R9112-6.3-07.04"} {
 			expectRule(t, closing, id, name, "pass")
 			expectRule(t, accepting, id, name, "fail")
@@ -548,6 +549,169 @@ func TestContentAnswerCount(t *testing.T) {
 		expectScenarioGap(t, embedded, "R9112-9.3-04.02", name, "unobservable")
 		expectRule(t, idle, "R9112-9.3-04.02", name, "pass")
 	}
+}
+
+// RFC 9112 sections 6.3 and 7.1.2. A server that takes the request after the
+// content for more content answers only the GET behind it.
+func TestContentEnd(t *testing.T) {
+	const zero, trailer = "zero-length-next", "length-trailer"
+	const lengthRule, trailerRule = "R9112-6.3-08.01", "R9112-7.1.2-01.01"
+	server := httptest.NewServer(http.HandlerFunc(serveIdentity))
+	defer server.Close()
+	reading := evaluate(t, fixture(t, server, "/file"), Options{})
+	expectRule(t, reading, lengthRule, zero, "pass")
+	expectRule(t, reading, trailerRule, trailer, "pass")
+	answering := unreadOrigin(t, func(head string, _ int) string { return identityReply(head, 200) })
+	expectRule(t, answering, lengthRule, zero, "pass")
+	swallowing := unreadOrigin(t, func(head string, _ int) string {
+		if !strings.Contains(head, "\r\nHost:") {
+			return asContent
+		}
+		return identityReply(head, 200)
+	})
+	expectRule(t, swallowing, lengthRule, zero, "fail")
+	expectRule(t, swallowing, trailerRule, trailer, "fail")
+	silent := unreadOrigin(t, unlessFramed(""))
+	closing := unreadOrigin(t, func(head string, _ int) string {
+		return strings.Replace(identityReply(head, 200), "\r\n\r\n", "\r\nConnection: close\r\n\r\n", 1)
+	})
+	for _, r := range []Report{silent, closing} {
+		expectScenarioGap(t, r, lengthRule, zero, "unobservable")
+		expectScenarioGap(t, r, trailerRule, trailer, "unobservable")
+	}
+}
+
+func framed(head string) bool {
+	return strings.Contains(head, "\r\nTransfer-Encoding:") || strings.Contains(head, "\r\nContent-Length:")
+}
+
+// Serve the file, but give a fixed reply to requests that declare content.
+func unlessFramed(text string) func(string, int) string {
+	return func(head string, _ int) string {
+		if framed(head) {
+			return text
+		}
+		return identityReply(head, 200)
+	}
+}
+
+// RFC 9112 sections 6.3, 7.1 and 9.3. Nothing after unfinished content is a
+// request. A second error response alone does not show that one was processed.
+func TestUnendedContent(t *testing.T) {
+	const id = "R9112-9.3-04.02"
+	first := func(status int, option string) func(string, int) string {
+		return func(head string, n int) string {
+			if n == 0 && !framed(head) {
+				return identityReply(head, 200)
+			}
+			return strings.Replace(identityReply(head, status), "\r\n\r\n", "\r\n"+option+"\r\n", 1)
+		}
+	}
+	unread := unreadOrigin(t, func(head string, _ int) string { return identityReply(head, 200) })
+	resuming := unreadOrigin(t, func(head string, n int) string {
+		if n == 0 && framed(head) {
+			return identityReply(head, 400)
+		}
+		return identityReply(head, 200)
+	})
+	closing := unreadOrigin(t, first(400, "Connection: close\r\n"))
+	repeating := unreadOrigin(t, first(400, ""))
+	silent := unreadOrigin(t, unlessFramed(""))
+	for _, name := range []string{
+		"invalid-chunk-next", "empty-chunk-next", "chunk-overrun-next", "chunk-size-64-next",
+		"chunk-size-32-next", "length-64-next", "length-32-next",
+	} {
+		expectRule(t, unread, id, name, "fail")
+		expectRule(t, resuming, id, name, "fail")
+		expectRule(t, closing, id, name, "pass")
+		expectScenarioGap(t, repeating, id, name, "unobservable")
+		expectScenarioGap(t, silent, id, name, "unobservable")
+	}
+}
+
+// RFC 9112 sections 6.3 and 7.1. This origin reads content, but keeps only the
+// low bits of a size and takes anything else for zero.
+func TestWrappedSizes(t *testing.T) {
+	for _, bits := range []int{32, 64} {
+		r := wrappedOrigin(t, bits)
+		for _, name := range []string{"chunk-size-" + strconv.Itoa(bits) + "-next", "length-" + strconv.Itoa(bits) + "-next"} {
+			expectRule(t, r, "R9112-9.3-04.02", name, "fail")
+		}
+		for _, name := range []string{"invalid-chunk-next", "empty-chunk-next"} {
+			expectRule(t, r, "R9112-9.3-04.02", name, "fail")
+		}
+	}
+}
+
+// Read declared content with sizes of the given width.
+func wrappedOrigin(t *testing.T, bits int) Report {
+	t.Helper()
+	s := httptest.NewUnstartedServer(http.HandlerFunc(serveIdentity))
+	defer closeFixture(t, s.Listener)
+	go func() {
+		for {
+			c, err := s.Listener.Accept()
+			if err != nil {
+				return
+			}
+			go serveWrapped(c, bits)
+		}
+	}()
+	return evaluate(t, fixture(t, s, "/file"), Options{Timeout: 400 * time.Millisecond})
+}
+
+func serveWrapped(c net.Conn, bits int) {
+	defer func() { _ = c.Close() }()
+	if c.SetDeadline(time.Now().Add(2*time.Second)) != nil {
+		return
+	}
+	in := bufio.NewReader(c)
+	for {
+		head, err := tolerantHead(in)
+		if err != nil {
+			return
+		}
+		if _, value, ok := strings.Cut(head, "\r\nContent-Length: "); ok {
+			value, _, _ = strings.Cut(value, "\r\n")
+			_, _ = io.CopyN(io.Discard, in, wrappedSize(value, 10, bits))
+		} else if strings.Contains(head, "\r\nTransfer-Encoding: chunked\r\n") {
+			discardWrapped(in, bits)
+		}
+		if _, err = io.WriteString(c, identityReply(head, 200)); err != nil || strings.Contains(head, "Connection: close") {
+			return
+		}
+	}
+}
+
+func discardWrapped(in *bufio.Reader, bits int) {
+	for {
+		line, err := in.ReadString('\n')
+		if err != nil {
+			return
+		}
+		size := wrappedSize(strings.TrimSpace(line), 16, bits)
+		if size == 0 {
+			break
+		}
+		if _, err = io.CopyN(io.Discard, in, size+2); err != nil {
+			return
+		}
+	}
+	// The trailer section ends with an empty line.
+	for line := ""; line != "\r\n"; {
+		var err error
+		if line, err = in.ReadString('\n'); err != nil {
+			return
+		}
+	}
+}
+
+func wrappedSize(text string, base, bits int) int64 {
+	n, ok := new(big.Int).SetString(text, base)
+	if !ok || n.Sign() < 0 {
+		return 0
+	}
+	return n.Mod(n, new(big.Int).Lsh(big.NewInt(1), uint(bits))).Int64()
 }
 
 // RFC 9112 section 6.3. A HEAD response ends with its header section. The next

@@ -113,5 +113,43 @@
     "R6455-4.2.2-04.02 unsupported-version",
     "R9110-7.8-01.01 opening-no-connection",
     "R9110-7.8-01.01 opening-no-upgrade"
+  ],
+  "spring-boot": [
+    "R2046-5.1.1-03.01 upload-padding",
+    "R2046-5.1.1-03.01 upload-padding-chunked",
+    "R5789-3.1-01.01 options-control",
+    "R9110-13.1.2-02.02 not-modified",
+    "R9110-15.5.22-01.01 unsupported-version",
+    "R9110-5.6.3-01.01 chunk-extension-bws",
+    "R9110-5.6.4-03.01 upload-quoted-pair",
+    "R9110-5.6.4-03.01 upload-quoted-pair-chunked"
+  ],
+  "fastapi": [
+    "R2046-5.1-02.01 upload-part-fold",
+    "R2046-5.1-02.01 upload-part-fold-chunked",
+    "R6455-4.2.1-01.01 opening-http10",
+    "R6455-4.2.2-04.02 unsupported-version",
+    "R9110-13.1.2-02.02 not-modified",
+    "R9110-5.6.1-01.01 coding-leading-comma",
+    "R9110-5.6.1-01.01 coding-trailing-comma",
+    "R9110-5.6.3-01.01 chunk-extension-bws",
+    "R9110-5.6.4-03.01 upload-quoted-pair",
+    "R9110-5.6.4-03.01 upload-quoted-pair-chunked",
+    "R9110-6.6.1-01.01",
+    "R9112-3.2-04.03 absolute-invalid-host",
+    "R9112-3.2-04.03 host-alpha-port",
+    "R9112-3.2-04.03 host-list",
+    "R9112-3.2-04.03 host-open-literal",
+    "R9112-3.2-04.03 host-slash",
+    "R9112-3.2-04.03 host-userinfo",
+    "R9112-3.2-04.03 invalid-host",
+    "R9112-6.1-10.02 coding-and-length",
+    "R9112-6.1-10.02 coding-and-length-pipelined",
+    "R9112-6.1-10.02 coding-and-short-length",
+    "R9112-6.1-10.02 coding-case-and-length",
+    "R9112-6.1-10.02 coding-fold-and-length",
+    "R9112-6.1-10.02 coding-space-and-length",
+    "R9112-6.1-10.02 coding-tab-and-length",
+    "R9112-6.1-10.02 length-after-coding"
   ]
 }

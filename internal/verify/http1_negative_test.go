@@ -150,6 +150,7 @@ func TestLostFieldsAndMissingRejections(t *testing.T) {
 		{"R9112-1.2-02.01", "opaque-field"},
 		{"R9112-2.2-04.01", "bare-cr-field"},
 		{"R9110-5.5-01.01", "nul-field"},
+		{"R9110-5.5-01.01", "lf-field"},
 		{"R9112-2.2-07.01", "leading-field"},
 		{"R9112-5.1-01.02", "field-ows"},
 		{"R9112-5.2-02.01", "folded-field"},
@@ -438,6 +439,26 @@ func TestNULFieldEvidence(t *testing.T) {
 	expectScenarioGap(t, r, id, "nul-field", "blocked")
 	r = scriptedReplies(t, 0, "HTTP/1.0 200 OK\r\nContent-Length: 3\r\n\r\na b")
 	expectRule(t, r, id, "nul-field", "pass")
+}
+
+// RFC 9110 section 5.5 and RFC 9112 section 2.2. An LF inside a field line can
+// end the line, become a space or lead to a rejection. It must not remain.
+func TestLFField(t *testing.T) {
+	const reply = "HTTP/1.1 200 OK\r\nContent-Length: "
+	for _, tc := range []struct{ reply, outcome string }{
+		{reply + "1\r\n\r\na", "pass"},
+		{reply + "12\r\n\r\na X-Other: b", "pass"},
+		{reply + "12\r\n\r\na\nX-Other: b", "fail"},
+		{badReply, "pass"},
+	} {
+		r := scriptedResponseOrigin(t, 0, func(head string, _ *bufio.Reader) string {
+			if strings.Contains(head, "X-Example: a\nX-Other: b") {
+				return tc.reply
+			}
+			return ""
+		})
+		expectRule(t, r, "R9110-5.5-01.01", "lf-field", tc.outcome)
+	}
 }
 
 // RFC 9110 section 7.4. The client cannot observe a trusted gateway configuration.

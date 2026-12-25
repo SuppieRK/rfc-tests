@@ -110,6 +110,7 @@ func (r *Report) checkUnusualLengths(ctx context.Context, o Options, i int, j co
 		{"spaced-length", "0 5", body},
 		{"formfeed-length", "\f5", body},
 		{"minus-zero-length", "-0", ""},
+		{"empty-length", "", ""},
 	} {
 		a := audit{r, i, tc.name, "Request with Content-Length: " + strconv.Quote(tc.value)}
 		x := o.followFraming(ctx, j, a, head+"Content-Length: "+tc.value+sectionEnd+tc.body)
